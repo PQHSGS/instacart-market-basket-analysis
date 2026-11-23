@@ -76,7 +76,7 @@ loopback ports 18000 and 18501. No source dataset, HDFS, or Kafka service is
 needed for this synthetic serving demo.
 
 ```bash
-git clone https://github.com/mihikari29/instacart-market-basket-analysis.git
+git clone https://github.com/PQHSGS/instacart-market-basket-analysis.git
 cd instacart-market-basket-analysis
 docker compose config --quiet
 python3 scripts/dashboard/demo.py up

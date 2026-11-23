@@ -55,7 +55,7 @@ FROM python:3.14-slim@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6
 
 ARG MODULE4D_UI_DEV=0
 ARG MODULE4_COMMIT
-LABEL org.opencontainers.image.source="https://github.com/mihikari29/instacart-market-basket-analysis" \
+LABEL org.opencontainers.image.source="https://github.com/PQHSGS/instacart-market-basket-analysis" \
       org.opencontainers.image.revision=${MODULE4_COMMIT}
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -111,7 +111,7 @@ RUN set -eu; \
     fi; \
     groupadd --gid 10001 k8srunner; \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin k8srunner
-LABEL org.opencontainers.image.source="https://github.com/mihikari29/instacart-market-basket-analysis" \
+LABEL org.opencontainers.image.source="https://github.com/PQHSGS/instacart-market-basket-analysis" \
       org.opencontainers.image.revision=${MODULE4_COMMIT}
 
 WORKDIR /workspace
@@ -160,7 +160,7 @@ RUN set -eu; \
     fi; \
     groupadd --gid 10001 k8spipeline; \
     useradd --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin k8spipeline
-LABEL org.opencontainers.image.source="https://github.com/mihikari29/instacart-market-basket-analysis" \
+LABEL org.opencontainers.image.source="https://github.com/PQHSGS/instacart-market-basket-analysis" \
       org.opencontainers.image.revision=${MODULE4_COMMIT}
 WORKDIR /workspace
 COPY src/ /workspace/src/

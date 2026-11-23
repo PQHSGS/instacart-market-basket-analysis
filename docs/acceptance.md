@@ -277,7 +277,7 @@ git ls-remote origin "refs/heads/$APPROVED_BRANCH"
 test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
 ```
 
-Expected origin: `https://github.com/mihikari29/instacart-market-basket-analysis.git`
+Expected origin: `https://github.com/PQHSGS/instacart-market-basket-analysis.git`
 (or its approved equivalent transport). Use the revision approved at acceptance
 time; a historical source-review identity is context, not a permanent future gate.
 
