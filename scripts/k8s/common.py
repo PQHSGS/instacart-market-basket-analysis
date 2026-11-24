@@ -110,13 +110,13 @@ def read_json_object(path: Path) -> dict[str, Any]:
 PIPELINE_CLAIMS: dict[str, str] = {
     "it4931-hdfs-namenode": "1Gi",
     "it4931-hdfs-datanode": "16Gi",
-    "it4931-kafka-data": "2Gi",
+    "it4931-kafka-data": "4Gi",
     "it4931-pipeline-data": "16Gi",
     "it4931-pipeline-checkpoints": "2Gi",
 }
 
 #: Total storage the pipeline run is allowed to request.
-PIPELINE_STORAGE_BUDGET = "39Gi"
+PIPELINE_STORAGE_BUDGET = "41Gi"
 
 #: The MongoDB database the demo run publishes into.
 DEMO_DATABASE_PREFIX = "module4d_demo_"

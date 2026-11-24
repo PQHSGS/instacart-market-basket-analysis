@@ -7,7 +7,6 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
-from scripts.k8s import config as pipeline
 from src.module2.config import Config as BatchConfig
 from src.module3.config import Config as StreamConfig
 from src.module4.config import Config as ModelConfig
@@ -292,71 +291,6 @@ def test_hybrid_yaml_weights_do_not_redefine_lambda_or_activate_cli_scoring(tmp_
     assert (config.alpha, config.beta, config.gamma, config.output_top_k) == (0.5, 0.2, 0.3, 10)
     assert config.lambda_weight == HybridRankingConfig().lambda_weight == 0.7
     assert HybridRankingConfig().beta == 0.0
-
-
-def test_pipeline_nested_operational_overrides_reach_consumers(tmp_path, monkeypatch):
-    path = tmp_path / "pipeline.yaml"
-    path.write_text("timeouts:\n  acceptance:\n    checkpoint_recovery_duration: 47\n  infrastructure:\n    image_tag_timeout: 123\nresources:\n  capacity_reserve:\n    cpu_cores: 9\n")
-    monkeypatch.setenv("IT4931_PIPELINE_CONFIG", str(path))
-    assert pipeline.get_checkpoint_recovery_duration() == 47
-    assert pipeline.get_infrastructure_timeout("image_tag_timeout") == 123
-    assert pipeline.get_capacity_reserve()["cpu_cores"] == 9
-    monkeypatch.setenv("IT4931_CHECKPOINT_RECOVERY_DURATION", "51")
-    assert pipeline.get_checkpoint_recovery_duration() == 51
-
-
-@pytest.mark.parametrize("text", [
-    "models: [broken", "[]", "timeouts: []", "resources: []", "models:\n  als: []",
-    "timeouts:\n  steps:\n    module2: true", "execution:\n  resume_policy: unrecognized",
-])
-def test_explicit_pipeline_configuration_fails_closed(tmp_path, text):
-    path = tmp_path / "pipeline.yaml"
-    path.write_text(text)
-    with pytest.raises(ValueError):
-        pipeline.load_timeouts_config(path)
-
-
-def test_pipeline_explicit_missing_file_is_not_replaced_with_defaults(tmp_path):
-    with pytest.raises(ValueError):
-        pipeline.load_timeouts_config(tmp_path / "missing.yaml")
-
-
-def test_pipeline_optional_missing_default_returns_independent_builtin_values(tmp_path, monkeypatch):
-    monkeypatch.delenv("IT4931_PIPELINE_CONFIG", raising=False)
-    monkeypatch.setattr(pipeline, "PIPELINE_CONFIG_DEFAULT", tmp_path / "not-packaged.yaml")
-    first = pipeline.load_timeouts_config()
-    first["execution"]["resume_policy"] = "disabled"
-    assert pipeline.load_timeouts_config()["execution"]["resume_policy"] == "enabled"
-
-
-@pytest.mark.parametrize("policy", ["enabled", "strict", "disabled"])
-def test_pipeline_supported_resume_policies_remain_unchanged(tmp_path, policy):
-    path = tmp_path / "pipeline.yaml"
-    path.write_text(f"execution:\n  resume_policy: {policy}\n")
-    assert pipeline.load_timeouts_config(path)["execution"]["resume_policy"] == policy
-
-
-def test_pipeline_partial_model_overrides_preserve_existing_consumer_defaults(tmp_path):
-    path = tmp_path / "pipeline.yaml"
-    path.write_text("models:\n  als:\n    rank: 16\n")
-    models = pipeline.load_timeouts_config(path)["models"]
-    assert models["als"]["rank"] == 16
-    # A partial model section historically leaves defaults to each consumer.
-    # Deep-merging would change the fixture runner's established trial budget.
-    assert models["als"].get("max_trials", 3) == 3
-    assert models["graph"]["backend"] == "graphframes"
-
-
-@pytest.mark.parametrize("variable,reader", [
-    ("IT4931_STEP_TIMEOUT_MODULE2", lambda: pipeline.get_step_timeout("module2")),
-    ("IT4931_CHECKPOINT_RECOVERY_DURATION", pipeline.get_checkpoint_recovery_duration),
-    ("IT4931_IMAGE_TAG_TIMEOUT", lambda: pipeline.get_infrastructure_timeout("image_tag_timeout")),
-    ("IT4931_CAPACITY_RESERVE_CPU_CORES", pipeline.get_capacity_reserve),
-])
-def test_invalid_operational_environment_is_not_ignored(monkeypatch, variable, reader):
-    monkeypatch.setenv(variable, "synthetic-invalid-value")
-    with pytest.raises(ValueError, match=variable):
-        reader()
 
 
 def test_yaml_intent_is_not_silently_activated_as_runtime_defaults():

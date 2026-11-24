@@ -6,6 +6,7 @@
 !requirements-dev.txt
 # The Module 4 source digest explicitly hashes this Compose contract.
 !compose.yaml
+!config/pipeline.yaml
 !deploy/dashboard/requirements/api.txt
 !deploy/dashboard/requirements/ui.txt
 !deploy/dashboard/requirements/ui-dev.txt

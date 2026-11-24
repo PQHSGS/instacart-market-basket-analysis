@@ -195,10 +195,10 @@ def prepare_run_lock(
 
     _journal_preparation(directory, "profile_creation", "running")
     reserve = get_capacity_reserve()
-    configured_cpus = int(reserve.get("cpu_cores", 6))
-    configured_memory = float(reserve.get("memory_gib", 12.0))
-    host_cpus = capacity.get("cpu_cores") or configured_cpus
-    host_mem = capacity.get("memory_gib") or configured_memory
+    configured_cpus = int(reserve["cpu_cores"])
+    configured_memory = float(reserve["memory_gib"])
+    host_cpus = capacity["cpu_cores"]
+    host_mem = capacity["memory_gib"]
     target_cpus = min(configured_cpus, int(host_cpus))
     target_memory_mib = int(min(configured_memory, float(host_mem)) * 1024)
 

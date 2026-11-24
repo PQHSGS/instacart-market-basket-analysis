@@ -9,7 +9,7 @@ temporal_split:
 # generation uses SyntheticConfig; time_mode/delta_sampler below are not forwarded.
 synthesis:
   scenario: "deterministic"        # options: default, mobile-fast, desktop-browse, uniform, deterministic
-  scatter_weeks: 1                 # options: 1, 4, 13, 26, 52
+  scatter_weeks: 4                 # options: 1, 4, 13, 26, 52
   seed: 42
   time_mode: "hash"                # uniform or hash
   limit_users: 50                  # null for full run, integer for sample/fixture
@@ -34,6 +34,8 @@ models:
     recommendation_k: 20
     pilot_users: 5000
     max_trials: 1                  # 1 to use explicit params above; >1 for grid search
+  reorder:
+    half_life_orders: 5
   graph:
     backend: "graphframes"
     min_edge_weight: 2
@@ -59,10 +61,11 @@ streaming:
   window_long: "30 minutes"
   slide: "1 minute"
   fixture_rate: 100               # events/sec
-  full_rate: 1000
+  full_rate: 4000                 # paced full-feed target, events/sec
   fixture_duration_seconds: 90
-  full_duration_seconds: 3600
+  full_duration_seconds: 18000    # includes producer and terminal-offset drain
   mongo_top_k: 20
+  full_max_offsets_per_trigger: 40000
 
 # 4. Operational Deadlines & Timeouts
 timeouts:
@@ -78,6 +81,7 @@ timeouts:
     checkpoint_recovery_duration: 35
     command_timeout: 60
   infrastructure:
+    image_tag_timeout: 120
     rollout_timeout: 900
     pod_ready_timeout: 300
 

@@ -203,9 +203,9 @@ def validate_host_capacity(
 
     from .config import get_capacity_reserve
     reserve = get_capacity_reserve()
-    configured_cpu = int(reserve.get("cpu_cores", 6))
-    configured_memory = float(reserve.get("memory_gib", 12.0))
-    configured_disk = float(reserve.get("free_disk_gib", 40.0))
+    configured_cpu = int(reserve["cpu_cores"])
+    configured_memory = float(reserve["memory_gib"])
+    configured_disk = float(reserve["free_disk_gib"])
 
     minimums = {
         "b2": (min(4, configured_cpu), min(6.0, configured_memory), min(20.0, configured_disk)),

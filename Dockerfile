@@ -81,6 +81,7 @@ COPY src/module4/dashboard/__init__.py ./src/module4/dashboard/__init__.py
 COPY src/module4/dashboard/ui ./src/module4/dashboard/ui
 COPY src/module3/__init__.py src/module3/metrics.py ./src/module3/
 
+RUN chmod -R a+rX /app
 USER 10001:10001
 EXPOSE 8501
 CMD ["python", "-m", "streamlit", "run", "src/module4/dashboard/ui/app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
@@ -141,6 +142,7 @@ COPY requirements-dev.txt /workspace/requirements-dev.txt
 
 COPY scripts/k8s/api_readiness.py /workspace/scripts/k8s/api_readiness.py
 
+RUN chmod -R a+rX /workspace
 USER 10001:10001
 EXPOSE 8000
 CMD ["python3", "-c", "print('Kubernetes runner image; specify an explicit workload command')"]
@@ -168,6 +170,8 @@ COPY scripts/ /workspace/scripts/
 COPY pyproject.toml /workspace/pyproject.toml
 COPY Dockerfile /workspace/Dockerfile
 COPY compose.yaml /workspace/compose.yaml
+COPY config/pipeline.yaml /workspace/config/pipeline.yaml
+ENV IT4931_PIPELINE_CONFIG=/workspace/config/pipeline.yaml
 COPY requirements.txt requirements-dev.txt /workspace/
 COPY scripts/k8s/write_python_environment.py /tmp/write-python-environment.py
 RUN python3 /tmp/write-python-environment.py
@@ -177,5 +181,7 @@ ENV PYTHONPATH=/workspace \
     HOME=/tmp \
     SPARK_LOCAL_DIRS=/tmp/spark \
     MODULE4_COMMIT=${MODULE4_COMMIT}
+RUN chmod -R a+rX /workspace
 USER 10001:10001
+RUN python3 -c "from scripts.k8s.config import load_timeouts_config; load_timeouts_config()"
 CMD ["python3", "-c", "print('Kubernetes pipeline image; specify an explicit bounded task')"]

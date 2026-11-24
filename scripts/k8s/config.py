@@ -5,132 +5,57 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Any
-from copy import deepcopy
 
 from src.common.runtime import config_section, env_float, env_int, finite_number, positive_int, read_yaml_mapping
 
 PIPELINE_CONFIG_DEFAULT = Path(__file__).resolve().parents[2] / "config" / "pipeline.yaml"
 
-DEFAULT_CONFIG: dict[str, Any] = {
-    "synthesis": {
-        "scenario": "deterministic",
-        "scatter_weeks": 1,
-        "seed": 42,
-        "time_mode": "hash",
-        "limit_users": 50,
-        "limit_events": 5000,
-        "delta_sampler": {"kind": "exponential", "mean_s": 30.0, "lo_s": 5.0, "hi_s": 120.0},
-    },
-    "models": {
-        "als": {
-            "rank": 32,
-            "max_iter": 10,
-            "reg_param": 0.1,
-            "alpha": 10.0,
-            "strength_col": "strength_raw",
-            "recommendation_k": 20,
-            "pilot_users": 5000,
-            "max_trials": 1,
-        },
-        "graph": {
-            "backend": "graphframes",
-            "min_edge_weight": 2,
-            "reset_probability": 0.15,
-            "max_iter": 10,
-            "top_products": 20,
-        },
-        "hybrid": {
-            "alpha": 0.5,
-            "beta": 0.2,
-            "gamma": 0.3,
-            "window_minutes": 30,
-            "output_top_k": 20,
-        },
-    },
-    "streaming": {
-        "trigger_interval": "2 seconds",
-        "watermark": "10 minutes",
-        "window_short": "5 minutes",
-        "window_long": "30 minutes",
-        "slide": "1 minute",
-        "fixture_rate": 100,
-        "full_rate": 1000,
-        "fixture_duration_seconds": 90,
-        "full_duration_seconds": 3600,
-        "mongo_top_k": 20,
-    },
-    "pipeline_steps": {
-        "input": 7200,
-        "module1": 1800,
-        "module2": 7200,
-        "module4": 7200,
-        "replay_fixture": 1800,
-        "replay_full": 65400,
-        "hybrid": 900,
-    },
-    "acceptance": {
-        "checkpoint_recovery_duration": 35,
-        "default_command_timeout": 60,
-    },
-    "infrastructure": {
-        "image_tag_timeout": 120,
-        "image_pull_timeout": 900,
-        "image_load_timeout": 900,
-        "rollout_timeout": 900,
-        "pvc_bound_timeout": 900,
-        "pod_ready_timeout": 300,
-    },
-    "capacity_reserve": {
-        "cpu_cores": 6,
-        "memory_gib": 12,
-        "free_disk_gib": 40,
-    },
-    "execution": {
-        "resume_policy": "enabled",
-        "checkpoint_dir": "/run/checkpoints",
-        "data_dir": "/run/pipeline",
-    },
-}
-
-
 def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
-    """Load the canonical YAML layout; only an absent implicit file is optional."""
-    selected = path if path is not None else os.environ.get("IT4931_PIPELINE_CONFIG")
-    config_path = Path(selected) if selected is not None else PIPELINE_CONFIG_DEFAULT
-    if selected is None and not config_path.exists():
-        return deepcopy(DEFAULT_CONFIG)
-    loaded = read_yaml_mapping(config_path)
-    if {"pipeline_steps", "acceptance", "infrastructure", "capacity_reserve"}.intersection(loaded):
-        raise ValueError("pipeline configuration must use the canonical timeouts and resources sections")
+    """Load and validate the operational config before starting a pipeline stage."""
+    selected = path if path is not None else os.environ.get("IT4931_PIPELINE_CONFIG", PIPELINE_CONFIG_DEFAULT)
+    loaded = read_yaml_mapping(Path(selected))
     timeouts = config_section(loaded, "timeouts")
     resources = config_section(loaded, "resources")
-    acceptance = dict(config_section(timeouts, "acceptance"))
-    if "default_command_timeout" in acceptance:
-        raise ValueError("timeouts.acceptance must use command_timeout")
-    if "command_timeout" in acceptance:
-        acceptance["default_command_timeout"] = acceptance.pop("command_timeout")
-    result = deepcopy(DEFAULT_CONFIG)
-    for section in ("synthesis", "streaming", "execution"):
-        result[section].update(config_section(loaded, section))
-    models = config_section(loaded, "models")
-    result["models"].update(models)
-    for model in DEFAULT_CONFIG["models"]:
-        config_section(models, model)
-    result["pipeline_steps"].update(config_section(timeouts, "steps"))
-    result["acceptance"].update(acceptance)
-    result["infrastructure"].update(config_section(timeouts, "infrastructure"))
-    result["capacity_reserve"].update(config_section(resources, "capacity_reserve"))
-    config_section(resources, "pipeline_job")  # Declared intent; Job manifests still own allocation.
+    result = {
+        "synthesis": config_section(loaded, "synthesis"),
+        "models": config_section(loaded, "models"),
+        "streaming": config_section(loaded, "streaming"),
+        "execution": config_section(loaded, "execution"),
+        "pipeline_steps": config_section(timeouts, "steps"),
+        "acceptance": config_section(timeouts, "acceptance"),
+        "infrastructure": config_section(timeouts, "infrastructure"),
+        "capacity_reserve": config_section(resources, "capacity_reserve"),
+    }
+    required = (
+        (result["synthesis"], "synthesis", "scenario scatter_weeks seed limit_users limit_events"),
+        (config_section(loaded, "models", "als"), "models.als", "rank max_iter reg_param alpha strength_col recommendation_k pilot_users max_trials"),
+        (config_section(loaded, "models", "graph"), "models.graph", "backend min_edge_weight"),
+        (config_section(loaded, "models", "reorder"), "models.reorder", "half_life_orders"),
+        (result["streaming"], "streaming", "fixture_rate full_rate fixture_duration_seconds full_duration_seconds mongo_top_k full_max_offsets_per_trigger"),
+        (result["execution"], "execution", "resume_policy"),
+        (result["pipeline_steps"], "timeouts.steps", "input module1 module2 module4 replay_fixture replay_full hybrid"),
+        (result["acceptance"], "timeouts.acceptance", "checkpoint_recovery_duration command_timeout"),
+        (result["infrastructure"], "timeouts.infrastructure", "image_tag_timeout rollout_timeout pod_ready_timeout"),
+        (result["capacity_reserve"], "resources.capacity_reserve", "cpu_cores memory_gib free_disk_gib"),
+    )
+    missing = [f"{section}.{key}" for values, section, keys in required for key in keys.split() if key not in values]
+    if missing:
+        raise ValueError(f"missing required pipeline settings: {', '.join(missing)}")
     for section in ("pipeline_steps", "acceptance", "infrastructure"):
         for name, value in result[section].items():
             positive_int(value, f"{section}.{name}")
+    for name in ("scatter_weeks", "limit_users", "limit_events"):
+        positive_int(result["synthesis"][name], f"synthesis.{name}")
+    for name in ("fixture_duration_seconds", "full_duration_seconds", "mongo_top_k", "full_max_offsets_per_trigger"):
+        positive_int(result["streaming"][name], f"streaming.{name}")
+    for name in ("fixture_rate", "full_rate"):
+        finite_number(result["streaming"][name], f"streaming.{name}", minimum=1)
     reserve = result["capacity_reserve"]
     if type(reserve["cpu_cores"]) is not int or reserve["cpu_cores"] < 0:
         raise ValueError("capacity_reserve.cpu_cores must be a non-negative integer")
     for field in ("memory_gib", "free_disk_gib"):
         finite_number(reserve[field], f"capacity_reserve.{field}", minimum=0)
-    policy = result["execution"]["resume_policy"]
-    if not isinstance(policy, str) or policy.strip().lower() not in {"enabled", "strict", "disabled"}:
+    if result["execution"]["resume_policy"] not in ("enabled", "strict", "disabled"):
         raise ValueError("execution.resume_policy must be enabled, strict, or disabled")
     return result
 
@@ -145,7 +70,7 @@ def get_step_timeout(step: str, mode: str = "fixture") -> int:
     key = step
     if step == "replay":
         key = "replay_full" if mode == "full" else "replay_fixture"
-    return steps.get(key, 7200)
+    return steps[key]
 
 
 def get_checkpoint_recovery_duration() -> int:
@@ -163,7 +88,7 @@ def get_infrastructure_timeout(name: str) -> int:
     override = env_int(variable, None)
     if override is not None:
         return positive_int(override, variable)
-    return load_timeouts_config()["infrastructure"].get(name, 900)
+    return load_timeouts_config()["infrastructure"][name]
 
 
 def get_capacity_reserve() -> dict[str, int | float]:

@@ -94,14 +94,16 @@ def parse_json_events(json_df: DataFrame) -> DataFrame:
 
 def read_kafka_source(spark, config: Config) -> DataFrame:
     """Build the Kafka source with explicit offset-loss semantics."""
-    return (
+    reader = (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", config.bootstrap_servers)
         .option("subscribe", config.topic)
         .option("startingoffsets", config.starting_offsets)
         .option("failOnDataLoss", str(config.fail_on_data_loss).lower())
-        .load()
     )
+    if config.max_offsets_per_trigger is not None:
+        reader = reader.option("maxOffsetsPerTrigger", config.max_offsets_per_trigger)
+    return reader.load()
 
 
 def from_kafka(spark, config: Config) -> DataFrame:

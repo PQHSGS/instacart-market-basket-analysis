@@ -8,6 +8,8 @@ from tests.helpers import FakeBulkResult, FakeUpdateOne
 from datetime import datetime, timedelta
 import json
 
+from unittest.mock import Mock
+
 import pytest
 
 pytest.importorskip("pyspark")
@@ -262,7 +264,8 @@ def test_cli_keeps_old_defaults_and_adds_opt_in_flags(tmp_path, monkeypatch):
 
 def test_disabled_publisher_keeps_legacy_report_and_never_connects(tmp_path, monkeypatch):
     events = []
-    top_k = object()
+    top_k = Mock()
+    top_k.persist.return_value = top_k
     configured_pipeline(monkeypatch, top_k, events)
 
     def forbidden_client(*_args, **_kwargs):
@@ -303,7 +306,8 @@ def test_disabled_publisher_keeps_legacy_report_and_never_connects(tmp_path, mon
 
 def test_enabled_publisher_runs_after_rows_and_passes_source_contract(monkeypatch):
     events = []
-    top_k = object()
+    top_k = Mock()
+    top_k.persist.return_value = top_k
     configured_pipeline(monkeypatch, top_k, events)
     collection = FakeBundleCollection()
     client = FakeMongoClient(collection, events)
@@ -352,7 +356,8 @@ def test_enabled_publisher_runs_after_rows_and_passes_source_contract(monkeypatc
 
 def test_row_failure_prevents_bundle_connection_and_success_log(tmp_path, monkeypatch):
     events = []
-    top_k = object()
+    top_k = Mock()
+    top_k.persist.return_value = top_k
     configured_pipeline(monkeypatch, top_k, events)
 
     def fail_rows(*_args, **_kwargs):
@@ -385,7 +390,8 @@ def test_row_failure_prevents_bundle_connection_and_success_log(tmp_path, monkey
 
 def test_bundle_failure_closes_client_propagates_and_does_not_log(tmp_path, monkeypatch):
     events = []
-    top_k = object()
+    top_k = Mock()
+    top_k.persist.return_value = top_k
     configured_pipeline(monkeypatch, top_k, events)
     client = FakeMongoClient(FakeBundleCollection(), events)
     monkeypatch.setattr("pymongo.MongoClient", lambda *_args, **_kwargs: client)

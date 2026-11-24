@@ -6,6 +6,7 @@ import tempfile
 import types
 import unittest
 
+from scripts.k8s.config import get_step_timeout, get_streaming_config
 from src.module3.replay import FULL_REPLAY_SECONDS, ReplayCompletion, validate_replay_budget, validate_replay_completion, wait_for_replay
 
 
@@ -29,6 +30,12 @@ class ReplayCompletionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot finish"):
             validate_replay_budget(33_819_106, 1000, 3600)
         validate_replay_budget(33_819_106, 1000, FULL_REPLAY_SECONDS)
+
+    def test_kubernetes_full_feed_fits_configured_replay_budget(self):
+        streaming = get_streaming_config()
+        duration = streaming["full_duration_seconds"]
+        validate_replay_budget(33_819_106, streaming["full_rate"], duration)
+        self.assertLess(duration, get_step_timeout("replay", mode="full"))
 
     def test_waits_for_delivery_and_committed_terminal_offsets(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -28,8 +28,6 @@ from .config import (
     get_synthesis_config,
 )
 from .pipeline import (
-    FIXTURE_MAX_EVENTS,
-    FIXTURE_MAX_USERS,
     TREND_SOURCE_NAMESPACE,
     validate_full_data_storage_budget,
 )
@@ -45,7 +43,7 @@ class TaskError(RuntimeError):
 
 
 def _is_resume_allowed() -> bool:
-    policy = str(get_execution_config().get("resume_policy", "enabled")).strip().lower()
+    policy = str(get_execution_config()["resume_policy"]).strip().lower()
     return policy != "disabled"
 
 
@@ -220,9 +218,9 @@ def step_module1() -> dict:
             pass
 
     synthesis_cfg = get_synthesis_config()
-    scenario = synthesis_cfg.get("scenario", "deterministic")
-    scatter_weeks = str(synthesis_cfg.get("scatter_weeks", 1))
-    seed = str(synthesis_cfg.get("seed", 42))
+    scenario = synthesis_cfg["scenario"]
+    scatter_weeks = str(synthesis_cfg["scatter_weeks"])
+    seed = str(synthesis_cfg["seed"])
     step_timeout = get_step_timeout("module1", values["PIPELINE_MODE"])
 
     env = dict(os.environ)
@@ -235,7 +233,7 @@ def step_module1() -> dict:
         "--out-dir", str(feed_dir), "--scenario", scenario, "--scatter-weeks", scatter_weeks, "--seed", seed,
     ]
     if values["PIPELINE_MODE"] == "fixture":
-        limit_users = synthesis_cfg.get("limit_users", FIXTURE_MAX_USERS)
+        limit_users = synthesis_cfg["limit_users"]
         generate += ["--limit-users", str(limit_users)]
     _subprocess(generate, env=env, log_path=work_root / "generate.log", timeout=min(1800, step_timeout))
 
@@ -243,7 +241,7 @@ def step_module1() -> dict:
 
     event_count = pq.ParquetFile(feed_dir / "events.parquet").metadata.num_rows
     if values["PIPELINE_MODE"] == "fixture":
-        max_events = synthesis_cfg.get("limit_events", FIXTURE_MAX_EVENTS)
+        max_events = synthesis_cfg["limit_events"]
         if event_count > max_events:
             raise TaskError("generated fixture event count exceeds the configured hard bound")
     _subprocess(
@@ -369,11 +367,11 @@ def step_module4() -> dict:
 
     source_receipt = RUNTIME_ROOT / "evidence" / "source-receipt.json"
     models_cfg = get_models_config()
-    als_cfg = models_cfg.get("als", {})
-    graph_cfg = models_cfg.get("graph", {})
+    als_cfg = models_cfg["als"]
+    graph_cfg = models_cfg["graph"]
 
-    graph_backend = graph_cfg.get("backend", "graphframes")
-    graph_weight = str(graph_cfg.get("min_edge_weight", 2))
+    graph_backend = graph_cfg["backend"]
+    graph_weight = str(graph_cfg["min_edge_weight"])
     step_timeout = get_step_timeout("module4", values["PIPELINE_MODE"])
 
     args = [
@@ -384,14 +382,9 @@ def step_module4() -> dict:
         "--graph-backend", graph_backend, "--graph-min-edge-weight", graph_weight,
         "--scope", "staged_fixture" if values["PIPELINE_MODE"] == "fixture" else "full_data",
     ]
-    if values["PIPELINE_MODE"] == "fixture":
-        pilot_users = als_cfg.get("pilot_users", FIXTURE_MAX_USERS)
-        max_trials = als_cfg.get("max_trials", 3)
-        args += ["--pilot-users", str(pilot_users), "--max-trials", str(max_trials)]
-    else:
-        pilot_users = als_cfg.get("pilot_users", 5000)
-        max_trials = als_cfg.get("max_trials", 12)
-        args += ["--pilot-users", str(pilot_users), "--max-trials", str(max_trials), "--source-receipt", str(source_receipt)]
+    args += ["--pilot-users", str(als_cfg["pilot_users"]), "--max-trials", str(als_cfg["max_trials"])]
+    if values["PIPELINE_MODE"] == "full":
+        args += ["--source-receipt", str(source_receipt)]
     database = os.environ.get("MODULE4D_MONGO_DATABASE", "")
     if database != demo_database(values['PIPELINE_RUN_ID']):
         raise TaskError("Module 4 requires the exact run-scoped Mongo database")
@@ -447,7 +440,7 @@ def step_replay() -> dict:
     from src.module3.stream import run_stream
     from src.module3.kafka_utils import validate_kafka, validate_mongo
     from src.module3.replay import (
-        FIXTURE_REPLAY_SECONDS, FULL_REPLAY_SECONDS, ReplayCompletion,
+        ReplayCompletion,
         kafka_end_offsets, validate_replay_budget, validate_replay_completion,
     )
     import pyarrow.parquet as pq
@@ -476,18 +469,20 @@ def step_replay() -> dict:
     expected_events = pq.ParquetFile(candidates[0]).metadata.num_rows
 
     streaming_cfg = get_streaming_config()
-    default_rate = 100 if values["PIPELINE_MODE"] == "fixture" else 1000
-    rate = streaming_cfg.get("fixture_rate" if values["PIPELINE_MODE"] == "fixture" else "full_rate", default_rate)
-    default_duration = FIXTURE_REPLAY_SECONDS if values["PIPELINE_MODE"] == "fixture" else FULL_REPLAY_SECONDS
-    duration = streaming_cfg.get("fixture_duration_seconds" if values["PIPELINE_MODE"] == "fixture" else "full_duration_seconds", default_duration)
+    mode = values["PIPELINE_MODE"]
+    rate = streaming_cfg[f"{mode}_rate"]
+    duration = streaming_cfg[f"{mode}_duration_seconds"]
     validate_replay_budget(expected_events, rate, duration)
 
     config = StreamConfig(
         root=values["PIPELINE_HDFS_URI"], master="local[2]",
         bootstrap_servers=os.environ.get("PIPELINE_KAFKA_BOOTSTRAP", ""),
         topic=values["PIPELINE_TOPIC"], starting_offsets="earliest", fail_on_data_loss=True,
+        max_offsets_per_trigger=(
+            streaming_cfg["full_max_offsets_per_trigger"] if values["PIPELINE_MODE"] == "full" else None
+        ),
         mongodb_uri=uri, mongo_database=os.environ.get("MODULE4D_MONGO_DATABASE", ""),
-        mongo_top_k_per_window=streaming_cfg.get("mongo_top_k", 20), publish_trend_bundles=True,
+        mongo_top_k_per_window=streaming_cfg["mongo_top_k"], publish_trend_bundles=True,
         trend_source_namespace=os.environ.get("PIPELINE_TREND_NAMESPACE", TREND_SOURCE_NAMESPACE),
         trend_source_scope="synthetic_fixture" if values["PIPELINE_MODE"] == "fixture" else "full_data_input",
     )

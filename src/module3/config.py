@@ -82,6 +82,7 @@ class Config:
     topic: str = DEFAULT_TOPIC
     starting_offsets: str = "earliest"
     fail_on_data_loss: bool = True
+    max_offsets_per_trigger: int | None = None
 
     # Event-time windows (Proposal §19)
     window_short: str = "30 minutes"
@@ -112,6 +113,8 @@ class Config:
     trend_source_scope: str = "unknown_or_mixed"
 
     def __post_init__(self) -> None:
+        if self.max_offsets_per_trigger is not None:
+            positive_int(self.max_offsets_per_trigger, "max_offsets_per_trigger")
         for name, value in (("shuffle_partitions", self.shuffle_partitions), ("repetitions", self.repetitions), ("warmups", self.warmups)):
             positive_int(value, name)
         if self.repetitions < 3:

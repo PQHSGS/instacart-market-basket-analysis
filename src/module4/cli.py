@@ -16,7 +16,7 @@ import time
 import traceback
 import uuid
 
-from ..common.runtime import new_run_id, save_redacted_json
+from ..common.runtime import new_run_id, save_json, save_redacted_json
 from ..common.runtime import REPOSITORY_ROOT
 from ..common.runtime import (
     SensitiveArgumentParser,
@@ -57,6 +57,7 @@ from .evaluation import (
     prior_only_hybrid_evaluation_provenance,
     prior_trend_only_recommendations,
     ranking_metrics as ranking_metrics,
+    recency_weighted_reorder,
     split_truth_by_history,
 )
 from .graph import (
@@ -550,10 +551,12 @@ def run_als(
         all_als_recommendations = all_als_for_truth.unionByName(
             global_popularity(interactions, no_factor_predictions, evaluation_k, popular_products)
         ).cache()
-        all_global = global_popularity(interactions, truth_users, evaluation_k, popular_products)
+        all_global = global_popularity(
+            interactions, truth_users, evaluation_k, popular_products
+        ).persist(StorageLevel.MEMORY_AND_DISK)
         all_personal = personal_frequency(
             interactions, truth_users, evaluation_k, fallback_products
-        )
+        ).persist(StorageLevel.MEMORY_AND_DISK)
         catalog_size = tables["products"].select("product_id").distinct().count()
         all_truth_summary = {
             "users": truth_users.count(),
@@ -584,12 +587,8 @@ def run_als(
                 "metrics": _evaluate_methods(
                     {
                         "als": all_factor_recommendations.join(warm_truth_users, "user_id", "inner"),
-                        "global_popularity": global_popularity(
-                            interactions, warm_truth_users, evaluation_k, popular_products
-                        ),
-                        "personal_frequency": personal_frequency(
-                            interactions, warm_truth_users, evaluation_k, fallback_products
-                        ),
+                        "global_popularity": all_global.join(warm_truth_users, "user_id", "left_semi"),
+                        "personal_frequency": all_personal.join(warm_truth_users, "user_id", "left_semi"),
                     },
                     train_truth.join(warm_truth_users, "user_id", "inner"),
                     catalog_size,
@@ -597,6 +596,18 @@ def run_als(
             },
         }
         truth_cohorts = split_truth_by_history(train_truth, interactions).cache()
+        reorder_config = config_section(
+            read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "models", "reorder"
+        )
+        reorder_half_life = reorder_config["half_life_orders"]
+        reorder_predictions = recency_weighted_reorder(
+            prior, truth_users, evaluation_k, reorder_half_life, fallback_products
+        ).persist(StorageLevel.MEMORY_AND_DISK)
+        reorder_metrics = {
+            "all_official_train_users": evaluate_at_k(
+                reorder_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
+            )
+        }
         subgroup_reports = {}
         for subgroup, array_col in (
             ("reordered", "reordered_truth"),
@@ -606,22 +617,29 @@ def run_als(
                 "user_id", F.col(array_col).alias("ground_truth")
             ).where(F.size("ground_truth") > 0)
             subgroup_users = subgroup_truth.select("user_id")
+            reorder_metrics[subgroup] = evaluate_at_k(
+                reorder_predictions, subgroup_truth, EVALUATION_KS, catalog_size=catalog_size
+            )
             subgroup_reports[subgroup] = {
                 "users": subgroup_users.count(),
                 "metrics": _evaluate_methods(
                     {
                         "als": all_als_recommendations,
-                        "global_popularity": global_popularity(
-                            interactions, subgroup_users, evaluation_k, popular_products
-                        ),
-                        "personal_frequency": personal_frequency(
-                            interactions, subgroup_users, evaluation_k, fallback_products
-                        ),
+                        "global_popularity": all_global.join(subgroup_users, "user_id", "left_semi"),
+                        "personal_frequency": all_personal.join(subgroup_users, "user_id", "left_semi"),
                     },
                     subgroup_truth,
                     catalog_size,
                 ),
             }
+        save_json(output / "reorder_evaluation.json", {
+            "run_id": run_id,
+            "source_code_sha256": code_hash,
+            "half_life_orders": reorder_half_life,
+            "fit_scope": "prior purchases only",
+            "evaluation_scope": "official train baskets",
+            "metrics": reorder_metrics,
+        })
         evaluation = {
             "ground_truth": "official order_products_train, distinct product IDs per user",
             "official_test_truth_available": False,
@@ -676,6 +694,12 @@ def run_als(
             all_factor_recommendations.unpersist(blocking=False)
         if "all_als_recommendations" in locals():
             all_als_recommendations.unpersist(blocking=False)
+        if "all_global" in locals():
+            all_global.unpersist(blocking=False)
+        if "all_personal" in locals():
+            all_personal.unpersist(blocking=False)
+        if "reorder_predictions" in locals():
+            reorder_predictions.unpersist(blocking=False)
         if "factor_users" in locals():
             factor_users.unpersist(blocking=False)
         if "factor_items" in locals():
@@ -1159,7 +1183,7 @@ def main(argv=None):
                 )
                 save_redacted_json(output / "split_summary.json", als_result["split_summary"])
                 save_redacted_json(output / "als_trials.json", als_result["tuning"])
-                save_redacted_json(output / "evaluation.json", als_result["evaluation"])
+                save_json(output / "evaluation.json", als_result["evaluation"])
                 save_redacted_json(output / "als_model.json", als_result["model"])
                 save_redacted_json(
                     output / "recommendation_validation.json", als_result["recommendation_validation"]

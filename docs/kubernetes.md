@@ -155,9 +155,9 @@ for `/data/db`; config and temporary files use bounded ephemeral volumes. The
 manifest relies on the profile's default dynamic StorageClass. B2's runtime
 checks require Immediate binding and a StorageClass that provisions a profile-local volume, and verify
 that the actual PVC/PV binding and capacity match the run receipt. B3 adds isolated
-1 GiB NameNode, 16 GiB DataNode, 2 GiB Kafka, 16 GiB pipeline, and 2 GiB
-checkpoint claims. Together with Mongo, the run requests 39 GiB of profile-local
-storage, within the 40 GiB namespace quota. No Compose volume or checkpoint path
+1 GiB NameNode, 16 GiB DataNode, 4 GiB Kafka, 16 GiB pipeline, and 2 GiB
+checkpoint claims. Together with Mongo, the run requests 41 GiB of profile-local
+storage, within the 42 GiB namespace quota. No Compose volume or checkpoint path
 is reused.
 
 The serving Pods request 400 millicores and 896 MiB in total; their combined
@@ -339,6 +339,11 @@ python3 -m scripts.k8s.demo run \
 ```
 
 Full-data run:
+
+The pipeline image packages and validates the canonical `config/pipeline.yaml`
+during its build. Preflight and Kubernetes tasks require explicit workload
+settings. The full run uses four-week timestamp scatter, a producer target of
+4,000 events per second, and a five-hour replay deadline for delivery and drain.
 
 ```bash
 python3 -m scripts.k8s.demo preflight \

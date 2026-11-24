@@ -34,53 +34,56 @@ CHECKPOINT_STATE_VERSION = "ingestion-latency-v1"
 def _publish_finalized_batch(batch_df, batch_id, config: Config) -> dict:
     """Publish finalized Top-K rows, then optional immutable window bundles."""
     ranked = rank_trending_batch(batch_df, config)
-    top_k = select_top_k(ranked, config)
+    top_k = select_top_k(ranked, config).persist()
+    try:
 
-    # Keep the established row sink first. If it raises, bundles are not attempted.
-    result = write_mongo(top_k, batch_id, config)
-    result["sink_write_duration_ms"] = result.get("duration_ms")
-    timestamp_stats = result.pop(
-        "ingestion_timestamp_stats", {"count": 0, "sum": 0, "min": None, "max": None}
-    )
-    if not config.publish_trend_bundles:
+        # Keep the established row sink first. If it raises, bundles are not attempted.
+        result = write_mongo(top_k, batch_id, config)
+        result["sink_write_duration_ms"] = result.get("duration_ms")
+        timestamp_stats = result.pop(
+            "ingestion_timestamp_stats", {"count": 0, "sum": 0, "min": None, "max": None}
+        )
+        if not config.publish_trend_bundles:
+            result["ingestion_to_output_latency"] = summarize_ingestion_to_output(
+                timestamp_stats, time.time_ns() // 1_000_000
+            )
+            return result
+
+        if not config.trend_source_namespace:
+            # Config validates this invariant; retain a local guard for non-Config
+            # callers and to prevent publication with an unstable implicit identity.
+            raise ValueError(
+                "trend_source_namespace is required when trend bundle publication is enabled"
+            )
+
+        started = time.perf_counter()
+        from pymongo import MongoClient
+
+        with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
+            collection = client[config.mongo_database][BUNDLE_COLLECTION_NAME]
+            bundle_report = write_trend_bundles(
+                top_k,
+                collection,
+                config,
+                source_namespace=config.trend_source_namespace,
+                source_scope=config.trend_source_scope,
+                retention_seconds=config.ttl_seconds,
+            )
+
+        result = dict(result)
+        result["trend_bundles"] = {
+            "collection": BUNDLE_COLLECTION_NAME,
+            "source_namespace": config.trend_source_namespace,
+            "source_scope": config.trend_source_scope,
+            **asdict(bundle_report),
+            "publication_duration_ms": round((time.perf_counter() - started) * 1000, 3),
+        }
         result["ingestion_to_output_latency"] = summarize_ingestion_to_output(
             timestamp_stats, time.time_ns() // 1_000_000
         )
         return result
-
-    if not config.trend_source_namespace:
-        # Config validates this invariant; retain a local guard for non-Config
-        # callers and to prevent publication with an unstable implicit identity.
-        raise ValueError(
-            "trend_source_namespace is required when trend bundle publication is enabled"
-        )
-
-    started = time.perf_counter()
-    from pymongo import MongoClient
-
-    with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
-        collection = client[config.mongo_database][BUNDLE_COLLECTION_NAME]
-        bundle_report = write_trend_bundles(
-            top_k,
-            collection,
-            config,
-            source_namespace=config.trend_source_namespace,
-            source_scope=config.trend_source_scope,
-            retention_seconds=config.ttl_seconds,
-        )
-
-    result = dict(result)
-    result["trend_bundles"] = {
-        "collection": BUNDLE_COLLECTION_NAME,
-        "source_namespace": config.trend_source_namespace,
-        "source_scope": config.trend_source_scope,
-        **asdict(bundle_report),
-        "publication_duration_ms": round((time.perf_counter() - started) * 1000, 3),
-    }
-    result["ingestion_to_output_latency"] = summarize_ingestion_to_output(
-        timestamp_stats, time.time_ns() // 1_000_000
-    )
-    return result
+    finally:
+        top_k.unpersist()
 
 
 def _foreach_batch(batch_df, batch_id, config: Config, sink_log: Path) -> dict:

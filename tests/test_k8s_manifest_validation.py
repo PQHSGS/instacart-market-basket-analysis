@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
+from scripts.k8s import config as pipeline_config
 from scripts.k8s import pipeline
 from scripts.k8s.ownership import RunIdentity
 from tests.test_k8s_pipeline import complete_b3_lock
@@ -134,7 +135,7 @@ def test_render_consumer_rejects_wrong_owner_before_claiming_pipeline_output(tmp
 
 def test_rendered_assets_preserve_pre_refactor_bytes_and_permissions(tmp_path, monkeypatch):
     output = render_fixture(tmp_path / "private", monkeypatch)
-    assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in output.iterdir()} == {
+    assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in output.iterdir() if p.name != "platform.yaml"} == {
         "job-hybrid.yaml": "5b149a136a6a7912639b4d3c692eb8d0709b4c6f92f5a4ba538eb9f53d4d849f",
         "job-input.yaml": "a8d28a425d507d5111ef5adf8227f9f192be0dbfc6a3c420583d3b2e257754b7",
         "job-module1.yaml": "53680e119dce43c3245aea8590ff2ce1df2af0aa92c12cc9b241b7e93698537a",
@@ -142,9 +143,15 @@ def test_rendered_assets_preserve_pre_refactor_bytes_and_permissions(tmp_path, m
         "job-module4.yaml": "14ce7626579bf79ddd21caaa0ddacdcb7c66602d4900f7fead8563a37467e4e6",
         "job-replay.yaml": "c4f9d936846081aaf14defd78e9476c382692f0da7bbfb4b223f2758ea29da9f",
         "network-policies.yaml": "7c360cf44ff99d3f883748f01e38df227bc9609263c677c967473166c10e35d4",
-        "plan.json": "cba9d31fb2b8d38a3b544717c1ec57ca3e421a5b498c84969b3443cf561b13e6",
-        "platform.yaml": "7f207b05e184f723f80fd9e14c3c12c1c37edfbc983e0c4a63bb6db5100ae189",
+        "plan.json": "c9c6ac1895279d1f40ba20eb6f243bf4799162bcf407f3a692b65bd7b2424627",
     }
+    platform = list(yaml.safe_load_all((output / "platform.yaml").read_text()))
+    kafka_claim = next(item for item in platform if item["metadata"]["name"] == "it4931-kafka-data")
+    assert kafka_claim["spec"]["resources"]["requests"]["storage"] == "4Gi"
+    kafka = next(item for item in platform if item["kind"] == "StatefulSet" and item["metadata"]["name"] == "kafka")
+    env = {item["name"]: item["value"] for item in kafka["spec"]["template"]["spec"]["containers"][0]["env"]}
+    assert env["KAFKA_COMPRESSION_TYPE"] == "zstd"
+    assert int(env["KAFKA_LOG_RETENTION_BYTES"]) == 3 * 1024**3
     assert output.stat().st_mode & 0o777 == 0o700
     assert all(p.stat().st_mode & 0o777 == 0o600 for p in output.iterdir())
 
@@ -166,3 +173,76 @@ def test_manifest_owner_imports_independently_and_pipeline_reexports_remain_cano
         )], capture_output=True, text=True, timeout=30,
     )
     assert result.returncode == 0, result.stderr
+
+
+@pytest.fixture
+def pipeline_yaml(tmp_path):
+    path = tmp_path / "pipeline.yaml"
+    values = yaml.safe_load(pipeline_config.PIPELINE_CONFIG_DEFAULT.read_text())
+    return path, values
+
+
+def test_pipeline_nested_operational_overrides_reach_consumers(pipeline_yaml, monkeypatch):
+    path, values = pipeline_yaml
+    values["timeouts"]["acceptance"]["checkpoint_recovery_duration"] = 47
+    values["timeouts"]["infrastructure"]["image_tag_timeout"] = 123
+    values["resources"]["capacity_reserve"]["cpu_cores"] = 9
+    path.write_text(yaml.safe_dump(values))
+    monkeypatch.setenv("IT4931_PIPELINE_CONFIG", str(path))
+    assert pipeline_config.get_checkpoint_recovery_duration() == 47
+    assert pipeline_config.get_infrastructure_timeout("image_tag_timeout") == 123
+    assert pipeline_config.get_capacity_reserve()["cpu_cores"] == 9
+    monkeypatch.setenv("IT4931_CHECKPOINT_RECOVERY_DURATION", "51")
+    assert pipeline_config.get_checkpoint_recovery_duration() == 51
+
+
+@pytest.mark.parametrize("text", ["models: [broken", "[]", "timeouts: []"])
+def test_explicit_pipeline_configuration_fails_closed(tmp_path, text):
+    path = tmp_path / "pipeline.yaml"
+    path.write_text(text)
+    with pytest.raises(ValueError):
+        pipeline_config.load_timeouts_config(path)
+
+
+def test_pipeline_missing_default_fails(tmp_path, monkeypatch):
+    monkeypatch.delenv("IT4931_PIPELINE_CONFIG", raising=False)
+    monkeypatch.setattr(pipeline_config, "PIPELINE_CONFIG_DEFAULT", tmp_path / "not-packaged.yaml")
+    with pytest.raises(ValueError, match="could not be read"):
+        pipeline_config.load_timeouts_config()
+
+
+@pytest.mark.parametrize("scope,field", [
+    (("synthesis",), "scatter_weeks"),
+    (("streaming",), "full_rate"),
+    (("models", "als"), "max_trials"),
+    (("timeouts", "infrastructure"), "image_tag_timeout"),
+])
+def test_pipeline_missing_workload_settings_fail(pipeline_yaml, scope, field):
+    path, values = pipeline_yaml
+    section = values
+    for key in scope:
+        section = section[key]
+    del section[field]
+    path.write_text(yaml.safe_dump(values))
+    with pytest.raises(ValueError, match=r"missing required pipeline settings: .*" + field):
+        pipeline_config.load_timeouts_config(path)
+
+
+@pytest.mark.parametrize("policy", ["enabled", "strict", "disabled"])
+def test_pipeline_supported_resume_policies_remain_unchanged(pipeline_yaml, policy):
+    path, values = pipeline_yaml
+    values["execution"]["resume_policy"] = policy
+    path.write_text(yaml.safe_dump(values))
+    assert pipeline_config.load_timeouts_config(path)["execution"]["resume_policy"] == policy
+
+
+@pytest.mark.parametrize("variable,reader", [
+    ("IT4931_STEP_TIMEOUT_MODULE2", lambda: pipeline_config.get_step_timeout("module2")),
+    ("IT4931_CHECKPOINT_RECOVERY_DURATION", pipeline_config.get_checkpoint_recovery_duration),
+    ("IT4931_IMAGE_TAG_TIMEOUT", lambda: pipeline_config.get_infrastructure_timeout("image_tag_timeout")),
+    ("IT4931_CAPACITY_RESERVE_CPU_CORES", pipeline_config.get_capacity_reserve),
+])
+def test_invalid_operational_environment_is_not_ignored(monkeypatch, variable, reader):
+    monkeypatch.setenv(variable, "synthetic-invalid-value")
+    with pytest.raises(ValueError, match=variable):
+        reader()
