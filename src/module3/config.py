@@ -34,8 +34,8 @@ def _interval_microseconds(value: str, field: str) -> int:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be a fixed-length Spark interval")
     text = value.strip()
-    if text.lower().startswith("interval ") and field != "window_short":
-        text = text[len("interval "):].strip()
+    if text.lower().startswith("interval "):
+        raise ValueError(f"{field} must omit the 'interval' keyword prefix")
     position = 0
     total = Decimal(0)
     while position < len(text):

@@ -296,7 +296,9 @@ def _read_graph_catalog(
             raise SourceSnapshotError(f"graph catalog contains duplicate product_id {product_id}")
         products[product_id] = product_name
         pr_val = row.get("pagerank")
-        if isinstance(pr_val, (int, float)):
+        if pr_val is not None:
+            if isinstance(pr_val, bool) or not isinstance(pr_val, (int, float)) or not math.isfinite(pr_val) or pr_val < 0:
+                raise SourceSnapshotError(f"graph product {product_id} has an invalid pagerank")
             pageranks[product_id] = float(pr_val)
 
     missing_als = tuple(sorted(set(als_product_ids).difference(products)))

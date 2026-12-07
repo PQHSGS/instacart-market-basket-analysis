@@ -46,9 +46,14 @@ def test_generator_widens_narrow_time_columns():
         }
     )
     result = prepare_orders(orders, SyntheticConfig(time_mode="hash"))
-    minute = (3421083 * 10**6 + 1) % 60
-    assert (int(result.iloc[0].base_ms) - BASE_EPOCH_MS) % DAY_MS == 23 * 3600000 + minute * 60000
-    assert order_time_parts(orders.order_id, "hash", 42)[0].tolist() == [minute]
+    minutes, seconds = order_time_parts(orders.order_id, "hash", 42)
+    minute, second = int(minutes[0]), int(seconds[0])
+    assert (int(result.iloc[0].base_ms) - BASE_EPOCH_MS) % DAY_MS == (
+        23 * 3600000 + minute * 60000 + second * 1000
+    )
+    # Deterministic hash mode must distribute across all 60 minutes (not just 3 values).
+    sample_minutes, _ = order_time_parts(pd.Series(range(1, 501), dtype="int32"), "hash", 42)
+    assert len(set(sample_minutes.tolist())) > 40
 
 
 def source(path, dates=("2024-01-01", "2024-01-02") * 3):

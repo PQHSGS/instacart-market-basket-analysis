@@ -55,13 +55,12 @@ class ApiConfig:
                 or "\x00" in namespace
             ):
                 raise ValueError("configured trend namespaces must be stable strings of at most 256 characters")
-        for name in (
-            "server_selection_timeout_ms",
-            "connect_timeout_ms",
-            "socket_timeout_ms",
-            "max_time_ms",
+        for name, value in (
+            ("server_selection_timeout_ms", self.server_selection_timeout_ms),
+            ("connect_timeout_ms", self.connect_timeout_ms),
+            ("socket_timeout_ms", self.socket_timeout_ms),
+            ("max_time_ms", self.max_time_ms),
         ):
-            value = getattr(self, name)
             if type(value) is not int or not 1 <= value <= 60_000:
                 raise ValueError(f"{name} must be an integer between 1 and 60000")
         if not isinstance(self.application_root, (str, Path)) or not str(self.application_root).strip():

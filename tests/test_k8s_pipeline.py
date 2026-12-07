@@ -332,7 +332,7 @@ class PipelinePlannerTests(unittest.TestCase):
             def fake_subprocess(command, *, env, log_path, timeout):
                 calls.append((list(command), dict(env)))
                 if "src.module1.generate" in command:
-                    feed = Path(command[command.index("--out-dir") + 1])
+                    feed = Path(command[command.index("--output-dir") + 1])
                     feed.mkdir(parents=True)
                     (feed / "events.parquet").write_bytes(b"offline synthetic parquet placeholder")
 
@@ -349,12 +349,13 @@ class PipelinePlannerTests(unittest.TestCase):
             ):
                 receipt = pipeline_task.step_module1()
             clean = calls[0][0]
-            self.assertEqual(clean[clean.index("--data-dir") + 1], str(runtime_root / "work" / "module1-offline"))
+            expected_work = runtime_root / "work" / f"module1-{self.identity.run_id}"
+            self.assertEqual(clean[clean.index("--data-dir") + 1], str(expected_work))
             self.assertEqual(clean[clean.index("--raw-dir") + 1], str(input_root))
             stage = calls[2][0]
             self.assertEqual(stage[stage.index("--raw-dir") + 1], str(input_root))
             self.assertEqual(stage[stage.index("--user") + 1], "k8spipeline")
-            self.assertFalse((runtime_root / "work" / "module1-offline" / "raw").exists())
+            self.assertFalse((expected_work / "raw").exists())
             self.assertEqual(receipt["status"], "completed")
 
     def test_module4_task_passes_run_scoped_database_to_publisher(self):

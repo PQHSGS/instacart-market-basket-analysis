@@ -9,12 +9,24 @@ from typing import Any
 
 #: Configuration keys every module session must set identically.
 INVARIANT_SPARK_CONFIG: dict[str, str] = {
-    "spark.sql.adaptive.enabled": "false",
-    "spark.sql.autoBroadcastJoinThreshold": "-1",
     "spark.sql.session.timeZone": "UTC",
     "spark.sql.ansi.enabled": "true",
     "spark.sql.debug.maxToStringFields": "200",
     "spark.sql.maxMetadataStringLength": "10000",
+}
+
+#: Settings applied only when a controlled physical-plan benchmark needs
+#: adaptive execution and automatic broadcast joins turned off.
+CONTROLLED_BENCHMARK_SPARK_CONFIG: dict[str, str] = {
+    "spark.sql.adaptive.enabled": "false",
+    "spark.sql.autoBroadcastJoinThreshold": "-1",
+}
+
+#: Production defaults enabling Adaptive Query Execution and auto-broadcast.
+DEFAULT_OPTIMIZATION_SPARK_CONFIG: dict[str, str] = {
+    "spark.sql.adaptive.enabled": "true",
+    "spark.sql.adaptive.coalescePartitions.enabled": "true",
+    "spark.sql.autoBroadcastJoinThreshold": "10485760",
 }
 
 
@@ -33,17 +45,33 @@ def build_session(
     total_cores: int | None = None,
     executor_memory: str | None = None,
     executor_cores: int | None = None,
+    controlled_benchmarks: bool = False,
 ):
     """Create a SparkSession that satisfies the project-wide invariants.
 
-    `extra_config` holds the keys that are genuinely module-specific. It is
-    applied last so a module can override a default it owns, but it cannot
-    accidentally change an invariant without the change being visible here.
+    Production sessions enable Adaptive Query Execution (AQE) and 10 MB
+    auto-broadcast by default. Pass ``controlled_benchmarks=True`` only for
+    controlled physical-plan experiments (e.g., Module 2 join benchmarks).
+
+    ``extra_config`` holds genuinely module-specific keys; attempting to
+    override ``INVARIANT_SPARK_CONFIG`` raises ``ValueError``.
     """
     from pyspark.sql import SparkSession
 
+    extra = dict(extra_config or {})
+    forbidden = sorted(set(extra).intersection(INVARIANT_SPARK_CONFIG))
+    if forbidden:
+        raise ValueError(
+            f"extra_config cannot override invariant Spark keys: {', '.join(forbidden)}"
+        )
+
     builder = SparkSession.builder.appName(app_name).master(config.master)
-    for key, value in INVARIANT_SPARK_CONFIG.items():
+    optimization_config = (
+        CONTROLLED_BENCHMARK_SPARK_CONFIG
+        if controlled_benchmarks
+        else DEFAULT_OPTIMIZATION_SPARK_CONFIG
+    )
+    for key, value in optimization_config.items():
         builder = builder.config(key, value)
     builder = builder.config("spark.sql.shuffle.partitions", str(config.shuffle_partitions))
     builder = builder.config("spark.cores.max", str(total_cores if total_cores is not None else 2))
@@ -67,7 +95,9 @@ def build_session(
             .config("spark.eventLog.rolling.enabled", "false")
             .config("spark.eventLog.dir", event_dir.resolve().as_uri())
         )
-    for key, value in (extra_config or {}).items():
+    for key, value in extra.items():
+        builder = builder.config(key, value)
+    for key, value in INVARIANT_SPARK_CONFIG.items():
         builder = builder.config(key, value)
 
     spark = builder.getOrCreate()

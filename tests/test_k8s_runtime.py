@@ -110,7 +110,7 @@ class RuntimePreflightTests(unittest.TestCase):
             ),
         ]
         executor = FakeExecutor(responses)
-        result = collect_cluster_identity(executor, identity, execute=True)
+        result = collect_cluster_identity(executor, identity)
         self.assertEqual(result["cluster_uid"], "cluster-uid")
         self.assertEqual(result["architecture"], "linux/amd64")
         self.assertEqual(result["node_count"], 1)

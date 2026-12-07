@@ -215,7 +215,7 @@ def prepare_run_lock(
         )
     except RuntimePreflightError as exc:
         raise DemoError(f"dedicated profile creation stopped safely: {exc}") from exc
-    cluster = collect_cluster_identity(executor, identity, execute=True)
+    cluster = collect_cluster_identity(executor, identity)
     cluster_components = collect_cluster_component_images(executor, identity, execute=True)
     cluster["cni_version"] = cluster_components["cni_version"]
     storage = collect_storage_class_identity(executor, identity, execute=True)

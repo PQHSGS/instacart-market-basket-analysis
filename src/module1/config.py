@@ -5,11 +5,10 @@ documentable. See docs/docker.md#syntheticconfig-and-scenarios.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from pathlib import Path
 
-if TYPE_CHECKING:
-    import numpy as np
+from ..common.runtime import REPOSITORY_ROOT, config_section, read_yaml_mapping
 
 INT32_MAX = 2**31 - 1
 PARQUET_COMPRESSION = "zstd"
@@ -53,23 +52,20 @@ class DeltaSampler:
     def uniform(cls, lo_s: float, hi_s: float) -> "DeltaSampler":
         return cls("uniform", None, lo_s, hi_s)
 
-    def sample(self, rng: "np.random.Generator", size: int) -> "np.ndarray":
-        """Draw gaps using the caller's random generator and configured bounds."""
-        import numpy as np
-
-        if self.kind == "uniform":
-            return rng.uniform(self.lo_s, self.hi_s, size=size)
-        gap = -self.mean_s * np.log1p(-rng.random(size))
-        return np.clip(gap, self.lo_s, self.hi_s)
-
     def validate(self) -> None:
         """Reject unsupported distributions or invalid distribution parameters."""
         if self.kind == "exponential":
-            if not (5.0 <= self.mean_s <= 300.0):
+            if self.mean_s is None or not (5.0 <= self.mean_s <= 300.0):
                 raise ValueError(f"exponential mean out of range: {self.mean_s}")
+            if self.lo_s <= 0 or self.hi_s < self.lo_s:
+                raise ValueError(
+                    f"exponential bounds must satisfy 0 < lo <= hi: {self.lo_s}, {self.hi_s}"
+                )
         elif self.kind == "uniform":
-            if self.lo_s < 0 or self.hi_s <= self.lo_s:
-                raise ValueError(f"uniform bounds must satisfy 0 <= lo < hi: {self.lo_s}, {self.hi_s}")
+            if self.lo_s <= 0 or self.hi_s <= self.lo_s:
+                raise ValueError(
+                    f"uniform bounds must satisfy 0 < lo < hi: {self.lo_s}, {self.hi_s}"
+                )
         else:
             raise ValueError(f"unknown delta kind: {self.kind!r}")
 
@@ -127,11 +123,65 @@ class SyntheticConfig:
             raise ValueError(f"limit_users must be positive, got {self.limit_users}")
         self.delta.validate()
 
+    @classmethod
+    def from_pipeline_config(
+        cls,
+        path: Path | None = None,
+        *,
+        scenario: str | None = None,
+        seed: int | None = None,
+        scatter_window_weeks: int | None = None,
+        time_mode: str | None = None,
+        limit_users: int | None = None,
+    ) -> "SyntheticConfig":
+        """Load synthesis defaults from config/pipeline.yaml, applying non-None overrides."""
+        yaml_path = path if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
+        section = config_section(read_yaml_mapping(yaml_path), "synthesis")
+        resolved_scenario = scenario if scenario is not None else str(section["scenario"])
+        resolved_seed = seed if seed is not None else int(section["seed"])
+        resolved_weeks = (
+            scatter_window_weeks
+            if scatter_window_weeks is not None
+            else int(section["scatter_weeks"])
+        )
+        resolved_time_mode = time_mode if time_mode is not None else str(section["time_mode"])
+        delta_cfg = section.get("delta_sampler")
+        config = cls.from_scenario(
+            resolved_scenario,
+            seed=resolved_seed,
+            scatter_window_weeks=resolved_weeks,
+            time_mode=resolved_time_mode,
+            limit_users=limit_users,
+        )
+        if scenario is None and isinstance(delta_cfg, dict):
+            kind = str(delta_cfg["kind"])
+            if kind == "uniform":
+                delta = DeltaSampler.uniform(float(delta_cfg["lo_s"]), float(delta_cfg["hi_s"]))
+            else:
+                delta = DeltaSampler.exponential(
+                    float(delta_cfg["mean_s"]),
+                    float(delta_cfg["lo_s"]),
+                    float(delta_cfg["hi_s"]),
+                )
+            config = cls(
+                seed=config.seed,
+                scatter_window_weeks=config.scatter_window_weeks,
+                time_mode=config.time_mode,
+                delta=delta,
+                limit_users=config.limit_users,
+            )
+            config.validate()
+        return config
+
     def to_dict(self) -> dict:
         """Return manifest settings with the nested sampler serialized as a dict."""
-        data = {field.name: getattr(self, field.name) for field in fields(self)}
-        data["delta"] = self.delta.to_dict()
-        return data
+        return {
+            "seed": self.seed,
+            "scatter_window_weeks": self.scatter_window_weeks,
+            "time_mode": self.time_mode,
+            "delta": self.delta.to_dict(),
+            "limit_users": self.limit_users,
+        }
 
 
 SCENARIOS: dict[str, dict] = {

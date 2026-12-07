@@ -79,7 +79,7 @@ jobs:
           for attempt in first replay; do
             python scripts/module4.py all --run-id ci-full-$attempt --scope full_data \
               --source-receipt data/raw/source-receipt.json --shuffle-partitions 32 \
-              --executor-memory 2g --executor-cores 4 --total-cores 4 --als-blocks 8 \
+              --executor-memory 2g --executor-cores 2 --total-cores 2 --als-blocks 8 \
               --graph-min-edge-weight 10 \
               --pilot-users 5000 --max-trials 1 --model-version als-ci-full --graph-version graph-ci-full \
               2>&1 | tee results/module4/acceptance-ci/$attempt.log

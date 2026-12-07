@@ -379,11 +379,16 @@ def validate_snapshot(client, database, collection_name, version_field, version,
     """Read-only active snapshot check for the operational smoke runner."""
     collection = client[database][collection_name]
     count = int(collection.count_documents({version_field: version}))
+    group_key = (
+        {"product_id": "$product_id"}
+        if version_field == "graph_version"
+        else {"product_id": "$product_id", "user_id": "$user_id"}
+    )
     duplicate = list(
         collection.aggregate(
             [
                 {"$match": {version_field: version}},
-                {"$group": {"_id": {"product_id": "$product_id", "user_id": "$user_id"}, "n": {"$sum": 1}}},
+                {"$group": {"_id": group_key, "n": {"$sum": 1}}},
                 {"$match": {"n": {"$gt": 1}}},
                 {"$limit": 1},
             ]

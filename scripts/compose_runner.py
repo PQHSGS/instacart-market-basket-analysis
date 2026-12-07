@@ -92,9 +92,10 @@ class ModuleRunner:
 MODULE_RUNNERS: dict[str, ModuleRunner] = {
     "module2": ModuleRunner(
         service="module2",
-        services=("spark-master", "spark-worker", "mongodb"),
+        services=("namenode", "datanode", "spark-master", "spark-worker"),
         commit_env="MODULE2_COMMIT",
-        remove_orphans=True,
+        no_deps=True,
+        serving_service="mongodb",
         help_target="src.module2.cli",
     ),
     "module3": ModuleRunner(

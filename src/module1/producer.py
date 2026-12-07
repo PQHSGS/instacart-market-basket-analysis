@@ -196,7 +196,11 @@ def publish_rows(
                 poison_remaining -= 1
             send_tracked(producer, topic, message, accounting)
             if accounting.attempted_events % 100 == 0:
-                latencies.append(message["ingestion_time_epoch_ms"] - event_time_ms)
+                pacing_lag_ms = int(max(0.0, (time.monotonic() - target_time) * 1000.0)) if (
+                    (target_events_per_second is not None and target_events_per_second > 0)
+                    or (target_events_per_second is None and replay_speed > 0)
+                ) else 0
+                latencies.append(pacing_lag_ms)
             if accounting.attempted_events % 50_000 == 0:
                 rate = accounting.attempted_events / max(1e-9, time.monotonic() - replay_start)
                 print(f"  attempted={accounting.attempted_events:,} rate={rate:,.0f}/s", flush=True)
@@ -322,7 +326,7 @@ def main(argv=None) -> int:
     )
     if latencies:
         p50, p99 = np.percentile(np.asarray(latencies, dtype="int64"), [50, 99])
-        print(f"  ingestion - event_time (ms): p50={p50:.0f} p99={p99:.0f}", flush=True)
+        print(f"  producer pacing lag (ms): p50={p50:.0f} p99={p99:.0f}", flush=True)
     if args.receipt is not None:
         args.receipt.parent.mkdir(parents=True, exist_ok=True)
         args.receipt.write_text(

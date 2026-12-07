@@ -90,35 +90,24 @@ def main(argv=None):
             summary, outputs = analyze(spark, tables, report["validation"]["counts"], args.min_support)
             save_redacted_json(output / "analytics.json", summary)
             feature_timestamp = report["environment"]["timestamp_utc"]
-            for feature_name in (
-                "user_features",
-                "user_behavior_features",
-                "product_features",
-                "user_product_features",
-            ):
-                outputs[feature_name] = tag_features(outputs[feature_name], run_id, feature_timestamp)
-                outputs[feature_name].write.mode("overwrite").parquet(config.features(feature_name))
+            outputs["user_features"] = tag_features(outputs["user_features"], run_id, feature_timestamp)
+            outputs["user_features"].write.mode("overwrite").parquet(config.features("user_features"))
             for name in (
                 "batch_product_metrics",
                 "department_metrics",
                 "department_daily_trends",
                 "department_hour_metrics",
-                "user_behavior_features",
-                "product_features",
-                "user_product_features",
             ):
                 outputs[name].write.mode("error").parquet((output / name).resolve().as_uri())
             if not args.skip_serving:
                 publish_mongo(
                     outputs, os.environ.get("MONGODB_URI", "mongodb://localhost:27017/instacart"), run_id
                 )
+            spark.catalog.clearCache()
             report["analytics"] = {
                 "summary": "analytics.json",
                 "mongo_published": not args.skip_serving,
                 "user_features": config.features("user_features"),
-                "user_behavior_features": config.features("user_behavior_features"),
-                "product_features": config.features("product_features"),
-                "user_product_features": config.features("user_product_features"),
                 "user_features_scope": "prior_only",
                 "user_features_run_id": run_id,
                 "feature_scope": "prior_only",

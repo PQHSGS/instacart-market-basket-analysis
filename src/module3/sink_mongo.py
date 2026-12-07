@@ -69,7 +69,58 @@ def write_mongo(batch_df: DataFrame, batch_id: int, config: Config, batch_size: 
     replaced_documents = 0
     ingestion_timestamps = {"count": 0, "sum": 0, "min": None, "max": None}
     window_ends = [row.window_end for row in batch_df.select("window_end").distinct().collect()]
+    if not window_ends:
+        return {
+            "batch_id": batch_id,
+            "rows": 0,
+            "skipped": True,
+            "windows": 0,
+            "max_rows_per_window": 0,
+            "top_k_per_window": config.mongo_top_k_per_window,
+            "replaced_documents": 0,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+            "ingestion_timestamp_stats": ingestion_timestamps,
+            **totals,
+        }
     windows = {window_end: 0 for window_end in window_ends}
+    now = datetime.now(timezone.utc)
+    validated_operations = []
+    # Validate all rows before deleting existing snapshots so a bad row never
+    # wipes out previously committed windows.
+    for row in batch_df.toLocalIterator():
+        row_count += 1
+        doc = row.asDict()
+        ingestion_timestamp = doc.pop("_latest_ingestion_time_epoch_ms", None)
+        if ingestion_timestamp is not None:
+            if type(ingestion_timestamp) is not int or ingestion_timestamp <= 0:
+                raise ValueError("Sink row has invalid latest ingestion timestamp")
+            ingestion_timestamps["count"] += 1
+            ingestion_timestamps["sum"] += ingestion_timestamp
+            ingestion_timestamps["min"] = (
+                ingestion_timestamp
+                if ingestion_timestamps["min"] is None
+                else min(ingestion_timestamps["min"], ingestion_timestamp)
+            )
+            ingestion_timestamps["max"] = (
+                ingestion_timestamp
+                if ingestion_timestamps["max"] is None
+                else max(ingestion_timestamps["max"], ingestion_timestamp)
+            )
+        if not 1 <= int(doc["trend_rank"]) <= config.mongo_top_k_per_window:
+            raise ValueError(
+                f"Sink row rank {doc['trend_rank']} exceeds Top-K "
+                f"{config.mongo_top_k_per_window}"
+            )
+        windows[doc["window_end"]] += 1
+        if windows[doc["window_end"]] > config.mongo_top_k_per_window:
+            raise ValueError(
+                f"Window {doc['window_end']} exceeds Top-K "
+                f"{config.mongo_top_k_per_window}"
+            )
+        doc["updated_at"] = now
+        doc_id = document_identity(doc["window_end"], doc["product_id"])
+        validated_operations.append(UpdateOne({"_id": doc_id}, {"$set": doc}, upsert=True))
+
     with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
         col = client[config.mongo_database][config.mongo_collection]
         ensure_indexes(col, config.ttl_seconds)
@@ -81,54 +132,11 @@ def write_mongo(batch_df: DataFrame, batch_id: int, config: Config, batch_size: 
                 {"window_end": {"$in": window_ends[start : start + 10_000]}}
             ).deleted_count
 
-        operations = []
-
-        def flush():
-            if not operations:
-                return
-            result = col.bulk_write(operations, ordered=False)
+        for start in range(0, len(validated_operations), batch_size):
+            result = col.bulk_write(validated_operations[start : start + batch_size], ordered=False)
             totals["upserted"] += result.upserted_count
             totals["modified"] += result.modified_count
             totals["matched"] += result.matched_count
-            operations.clear()
-
-        now = datetime.now(timezone.utc)
-        for row in batch_df.toLocalIterator():
-            row_count += 1
-            doc = row.asDict()
-            ingestion_timestamp = doc.pop("_latest_ingestion_time_epoch_ms", None)
-            if ingestion_timestamp is not None:
-                if type(ingestion_timestamp) is not int or ingestion_timestamp <= 0:
-                    raise ValueError("Sink row has invalid latest ingestion timestamp")
-                ingestion_timestamps["count"] += 1
-                ingestion_timestamps["sum"] += ingestion_timestamp
-                ingestion_timestamps["min"] = (
-                    ingestion_timestamp
-                    if ingestion_timestamps["min"] is None
-                    else min(ingestion_timestamps["min"], ingestion_timestamp)
-                )
-                ingestion_timestamps["max"] = (
-                    ingestion_timestamp
-                    if ingestion_timestamps["max"] is None
-                    else max(ingestion_timestamps["max"], ingestion_timestamp)
-                )
-            if not 1 <= int(doc["trend_rank"]) <= config.mongo_top_k_per_window:
-                raise ValueError(
-                    f"Sink row rank {doc['trend_rank']} exceeds Top-K "
-                    f"{config.mongo_top_k_per_window}"
-                )
-            windows[doc["window_end"]] += 1
-            if windows[doc["window_end"]] > config.mongo_top_k_per_window:
-                raise ValueError(
-                    f"Window {doc['window_end']} exceeds Top-K "
-                    f"{config.mongo_top_k_per_window}"
-                )
-            doc["updated_at"] = now
-            doc_id = document_identity(doc["window_end"], doc["product_id"])
-            operations.append(UpdateOne({"_id": doc_id}, {"$set": doc}, upsert=True))
-            if len(operations) >= batch_size:
-                flush()
-        flush()
     return {
         "batch_id": batch_id,
         "rows": row_count,

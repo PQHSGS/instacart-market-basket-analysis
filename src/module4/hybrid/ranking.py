@@ -203,8 +203,10 @@ def _read_catalog_details(
         if product_id in names:
             raise RankingContractError(f"product catalog contains duplicate product_id {product_id}")
         names[product_id] = product_name
-        pr = getattr(row, "pagerank", None) if not isinstance(row, Mapping) else row.get("pagerank")
-        if pr is not None and isinstance(pr, (int, float)) and math.isfinite(pr):
+        pr = row.get("pagerank") if isinstance(row, Mapping) else row.pagerank
+        if pr is not None:
+            if isinstance(pr, bool) or not isinstance(pr, (int, float)) or not math.isfinite(pr) or pr < 0:
+                raise RankingContractError(f"catalog.pagerank for product {product_id} must be finite and non-negative")
             pageranks[product_id] = float(pr)
     return names, pageranks
 
@@ -338,7 +340,7 @@ def rank_hybrid_recommendations(
         norm_pr = normalized_pr.get(product_id, 0.0)
         pr_score = pagerank_scores.get(product_id)
 
-        if config.beta > 0.0 and pagerank_scores:
+        if mode == "hybrid" and config.beta > 0.0 and pagerank_scores:
             final_score = (
                 config.alpha * normalized_als_score
                 + config.beta * norm_pr

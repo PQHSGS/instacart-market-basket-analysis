@@ -199,7 +199,7 @@ def _time_token(value: datetime | None) -> str | None:
 
 
 def _config_payload(config: HybridRankingConfig) -> dict[str, Any]:
-    return {
+    payload = {
         "als_top_n": config.als_top_n,
         "trend_top_m": config.trend_top_m,
         "output_top_k": config.output_top_k,
@@ -207,6 +207,11 @@ def _config_payload(config: HybridRankingConfig) -> dict[str, Any]:
         "epsilon": _float_token(float(config.epsilon)),
         "algorithm_version": config.algorithm_version,
     }
+    if config.beta > 0.0:
+        payload["alpha"] = _float_token(float(config.alpha))
+        payload["beta"] = _float_token(float(config.beta))
+        payload["gamma"] = _float_token(float(config.gamma))
+    return payload
 
 
 def _canonical_recommendation(row: Recommendation, index: int) -> Recommendation:
@@ -313,7 +318,10 @@ def _source_input_payload(
         product_id = positive_int(row.product_id, "captured catalog product_id", error=HybridSnapshotContractError)
         if not isinstance(row.product_name, str) or not row.product_name.strip():
             raise HybridSnapshotContractError("captured catalog product_name must be non-empty")
-        catalog_rows.append({"product_id": product_id, "product_name": row.product_name})
+        entry: dict[str, Any] = {"product_id": product_id, "product_name": row.product_name}
+        if row.pagerank is not None:
+            entry["pagerank"] = _float_token(float(row.pagerank))
+        catalog_rows.append(entry)
     catalog_rows.sort(key=lambda value: value["product_id"])
 
     trend_rows = []

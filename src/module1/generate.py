@@ -89,8 +89,10 @@ def stable_uniform(
 
 def order_time_parts(order_ids: pd.Series, mode: str, seed: int) -> tuple[np.ndarray, np.ndarray]:
     if mode == "hash":
-        minute = (order_ids.astype("int64") * 10**6 + 1) % 60
-        return minute.to_numpy(), np.zeros(len(order_ids), dtype="int64")
+        # Purely order_id-keyed SplitMix64 hash (independent of seed) uniformly spanning [0, 60).
+        minute = np.floor(stable_uniform(0, "order-hash-minute", order_ids) * 60).astype("int64")
+        second = np.floor(stable_uniform(0, "order-hash-second", order_ids) * 60).astype("int64")
+        return minute, second
     minute = np.floor(stable_uniform(seed, "order-minute", order_ids) * 60).astype("int64")
     second = np.floor(stable_uniform(seed, "order-second", order_ids) * 60).astype("int64")
     return minute, second
@@ -288,8 +290,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     default_data_dir = Path(__file__).resolve().parents[2] / "data" / "clean"
     parser.add_argument("--data-dir", default=str(default_data_dir))
-    parser.add_argument("--output-dir", "--out-dir", dest="output_dir", default=None)
-    parser.add_argument("--scenario", default="default")
+    parser.add_argument("--output-dir", dest="output_dir", default=None)
+    parser.add_argument("--scenario", default=None)
     parser.add_argument("--scatter-weeks", type=int, default=None, choices=(1, 4, 13, 26, 52))
     parser.add_argument("--time-mode", choices=("uniform", "hash"), default=None)
     parser.add_argument("--limit-users", type=int, default=None)
@@ -304,38 +306,61 @@ def main(argv: list[str] | None = None) -> int:
         print(preset_summary())
         return 0
 
-    config = SyntheticConfig.from_scenario(
-        args.scenario,
-        seed=args.seed,
-        scatter_window_weeks=args.scatter_weeks,
-        time_mode=args.time_mode,
-        limit_users=args.limit_users,
-    )
+    if args.scenario is None and args.scatter_weeks is None and args.time_mode is None and args.seed is None:
+        config = SyntheticConfig.from_pipeline_config(limit_users=args.limit_users)
+    else:
+        config = SyntheticConfig.from_pipeline_config(
+            scenario=args.scenario,
+            seed=args.seed,
+            scatter_window_weeks=args.scatter_weeks,
+            time_mode=args.time_mode,
+            limit_users=args.limit_users,
+        )
 
     clean_dir = Path(args.data_dir)
     output_dir = Path(args.output_dir) if args.output_dir else clean_dir.parent / "synthesized"
 
     orders, prior, train, products = load_clean(clean_dir)
-    order_products = pd.concat([prior, train]).reset_index(drop=True)
+    order_products = pd.concat([prior, train], ignore_index=True)
 
     scope = orders[orders["eval_set"].isin(["prior", "train"])].copy()
     user_ids = np.unique(np.sort(scope["user_id"].to_numpy()))
     if config.limit_users:
         user_ids = user_ids[: config.limit_users]
+        scope = scope[scope["user_id"].isin(user_ids)].copy()
+
+    # Pre-partition orders and order_products once by user batch index instead
+    # of scanning the full 33.8M-row order_products table on every user batch.
+    user_to_batch = pd.Series(
+        np.arange(len(user_ids), dtype="int64") // args.batch_users,
+        index=user_ids,
+    )
+    scope["_batch_idx"] = scope["user_id"].map(user_to_batch).astype("int64")
+    order_to_batch = scope.set_index("order_id")["_batch_idx"]
+    order_products["_batch_idx"] = order_products["order_id"].map(order_to_batch)
+    order_products = order_products.dropna(subset=["_batch_idx"])
+    order_products["_batch_idx"] = order_products["_batch_idx"].astype("int64")
+    grouped_orders = {idx: frame.drop(columns=["_batch_idx"]) for idx, frame in scope.groupby("_batch_idx", sort=True)}
+    grouped_products = {
+        idx: frame.drop(columns=["_batch_idx"]) for idx, frame in order_products.groupby("_batch_idx", sort=True)
+    }
+    del scope, order_products, order_to_batch, user_to_batch
 
     writer = EventWriter(output_dir, args.fmt)
     print(f"[config] {json.dumps(config.to_dict(), default=str)}", flush=True)
     total_batches = (len(user_ids) + args.batch_users - 1) // args.batch_users
-    for batch_idx, start_idx in enumerate(range(0, len(user_ids), args.batch_users)):
-        current_user_ids = user_ids[start_idx : start_idx + args.batch_users]
-        batch_stream = prepare_orders(scope[scope["user_id"].isin(current_user_ids)], config)
-        batch_order_products = order_products.merge(batch_stream[["order_id"]], on="order_id")
+    for batch_idx in range(total_batches):
+        batch_orders = grouped_orders.pop(batch_idx, None)
+        if batch_orders is None or batch_orders.empty:
+            continue
+        batch_stream = prepare_orders(batch_orders, config)
+        batch_order_products = grouped_products.pop(batch_idx, pd.DataFrame(columns=["order_id", "product_id", "add_to_cart_order", "reordered"]))
         events_df = expand_events(batch_stream, batch_order_products, products, config)
         writer.add(finalize(events_df))
-        del events_df, batch_stream, batch_order_products
+        del events_df, batch_stream, batch_order_products, batch_orders
         print(f"  batch {batch_idx + 1}/{total_batches}: events so far={writer.events_count:,}", flush=True)
     writer.close()
-    del orders, scope, order_products
+    del orders, grouped_orders, grouped_products
 
     daily_counts = pd.Series(writer.daily_counts, dtype="int64").sort_index()
     stats = {
@@ -367,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  span={stats['span'][0]}..{stats['span'][1]} days={stats['days']} "
           f"peak/mean daily={stats['peak_daily']:,}/{stats['mean_daily']:,}")
     print(f"  monotonic violations={stats['monotonic_violations']}")
-    return 0
+    return 1 if stats["monotonic_violations"] > 0 else 0
 
 
 if __name__ == "__main__":

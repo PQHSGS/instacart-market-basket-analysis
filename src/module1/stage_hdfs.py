@@ -1,4 +1,4 @@
-"""Module 1 - Step 3: HDFS Staging Layout.
+﻿"""Module 1 - Step 3: HDFS Staging Layout.
 
 Deploys raw CSVs, curated Parquet tables, dimensions, partitioned interactions,
 and schema placeholders to HDFS via WebHDFS.
@@ -194,9 +194,6 @@ def stage_interactions(
 def stage_places(client: InsecureClient, *, hdfs_root: str = HDFS_ROOT) -> None:
     for path in (
         f"{hdfs_root}/features/user_features",
-        f"{hdfs_root}/features/user_behavior_features",
-        f"{hdfs_root}/features/product_features",
-        f"{hdfs_root}/features/user_product_features",
         f"{hdfs_root}/features/als_interactions",
         f"{hdfs_root}/models/als",
     ):

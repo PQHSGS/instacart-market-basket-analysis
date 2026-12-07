@@ -8,7 +8,7 @@ from typing import Any, Mapping
 
 from pathlib import Path
 
-from ...common.runtime import config_section, finite_number, read_yaml_mapping
+from ...common.runtime import REPOSITORY_ROOT, config_section, finite_number, read_yaml_mapping
 
 @dataclass(frozen=True, slots=True)
 class HybridRankingConfig:
@@ -25,8 +25,11 @@ class HybridRankingConfig:
     algorithm_version: str = "hybrid-v1"
 
     def __post_init__(self) -> None:
-        for name in ("als_top_n", "trend_top_m", "output_top_k"):
-            value = getattr(self, name)
+        for name, value in (
+            ("als_top_n", self.als_top_n),
+            ("trend_top_m", self.trend_top_m),
+            ("output_top_k", self.output_top_k),
+        ):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
             if value > 20:
@@ -62,7 +65,7 @@ class HybridRankingConfig:
 
     @classmethod
     def from_pipeline_config(cls, path: Any = None) -> "HybridRankingConfig":
-        cfg_path = Path(path) if path is not None else Path("config/pipeline.yaml")
+        cfg_path = Path(path) if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
         if path is None and not cfg_path.exists():
             return cls()
         hybrid_cfg = config_section(read_yaml_mapping(cfg_path), "models", "hybrid")

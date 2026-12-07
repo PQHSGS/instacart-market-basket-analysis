@@ -467,7 +467,7 @@ def main() -> int:
     default_data_dir = Path(__file__).resolve().parents[2] / "data"
     parser.add_argument("--data-dir", default=str(default_data_dir))
     parser.add_argument("--raw-dir", default=None, help="six-file input directory; defaults to <data-dir>/raw")
-    parser.add_argument("--output-dir", "--out-dir", dest="output_dir", default=None)
+    parser.add_argument("--output-dir", dest="output_dir", default=None)
     parser.add_argument("--validate", action="store_true", help="Print data quality audit statistics")
     args = parser.parse_args()
 

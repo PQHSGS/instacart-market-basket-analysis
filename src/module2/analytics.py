@@ -30,7 +30,9 @@ def metrics(tables: dict[str, DataFrame]) -> tuple[DataFrame, DataFrame, DataFra
 
     Feature outputs use prior only: train remains Module 4 evaluation truth.
     """
-    enriched = history(tables)
+    from pyspark import StorageLevel
+
+    enriched = history(tables).persist(StorageLevel.MEMORY_AND_DISK)
     product = enriched.groupBy("product_id").agg(
         F.count("*").alias("purchase_count"),
         F.countDistinct("user_id").alias("unique_users"),
@@ -50,89 +52,6 @@ def metrics(tables: dict[str, DataFrame]) -> tuple[DataFrame, DataFrame, DataFra
     )
     users = users.withColumn("avg_basket_size", F.col("purchase_count") / F.col("order_count"))
     return enriched, product, department, users
-
-
-def compute_product_features(enriched: DataFrame) -> DataFrame:
-    """Compute product-level demand, cart addition priority, and reorder signatures."""
-    return (
-        enriched.groupBy("product_id").agg(
-            F.count("*").alias("purchase_count"),
-            F.countDistinct("user_id").alias("unique_users"),
-            F.sum(F.col("reordered").cast("long")).alias("reorder_count"),
-            F.avg(F.col("reordered").cast("double")).alias("reorder_rate"),
-            F.avg(F.col("add_to_cart_order").cast("double")).alias("avg_cart_position"),
-            (
-                F.sum(F.when(F.col("add_to_cart_order") <= 3, 1).otherwise(0))
-                / F.count("*")
-            ).cast("double").alias("cart_priority_ratio"),
-        )
-    )
-
-
-def compute_user_behavior_features(enriched: DataFrame, orders: DataFrame) -> DataFrame:
-    """Compute distributed user purchasing cadence, order intervals, and basket trajectories."""
-    # Restrict cadence to the exact baskets used by this feature generation.
-    # The cleaner sets the first gap to zero; it is not an observed interval.
-    prior_orders = orders.where("eval_set = 'prior'").join(
-        enriched.select("order_id").distinct(), "order_id", "left_semi",
-    )
-    intervals = F.when(F.col("order_number") > 1, F.col("days_since_prior_order").cast("double"))
-    interval_stats = prior_orders.groupBy("user_id").agg(
-        F.coalesce(F.avg(intervals), F.lit(0.0)).alias("order_interval_mean"),
-        F.coalesce(F.stddev_pop(intervals), F.lit(0.0)).alias("order_interval_std"),
-    )
-
-    baskets = enriched.groupBy("user_id", "order_id", "order_number").agg(
-        F.count("*").alias("basket_size")
-    )
-    user_order_window = Window.partitionBy("user_id").orderBy(F.col("order_number").desc(), F.col("order_id").desc())
-    baskets_ranked = baskets.withColumn("recency_rank", F.row_number().over(user_order_window))
-
-    recent_baskets = baskets_ranked.where("recency_rank <= 3").groupBy("user_id").agg(
-        F.avg("basket_size").alias("recent_basket_size_avg")
-    )
-    lifetime_baskets = baskets.groupBy("user_id").agg(
-        F.avg("basket_size").alias("lifetime_basket_size_avg"),
-        F.count("order_id").alias("total_prior_orders"),
-        F.max("order_number").alias("max_order_number"),
-    )
-
-    return (
-        lifetime_baskets
-        .join(recent_baskets, "user_id", "left")
-        .join(interval_stats, "user_id", "left")
-        .withColumn(
-            "basket_growth_slope",
-            F.coalesce(F.col("recent_basket_size_avg") - F.col("lifetime_basket_size_avg"), F.lit(0.0)),
-        )
-    )
-
-
-def compute_user_product_features(enriched: DataFrame, user_behavior: DataFrame) -> DataFrame:
-    """Compute user-product interactions, purchase streaks, and recency."""
-    up = enriched.groupBy("user_id", "product_id").agg(
-        F.count("*").alias("user_product_purchases"),
-        F.sum(F.col("reordered").cast("long")).alias("user_product_reorders"),
-        F.avg(F.col("add_to_cart_order").cast("double")).alias("user_product_avg_cart_position"),
-        F.max("order_number").alias("user_product_last_order_number"),
-    )
-    up = up.withColumn(
-        "user_product_reorder_rate",
-        F.col("user_product_reorders") / F.col("user_product_purchases"),
-    )
-    max_orders = user_behavior.select("user_id", "max_order_number")
-    up = up.join(max_orders, "user_id", "inner")
-    return (
-        up.withColumn(
-            "orders_since_last_purchase",
-            F.col("max_order_number") - F.col("user_product_last_order_number"),
-        )
-        .withColumn(
-            "purchase_streak_active",
-            F.when(F.col("user_product_last_order_number") == F.col("max_order_number"), 1).otherwise(0),
-        )
-        .drop("max_order_number")
-    )
 
 
 def tag_features(
@@ -194,9 +113,6 @@ def analyze(
     The caller's validated table counts are included unchanged in the report.
     """
     enriched, product, department, users = metrics(tables)
-    product_features = compute_product_features(enriched)
-    user_behavior = compute_user_behavior_features(enriched, tables["orders"])
-    user_product_features = compute_user_product_features(enriched, user_behavior)
 
     department_hour_pivot, department_hour_unpivot = department_hour_pivot_unpivot(enriched)
     pivot_total = sum(
@@ -279,9 +195,6 @@ def analyze(
         "batch_product_metrics": product,
         "department_metrics": department,
         "user_features": users,
-        "user_behavior_features": user_behavior,
-        "product_features": product_features,
-        "user_product_features": user_product_features,
         "department_daily_trends": trends,
         "department_hour_metrics": department_hour_unpivot,
     }
@@ -301,30 +214,33 @@ def publish_mongo(outputs: dict[str, DataFrame], uri: str, run_id: str) -> None:
         for name, key in (
             ("batch_product_metrics", "product_id"),
             ("department_metrics", "department_id"),
-            ("product_features", "product_id"),
         ):
             temporary = name + "__" + run_id
             collection = db[temporary]
             collection.drop()
             db.create_collection(temporary)
-            batch = []
-            for row in outputs[name].toLocalIterator():
-                document = row.asDict()
-                document.update(_id=document[key], run_id=run_id, last_batch_time=timestamp)
-                batch.append(document)
-                if len(batch) == 1000:
+            try:
+                batch = []
+                for row in outputs[name].toLocalIterator():
+                    document = row.asDict()
+                    document.update(_id=document[key], run_id=run_id, last_batch_time=timestamp)
+                    batch.append(document)
+                    if len(batch) == 1000:
+                        collection.insert_many(batch)
+                        batch.clear()
+                if batch:
                     collection.insert_many(batch)
-                    batch.clear()
-            if batch:
-                collection.insert_many(batch)
-            if key == "product_id":
-                index_prefix = "batch_product" if name == "batch_product_metrics" else name
-                collection.create_index(
-                    [("purchase_count", -1), ("product_id", 1)],
-                    name=f"idx_{index_prefix}_purchase_count_desc_product_id_asc",
-                )
-                collection.create_index(
-                    [("reorder_rate", -1), ("product_id", 1)],
-                    name=f"idx_{index_prefix}_reorder_rate_desc_product_id_asc",
-                )
-            collection.rename(name, dropTarget=True)
+                if key == "product_id":
+                    index_prefix = "batch_product" if name == "batch_product_metrics" else name
+                    collection.create_index(
+                        [("purchase_count", -1), ("product_id", 1)],
+                        name=f"idx_{index_prefix}_purchase_count_desc_product_id_asc",
+                    )
+                    collection.create_index(
+                        [("reorder_rate", -1), ("product_id", 1)],
+                        name=f"idx_{index_prefix}_reorder_rate_desc_product_id_asc",
+                    )
+                collection.rename(name, dropTarget=True)
+            except Exception:
+                collection.drop()
+                raise

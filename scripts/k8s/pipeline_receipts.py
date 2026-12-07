@@ -200,7 +200,7 @@ def collect_pipeline_receipt(
         raise PipelineReceiptError("B3 receipt collection requires explicit execute=True authorization")
     try:
         validate_pipeline_lock(lock)
-        cluster = collect_cluster_identity(executor, identity, execute=True)
+        cluster = collect_cluster_identity(executor, identity)
         namespace = collect_namespace_identity(executor, identity, execute=True)
     except Exception as exc:
         raise PipelineReceiptError("B3 profile or namespace identity is invalid") from exc

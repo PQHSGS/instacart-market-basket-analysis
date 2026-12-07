@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +23,7 @@ from urllib.parse import quote
 from urllib.request import urlopen
 from typing import Any, Callable, Sequence
 
+from ..common.runtime import code_digest, git_revision, safe_error_text, save_redacted_json
 from .config import Config
 
 
@@ -74,9 +74,9 @@ def build_plan(
     execution_mode: str = "local", master: str | None = None,
     executor_configs: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    selected = validate_arms(arms)
     if execution_mode not in ("local", "standalone"):
         raise ValueError("execution_mode must be local or standalone")
+    selected = validate_arms(arms) if execution_mode == "local" else ()
     configs = None
     if execution_mode == "standalone":
         if not master or not re.fullmatch(r"spark://[A-Za-z0-9._-]+:[0-9]{1,5}", master):
@@ -224,20 +224,11 @@ def execute_plan(
 
 
 def _source_revision() -> dict[str, Any]:
-    try:
-        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], text=True))
-        return {"commit": commit, "dirty": dirty}
-    except (OSError, subprocess.CalledProcessError):
-        return {"commit": os.environ.get("MODULE2_COMMIT", "unavailable"), "dirty": None}
+    return git_revision("MODULE2_COMMIT")
 
 
 def _code_digest() -> str:
-    digest = hashlib.sha256()
-    for path in sorted(Path("src").rglob("*.py")):
-        digest.update(path.as_posix().encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
+    return code_digest("src")
 
 
 def run_worker(args: argparse.Namespace) -> int:
@@ -281,7 +272,7 @@ def run_worker(args: argparse.Namespace) -> int:
     }
     spark = None
     try:
-        spark = session(config, output / "eventlog")
+        spark = session(config, output / "eventlog", controlled_benchmarks=True)
         report["environment"].update(
             spark=spark.version,
             java=spark._jvm.java.lang.System.getProperty("java.version"),
@@ -307,6 +298,7 @@ def run_worker(args: argparse.Namespace) -> int:
         )
         results = []
         for index in range(-config.warmups, config.repetitions):
+            spark.catalog.clearCache()
             measured = trial(
                 spark,
                 aggregate,
@@ -330,7 +322,11 @@ def run_worker(args: argparse.Namespace) -> int:
         if args.execution_mode == "standalone":
             if spark.sparkContext.master != config.master:
                 raise RuntimeError("actual Spark master differs from requested standalone master")
-            report["executor_config"] = {key: getattr(config, key) for key in ("executor_memory", "executor_cores", "total_cores")}
+            report["executor_config"] = {
+                "executor_memory": config.executor_memory,
+                "executor_cores": config.executor_cores,
+                "total_cores": config.total_cores,
+            }
             actual_conf = dict(spark.sparkContext.getConf().getAll())
             expected_conf = {"spark.executor.memory": config.executor_memory,
                              "spark.executor.cores": str(config.executor_cores), "spark.cores.max": str(config.total_cores)}
@@ -344,11 +340,11 @@ def run_worker(args: argparse.Namespace) -> int:
         spark = None
         attach_metrics(report["workload"], parse_event_logs(output / "eventlog"))
         report["status"] = "passed"
-        _write_json(output / "summary.json", report)
+        save_redacted_json(output / "summary.json", report)
         return 0
     except Exception as exc:
-        report.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-        _write_json(output / "summary.json", report)
+        report.update(status="failed", error=safe_error_text(exc))
+        save_redacted_json(output / "summary.json", report)
         raise
     finally:
         if spark is not None:

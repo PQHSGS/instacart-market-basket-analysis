@@ -493,11 +493,9 @@ def _duplicate_key_outcome(exc: Exception, documents: list[dict[str, Any]]):
     return upserted_count, matched_count
 
 
-def _reconcile_duplicate_publication(
+def _reconcile_duplicate_chunk(
     collection: Any,
-    documents_factory,
-    *,
-    batch_size: int,
+    chunk: list[dict[str, Any]],
     counters: _Counters,
     started: float,
 ) -> None:
@@ -506,33 +504,29 @@ def _reconcile_duplicate_publication(
     conflicts = []
     corrupted = []
 
-    for chunk in _chunks(documents_factory(), batch_size):
-        try:
-            existing = _existing_for_chunk(collection, chunk)
-        except Exception as exc:
-            counters.rejected_publications += 1
-            raise TrendBundlePublicationError(
-                "failed to verify every trending bundle identity after a duplicate-key write",
-                counters.report(started),
-            ) from exc
+    try:
+        existing = _existing_for_chunk(collection, chunk)
+    except Exception as exc:
+        counters.rejected_publications += 1
+        raise TrendBundlePublicationError(
+            "failed to verify trending bundle identities after a duplicate-key write",
+            counters.report(started),
+        ) from exc
 
-        for document in chunk:
-            prior = existing.get(document["_id"])
-            if prior is None:
-                missing_count += 1
-                continue
-            if prior.get("content_sha256") != document["content_sha256"]:
-                conflicts.append(document["_id"])
-                continue
-            metadata_error = _existing_metadata_error(document, prior)
-            if metadata_error:
-                corrupted.append((document["_id"], metadata_error))
-                continue
-            matching_count += 1
+    for document in chunk:
+        prior = existing.get(document["_id"])
+        if prior is None:
+            missing_count += 1
+            continue
+        if prior.get("content_sha256") != document["content_sha256"]:
+            conflicts.append(document["_id"])
+            continue
+        metadata_error = _existing_metadata_error(document, prior)
+        if metadata_error:
+            corrupted.append((document["_id"], metadata_error))
+            continue
+        matching_count += 1
 
-    counters.identical_content_retries = max(
-        0, matching_count - counters.bundles_created
-    )
     if conflicts:
         counters.rejected_publications += len(conflicts)
         raise TrendBundleConflictError(
@@ -551,6 +545,12 @@ def _reconcile_duplicate_publication(
             f"duplicate-key recovery found {missing_count} missing expected trending bundle identity/identities",
             counters.report(started),
         )
+    # Count only previously existing documents in this chunk that weren't
+    # already counted as newly upserted or matched in the partial bulk result.
+    counters.identical_content_retries = max(
+        counters.identical_content_retries,
+        matching_count - counters.bundles_created,
+    )
 
 
 def _upsert_chunk(
@@ -558,10 +558,7 @@ def _upsert_chunk(
     documents: list[dict[str, Any]],
     counters: _Counters,
     started: float,
-    *,
-    documents_factory,
-    batch_size: int,
-) -> bool:
+) -> None:
     from pymongo import UpdateOne
     from pymongo.errors import BulkWriteError
 
@@ -587,16 +584,13 @@ def _upsert_chunk(
 
         duplicate_outcome = _duplicate_key_outcome(exc, documents)
         if duplicate_outcome is not None:
-            # A successful reconciliation counts the complete publication, including
-            # windows that were present before this bulk operation began.
-            _reconcile_duplicate_publication(
+            _reconcile_duplicate_chunk(
                 collection,
-                documents_factory,
-                batch_size=batch_size,
+                documents,
                 counters=counters,
                 started=started,
             )
-            return True
+            return
         counters.rejected_publications += 1
         raise TrendBundlePublicationError(
             "MongoDB failed to atomically publish a trending bundle chunk",
@@ -683,6 +677,8 @@ def write_trend_bundles(
         invalid(str(exc), exc)
 
     source = batch_df.select(*REQUIRED_ROW_FIELDS)
+    if source.limit(1).count() == 0:
+        return counters.report(started)
     try:
         for field in ("window_start", "window_end"):
             has_submillisecond_value = source.where(
@@ -774,16 +770,12 @@ def write_trend_bundles(
         # Re-iterate the persisted grouped DataFrame. Each chunk is bounded and
         # every operation is an atomic insert-only upsert of one whole document.
         for chunk in _chunks(make_documents(), batch_size):
-            recovered = _upsert_chunk(
+            _upsert_chunk(
                 collection,
                 chunk,
                 counters,
                 started,
-                documents_factory=make_documents,
-                batch_size=batch_size,
             )
-            if recovered:
-                return counters.report(started)
         return counters.report(started)
     finally:
         grouped.unpersist()

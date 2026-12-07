@@ -1,9 +1,5 @@
 version: 1.0
 
-# Standalone Module 1 split export; does not change Modules 2/4 inputs.
-temporal_split:
-  train_ratio: 0.8
-
 # 1. Dataset Synthesis & Ingestion Knobs
 # Kubernetes forwards scenario/scatter_weeks/seed and fixture limits. Standalone
 # generation uses SyntheticConfig; time_mode/delta_sampler below are not forwarded.
@@ -36,6 +32,7 @@ models:
     max_trials: 1                  # 1 to use explicit params above; >1 for grid search
   reorder:
     half_life_orders: 5
+    blend_weight: 0.75             # blend weight for recency-weighted replenishment vs ALS discovery
   graph:
     backend: "graphframes"
     min_edge_weight: 2

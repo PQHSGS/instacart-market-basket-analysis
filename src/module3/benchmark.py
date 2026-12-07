@@ -159,15 +159,25 @@ def _run_trial(
             "target_events_per_second": target_rate,
         }
 
-    stream_info = run_stream(
-        spark,
-        trial_config,
-        trial_dir,
-        checkpoint_id,
-        duration_seconds=duration_seconds,
-        checkpoint_id=checkpoint_id,
-        on_query_started=start_producer,
-    )
+    try:
+        stream_info = run_stream(
+            spark,
+            trial_config,
+            trial_dir,
+            checkpoint_id,
+            duration_seconds=duration_seconds,
+            checkpoint_id=checkpoint_id,
+            on_query_started=start_producer,
+        )
+    except Exception:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate(timeout=5)
+        raise
 
     if process is None:
         raise RuntimeError("Producer did not start")

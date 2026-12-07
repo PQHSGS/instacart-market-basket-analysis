@@ -9,7 +9,6 @@ import time
 
 
 FULL_REPLAY_SECONDS = 64_800
-FIXTURE_REPLAY_SECONDS = 1_200
 
 
 def wait_for_replay(

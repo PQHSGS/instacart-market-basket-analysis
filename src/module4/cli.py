@@ -48,6 +48,7 @@ from .data import (
 from .data import read_user_features
 from .evaluation import (
     PRIOR_ONLY_HYBRID_LAMBDAS,
+    blend_replenishment_and_als,
     evaluate_at_k,
     global_popularity,
     offline_hybrid_recommendations,
@@ -113,7 +114,9 @@ def source_digest() -> str:
     digest = hashlib.sha256()
     paths = [
         *REPO_ROOT.joinpath("src/module4").glob("*.py"),
+        *REPO_ROOT.joinpath("src/module4/hybrid").glob("*.py"),
         *REPO_ROOT.joinpath("src/common").glob("*.py"),
+        REPO_ROOT / "config/pipeline.yaml",
         REPO_ROOT / "scripts/module4.py",
         REPO_ROOT / "scripts/module4_smoke.py",
         REPO_ROOT / "Dockerfile",
@@ -526,8 +529,27 @@ def run_als(
         ).distinct()
         mixed_users = warm_truth_users_with_item.join(cold_truth_users, "user_id", "inner")
         evaluation_k = max(max(EVALUATION_KS), config.recommendation_k)
+        popular_products = popularity_products(interactions, evaluation_k).cache()
+        fallback_products = popularity_products(interactions, 2 * evaluation_k).cache()
+        reorder_config = config_section(
+            read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "models", "reorder"
+        )
+        reorder_half_life = reorder_config["half_life_orders"]
+        reorder_blend_weight = float(reorder_config.get("blend_weight", 0.75))
+
         all_factor_recommendations = recommend_top_k(model, factor_users, evaluation_k)
-        publish_recommendations_frame = all_factor_recommendations.where(
+        reorder_all_users = recency_weighted_reorder(
+            prior, factor_users, evaluation_k, reorder_half_life, fallback_products
+        ).persist(StorageLevel.DISK_ONLY)
+        if reorder_blend_weight > 0.0:
+            blended_all_users = blend_replenishment_and_als(
+                reorder_all_users, all_factor_recommendations, evaluation_k, reorder_blend_weight
+            ).persist(StorageLevel.DISK_ONLY)
+            publish_source_frame = blended_all_users
+        else:
+            blended_all_users = None
+            publish_source_frame = all_factor_recommendations
+        publish_recommendations_frame = publish_source_frame.where(
             F.col("als_rank") <= config.recommendation_k
         ).persist(StorageLevel.DISK_ONLY)
         publication_validation = _assert_recommendation_cohort(
@@ -542,8 +564,6 @@ def run_als(
         # aggregated once over the prior interaction table and reused for every
         # cohort and subgroup below. The fallback table holds twice as many
         # products because the personal-frequency baseline pads short lists.
-        popular_products = popularity_products(interactions, evaluation_k).cache()
-        fallback_products = popularity_products(interactions, 2 * evaluation_k).cache()
         all_als_for_truth = all_factor_recommendations.join(truth_users, "user_id", "inner")
         no_factor_predictions = truth_users.join(
             all_als_for_truth.select("user_id").distinct(), "user_id", "left_anti"
@@ -596,17 +616,29 @@ def run_als(
             },
         }
         truth_cohorts = split_truth_by_history(train_truth, interactions).cache()
-        reorder_config = config_section(
-            read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "models", "reorder"
+        reorder_predictions = reorder_all_users.join(truth_users, "user_id", "left_semi").persist(
+            StorageLevel.MEMORY_AND_DISK
         )
-        reorder_half_life = reorder_config["half_life_orders"]
-        reorder_predictions = recency_weighted_reorder(
-            prior, truth_users, evaluation_k, reorder_half_life, fallback_products
-        ).persist(StorageLevel.MEMORY_AND_DISK)
+        blended_predictions = (
+            blended_all_users.join(truth_users, "user_id", "left_semi").persist(
+                StorageLevel.MEMORY_AND_DISK
+            )
+            if blended_all_users is not None
+            else None
+        )
         reorder_metrics = {
             "all_official_train_users": evaluate_at_k(
                 reorder_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
-            )
+            ),
+            **(
+                {
+                    "replenishment_als_blend": evaluate_at_k(
+                        blended_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
+                    )
+                }
+                if blended_predictions is not None
+                else {}
+            ),
         }
         subgroup_reports = {}
         for subgroup, array_col in (
@@ -624,7 +656,7 @@ def run_als(
                 "users": subgroup_users.count(),
                 "metrics": _evaluate_methods(
                     {
-                        "als": all_als_recommendations,
+                        "als": all_als_recommendations.join(subgroup_users, "user_id", "left_semi"),
                         "global_popularity": all_global.join(subgroup_users, "user_id", "left_semi"),
                         "personal_frequency": all_personal.join(subgroup_users, "user_id", "left_semi"),
                     },
@@ -690,6 +722,10 @@ def run_als(
         interactions.unpersist(blocking=False)
         train_truth.unpersist(blocking=False)
         all_prior_users.unpersist(blocking=False)
+        if "popular_products" in locals():
+            popular_products.unpersist(blocking=False)
+        if "fallback_products" in locals():
+            fallback_products.unpersist(blocking=False)
         if "all_factor_recommendations" in locals():
             all_factor_recommendations.unpersist(blocking=False)
         if "all_als_recommendations" in locals():
@@ -698,6 +734,12 @@ def run_als(
             all_global.unpersist(blocking=False)
         if "all_personal" in locals():
             all_personal.unpersist(blocking=False)
+        if "reorder_all_users" in locals():
+            reorder_all_users.unpersist(blocking=False)
+        if "blended_all_users" in locals() and blended_all_users is not None:
+            blended_all_users.unpersist(blocking=False)
+        if "blended_predictions" in locals() and blended_predictions is not None:
+            blended_predictions.unpersist(blocking=False)
         if "reorder_predictions" in locals():
             reorder_predictions.unpersist(blocking=False)
         if "factor_users" in locals():
@@ -803,19 +845,20 @@ def run_graph(spark, tables, prior, config: Config, _run_id: str, graph_version:
                 "status": "passed",
             }
         )
+        degrees.unpersist(blocking=False)
         edges.unpersist(blocking=False)
         clear_job_group(spark.sparkContext)
     edges = raw_edges.where(F.col("weight") >= config.graph_min_edge_weight).cache()
     validate_edges(edges)
     spark.sparkContext.setJobGroup("module4.graph.final_metrics", "Module 4 final GraphFrames metrics", True)
-    metrics = build_metrics(
+    raw_metrics = build_metrics(
         vertices,
         edges,
         config.graph_reset_probability,
         config.graph_max_iter,
         backend=config.graph_backend,
     ).cache()
-    validation = validate_metrics(metrics, edges, vertices)
+    validation = validate_metrics(raw_metrics, edges, vertices)
     validation.update(
         {
             "backend": config.graph_backend,
@@ -837,9 +880,11 @@ def run_graph(spark, tables, prior, config: Config, _run_id: str, graph_version:
             "threshold_selection": "configured prior-only threshold; no official train signal used",
         }
     )
-    metrics = metrics.select("product_id", "neighbor_count", "weighted_degree", "pagerank").join(
-        tables["products"].select("product_id", "product_name"), "product_id", "inner"
+    metrics = raw_metrics.select("product_id", "neighbor_count", "weighted_degree", "pagerank").join(
+        F.broadcast(tables["products"].select("product_id", "product_name")), "product_id", "inner"
     ).cache()
+    metrics.count()
+    raw_metrics.unpersist(blocking=False)
     top20 = {
         metric: [
             row.asDict()

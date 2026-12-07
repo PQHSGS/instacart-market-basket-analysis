@@ -8,6 +8,7 @@ import time
 import traceback
 
 from ..common.runtime import (
+    REPOSITORY_ROOT,
     config_section,
     read_yaml_mapping,
     redact_sensitive_text,
@@ -36,7 +37,8 @@ def _trial_grid(max_trials: int = 12) -> list[ALSParams]:
     if not 1 <= max_trials <= 12:
         raise ValueError("max_trials must be between 1 and 12")
     custom_params = None
-    pipeline_cfg = Path("config/pipeline.yaml")
+    local_cfg = Path("config/pipeline.yaml")
+    pipeline_cfg = local_cfg if local_cfg.exists() else REPOSITORY_ROOT / "config" / "pipeline.yaml"
     if pipeline_cfg.exists():
         als_cfg = config_section(read_yaml_mapping(pipeline_cfg), "models", "als")
         if set(als_cfg) - {"rank", "max_iter", "reg_param", "alpha", "strength_col", "recommendation_k", "pilot_users", "max_trials"}:

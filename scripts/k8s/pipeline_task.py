@@ -203,10 +203,10 @@ def step_module1() -> dict:
     ):
         raise TaskError("Module 1 source receipt does not match this run's six input files")
 
-    work_root = RUNTIME_ROOT / "work" / os.environ.get("POD_NAME", "module1")
+    work_root = RUNTIME_ROOT / "work" / f"module1-{values['PIPELINE_RUN_ID']}"
     clean_dir = work_root / "clean"
     feed_dir = work_root / "feed"
-    receipt_path = RUNTIME_ROOT / "evidence" / f"module1-{os.environ.get('POD_NAME', 'module1')}.json"
+    receipt_path = RUNTIME_ROOT / "evidence" / f"module1-{values['PIPELINE_RUN_ID']}.json"
 
     if _is_resume_allowed() and receipt_path.is_file() and (feed_dir / "events.parquet").is_file():
         try:
@@ -230,7 +230,7 @@ def step_module1() -> dict:
     )
     generate = [
         sys.executable, "-m", "src.module1.generate", "--data-dir", str(clean_dir),
-        "--out-dir", str(feed_dir), "--scenario", scenario, "--scatter-weeks", scatter_weeks, "--seed", seed,
+        "--output-dir", str(feed_dir), "--scenario", scenario, "--scatter-weeks", scatter_weeks, "--seed", seed,
     ]
     if values["PIPELINE_MODE"] == "fixture":
         limit_users = synthesis_cfg["limit_users"]
@@ -268,7 +268,7 @@ def step_module1() -> dict:
 
 
 def _result_root(module: str) -> Path:
-    return RUNTIME_ROOT / "results" / os.environ.get("POD_NAME", "pipeline") / module
+    return RUNTIME_ROOT / "results" / module
 
 
 def _verify_api_egress_is_blocked() -> dict[str, Any]:
@@ -488,8 +488,10 @@ def step_replay() -> dict:
     )
     _ensure_topic(config)
     start_offsets = kafka_end_offsets(config.bootstrap_servers, config.topic)
-    if not _is_resume_allowed() and any(value != 0 for value in start_offsets.values()):
-        raise TaskError("replay requires a fresh empty run-scoped topic")
+    if any(value != 0 for value in start_offsets.values()):
+        raise TaskError(
+            "replay requires a fresh empty run-scoped topic; resuming a partially produced topic would duplicate events"
+        )
     kafka_health = validate_kafka(config)
     mongo_health = validate_mongo(config)
     if kafka_health.get("ok") is not True:

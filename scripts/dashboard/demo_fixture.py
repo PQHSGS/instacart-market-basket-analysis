@@ -30,7 +30,6 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
-from src.module2.analytics import compute_product_features, tag_features
 from src.module2.analytics import metrics as module2_metrics
 from src.module2.analytics import publish_mongo as publish_module2
 from src.module3.config import Config as Module3Config
@@ -120,7 +119,7 @@ def _seed_batch(spark: SparkSession, admin_uri: str, database_name: str) -> dict
         ],
         ["product_id", "department_id", "product_name"],
     )
-    enriched, product_metrics, department_metrics, _user_metrics = module2_metrics(
+    _enriched, product_metrics, department_metrics, _user_metrics = module2_metrics(
         {"prior": prior, "orders": orders, "products": products}
     )
     admin_uri_for_publish = admin_uri
@@ -131,9 +130,6 @@ def _seed_batch(spark: SparkSession, admin_uri: str, database_name: str) -> dict
         {
             "batch_product_metrics": product_metrics,
             "department_metrics": department_metrics,
-            "product_features": tag_features(
-                compute_product_features(enriched), run_id, datetime.now(timezone.utc).isoformat(),
-            ),
         },
         admin_uri_for_publish,
         run_id,

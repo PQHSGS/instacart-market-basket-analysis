@@ -52,7 +52,7 @@ class Config:
 
     def features(self, kind: str = "user_features") -> str:
         """Return the feature handoff path consumed by downstream stages."""
-        if kind not in {"user_features", "user_behavior_features", "product_features", "user_product_features"}:
+        if kind != "user_features":
             raise ValueError(f"Unknown feature kind: {kind}")
         return self.root.rstrip("/") + f"/features/{kind}"
 
@@ -64,7 +64,12 @@ class Config:
         return cls(**values)
 
 
-def session(config: Config, event_dir: Path | None = None):
+def session(
+    config: Config,
+    event_dir: Path | None = None,
+    *,
+    controlled_benchmarks: bool = False,
+):
     """Create the Module 2 Spark session."""
     from ..common.spark import build_session
 
@@ -75,4 +80,5 @@ def session(config: Config, event_dir: Path | None = None):
         total_cores=config.total_cores,
         executor_memory=config.executor_memory,
         executor_cores=config.executor_cores,
+        controlled_benchmarks=controlled_benchmarks,
     )

@@ -3,6 +3,7 @@ import json
 import re
 import statistics
 import time
+from contextlib import contextmanager
 from datetime import date, timedelta
 from functools import reduce
 try:
@@ -11,7 +12,24 @@ try:
 except ImportError:
     StorageLevel = None
     F = None
+from ..common.spark import CONTROLLED_BENCHMARK_SPARK_CONFIG
 from .data import require
+
+
+@contextmanager
+def _controlled_benchmark_conf(spark):
+    """Temporarily disable AQE and auto-broadcast for controlled plan benchmarks."""
+    previous = {key: spark.conf.get(key, None) for key in CONTROLLED_BENCHMARK_SPARK_CONFIG}
+    try:
+        for key, value in CONTROLLED_BENCHMARK_SPARK_CONFIG.items():
+            spark.conf.set(key, value)
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                spark.conf.unset(key)
+            else:
+                spark.conf.set(key, value)
 
 
 def canonical(rows):
@@ -74,22 +92,23 @@ def join_query(tables, strategy):
 def trial(spark, df, label, verifier=None):
     spark.sparkContext.setJobGroup(label, label)
     try:
-        before = plan(df)
-        if verifier:
-            verifier(before)
-        start = time.perf_counter()
-        result = df.collect()  # only small departmental/scan aggregates
-        seconds = time.perf_counter() - start
-        after = plan(df)
-        if verifier:
-            verifier(after)
-        return {
-            "job_group": label,
-            "seconds": seconds,
-            "checksum": checksum(result),
-            "physical_plan": after,
-            "result": json.loads(canonical(result)),
-        }
+        with _controlled_benchmark_conf(spark):
+            before = plan(df)
+            if verifier:
+                verifier(before)
+            start = time.perf_counter()
+            result = df.collect()  # only small departmental/scan aggregates
+            seconds = time.perf_counter() - start
+            after = plan(df)
+            if verifier:
+                verifier(after)
+            return {
+                "job_group": label,
+                "seconds": seconds,
+                "checksum": checksum(result),
+                "physical_plan": after,
+                "result": json.loads(canonical(result)),
+            }
     finally:
         spark.sparkContext.setLocalProperty("spark.jobGroup.id", None)
         spark.sparkContext.setLocalProperty("spark.job.description", None)
@@ -194,6 +213,21 @@ def benchmark_partitions(spark, events, config):
     }
 
 
+def _enriched_join(tables):
+    """Reusable intermediate fact-dimension join for realistic cache benchmarking."""
+    facts = tables["prior"].select("product_id", "reordered")
+    products = F.broadcast(tables["products"].select("product_id", "department_id"))
+    departments = F.broadcast(tables["departments"].select("department_id", "department"))
+    return facts.join(products, "product_id").join(departments, "department_id")
+
+
+def _department_aggregate(enriched):
+    return enriched.groupBy("department_id", "department").agg(
+        F.count("*").alias("purchase_count"),
+        F.sum(F.col("reordered").cast("long")).alias("reorder_count"),
+    )
+
+
 def benchmark_cache(spark, tables, config):
     results = {"uncached": [], "cached_reuse": []}
     materializations, warmups = [], []
@@ -201,23 +235,23 @@ def benchmark_cache(spark, tables, config):
         # Alternate which arm goes first; fully remove persisted state between arms.
         for name in ["uncached", "cached_reuse"] if i % 2 == 0 else ["cached_reuse", "uncached"]:
             spark.catalog.clearCache()
-            df = join_query(tables, "broadcast_hash")
+            intermediate = _enriched_join(tables)
             try:
                 if name == "cached_reuse":
-                    df.persist(StorageLevel.MEMORY_AND_DISK)
-                    built = trial(spark, df, f"cache/materialize/{i}")
+                    intermediate.persist(StorageLevel.MEMORY_AND_DISK)
+                    built = trial(spark, _department_aggregate(intermediate), f"cache/materialize/{i}")
                     (materializations if i >= 0 else warmups).append(built)
-                measured = trial(spark, df, f"cache/{name}/{i}")
+                measured = trial(spark, _department_aggregate(intermediate), f"cache/{name}/{i}")
                 if name == "cached_reuse":
                     require("InMemoryTableScan" in measured["physical_plan"], "Cache was not scanned")
                 (results[name] if i >= 0 else warmups).append(measured)
             finally:
-                df.unpersist(blocking=True)
+                intermediate.unpersist(blocking=True)
     require(len({t["checksum"] for values in results.values() for t in values}) == 1, "Cache outputs differ")
     return {
         **{k: summarize(v) for k, v in results.items()},
         "warmups": warmups,
         "materializations": materializations,
         "outputs_equal": True,
-        "scope": "persist reused department aggregate; build cost reported separately",
+        "scope": "persist reused intermediate fact-dimension join; build cost reported separately",
     }

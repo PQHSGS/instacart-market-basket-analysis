@@ -301,9 +301,27 @@ def test_degenerate_normalization_and_rank_tie_break(spark_session):
     )
     ranked = rank_trending_batch(counts, Config.environment(shuffle_partitions=2)).collect()
     assert [(row.product_id, row.trend_score, row.trend_rank) for row in ranked] == [
-        (1, 0.0, 1),
-        (2, 0.0, 2),
+        (1, pytest.approx(1.0), 1),
+        (2, pytest.approx(1.0), 2),
     ]
+
+
+def test_velocity_trend_ranks_surging_item_above_flat_staple(spark_session):
+    rows = [
+        # Flat evergreen staple: 100 in 30m, 400 in 120m (rate ratio ~1.0x)
+        (datetime(2024, 1, 1, 0, 0), datetime(2024, 1, 1, 2, 0), 10, 100, 400),
+        # Surging product: 60 in 30m, 80 in 120m (rate ratio ~3.0x)
+        (datetime(2024, 1, 1, 0, 0), datetime(2024, 1, 1, 2, 0), 20, 60, 80),
+        # Single-purchase noise: 1 in 30m, 1 in 120m
+        (datetime(2024, 1, 1, 0, 0), datetime(2024, 1, 1, 2, 0), 30, 1, 1),
+    ]
+    counts = spark_session.createDataFrame(
+        rows,
+        "window_start timestamp, window_end timestamp, product_id long, "
+        "purchase_count_30m long, purchase_count_120m long",
+    )
+    ranked = rank_trending_batch(counts, Config.environment(shuffle_partitions=2)).orderBy("trend_rank").collect()
+    assert [row.product_id for row in ranked] == [20, 10, 30]
 
 
 def test_top_k_is_applied_after_full_population_ranking(spark_session):
@@ -321,7 +339,7 @@ def test_top_k_is_applied_after_full_population_ranking(spark_session):
     ranked = rank_trending_batch(counts, config)
     top = select_top_k(ranked, config).orderBy("trend_rank").collect()
     assert [(row.product_id, row.trend_rank) for row in top] == [(1, 1), (2, 2)]
-    assert top[1].trend_score == pytest.approx(4 / 9)
+    assert 0.0 < top[1].trend_score < top[0].trend_score <= 1.0
 
 
 def test_top_k_validation_and_deterministic_document_identity():

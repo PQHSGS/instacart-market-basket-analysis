@@ -225,7 +225,7 @@ def validate_host_capacity(
 
 
 def collect_cluster_identity(
-    executor: CommandExecutor, identity: RunIdentity, *, execute: bool = True
+    executor: CommandExecutor, identity: RunIdentity
 ) -> dict[str, Any]:
     """Collect a running profile's cluster marker before creating a namespace."""
     profile_result = checked(executor, ["minikube", "status", "-p", identity.profile, "--output=json"])

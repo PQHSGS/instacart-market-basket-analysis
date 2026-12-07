@@ -239,7 +239,8 @@ def run_late_data_demo(
             )
         )
 
-    if document is None or document.get("updated_at") < started_at.replace(tzinfo=None):
+    updated_at = None if document is None else document.get("updated_at")
+    if document is None or updated_at is None or updated_at < started_at.replace(tzinfo=None):
         raise RuntimeError("Late-data demo did not write the selected finalized window")
     if document["purchase_count_30m"] != 2 or document["purchase_count_120m"] != 2:
         raise RuntimeError(f"Late-data counts are incorrect; expected 2/2: {document}")
@@ -291,12 +292,12 @@ def _scenario_event(event_id: str, product_id: int, hour: int, minute: int) -> d
 
 
 SCENARIOS = {
-    "recovery-first": [
+    "recovery-first": lambda: [
         _scenario_event("recovery-first-a", 5101, 0, 20),
         _scenario_event("recovery-first-b", 5102, 0, 22),
         _scenario_event("recovery-first-advance", 5199, 3, 0),
     ],
-    "recovery-second": [
+    "recovery-second": lambda: [
         _scenario_event("recovery-second-a", 5101, 3, 5),
         _scenario_event("recovery-second-advance", 5199, 6, 0),
     ],
@@ -323,7 +324,7 @@ def main(argv=None) -> int:
         partitions=args.partitions,
         reset=args.reset_topic,
     )
-    sent = produce_json_events(args.bootstrap_servers, args.topic, SCENARIOS[args.scenario])
+    sent = produce_json_events(args.bootstrap_servers, args.topic, SCENARIOS[args.scenario]())
     after = topic_metadata(args.bootstrap_servers, args.topic)
     print(
         json.dumps(

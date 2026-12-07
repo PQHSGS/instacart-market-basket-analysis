@@ -8,7 +8,6 @@ and reads only new records.
 
 from __future__ import annotations
 
-from __future__ import annotations
 from collections.abc import Sequence
 import os
 from pathlib import Path
@@ -435,7 +434,7 @@ def run_recovery(args: argparse.Namespace) -> int:
         raise RuntimeError(f"Unexpected recovery inputs: first={first_input}, second={second_input}")
     if first_query_id != second_query_id:
         raise RuntimeError(f"Checkpoint query id changed: {first_query_id} != {second_query_id}")
-    if min(second_batches) <= min(first_batches):
+    if min(second_batches) <= max(first_batches):
         raise RuntimeError(f"Batch numbering did not resume: {first_batches} -> {second_batches}")
 
     mongo_code = """

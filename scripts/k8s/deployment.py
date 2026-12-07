@@ -117,7 +117,7 @@ def deploy_serving(
         raise DeploymentError("private render does not match the complete lock and run identity") from exc
 
     try:
-        cluster = collect_cluster_identity(executor, identity, execute=True)
+        cluster = collect_cluster_identity(executor, identity)
         _check_cluster_contract(cluster, lock)
         toolchain = collect_toolchain_identity(executor, execute=True)
         _check_toolchain_contract(toolchain, lock)

@@ -255,7 +255,7 @@ def collect_runtime_ownership_receipt(
     if lock["cluster"].get("profile") != identity.profile or lock["cluster"].get("context") != identity.profile:
         raise ReceiptCollectionError("version lock does not identify the requested profile")
 
-    cluster = collect_cluster_identity(executor, identity, execute=True)
+    cluster = collect_cluster_identity(executor, identity)
     namespace = collect_namespace_identity(executor, identity, execute=True)
     if cluster["cluster_uid"] != lock["cluster"].get("cluster_uid"):
         raise ReceiptCollectionError("live cluster identity does not match the finalized version lock")
