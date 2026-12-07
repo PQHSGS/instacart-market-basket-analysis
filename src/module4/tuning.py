@@ -99,11 +99,70 @@ def _trial_order(trial):
     )
 
 
+def _run_trial(
+    training_frame,
+    users,
+    truth,
+    params: ALSParams,
+    config: Config,
+    *,
+    phase: str,
+    trial_id: int,
+    input_interactions: int,
+    input_users: int,
+    input_products: int,
+    job_group: str,
+    job_description: str,
+    pilot_trial_id: int | None = None,
+) -> dict:
+    """Execute one bounded ALS fit/recommend/evaluation trial with guaranteed cleanup."""
+    trial = {
+        "trial_id": trial_id,
+        **({"pilot_trial_id": pilot_trial_id} if pilot_trial_id is not None else {}),
+        "phase": phase,
+        "params": asdict(params),
+        "seed": config.seed,
+        "input_interactions": input_interactions,
+        "input_users": input_users,
+        "input_products": input_products,
+        "status": "failed",
+    }
+    total_started = time.perf_counter()
+    model = None
+    recommendations = None
+    spark_context = training_frame.sparkSession.sparkContext
+    spark_context.setJobGroup(job_group, job_description, True)
+    try:
+        fit_started = time.perf_counter()
+        model = fit_model(training_frame, params, config.seed, config.als_blocks)
+        trial["fit_runtime_ms"] = round((time.perf_counter() - fit_started) * 1000, 3)
+        trial["user_factors"] = model.userFactors.count()
+        trial["item_factors"] = model.itemFactors.count()
+        recommend_started = time.perf_counter()
+        recommendations = recommend_top_k(model, users, 10)
+        recommendations.count()
+        trial["recommendation_runtime_ms"] = round((time.perf_counter() - recommend_started) * 1000, 3)
+        evaluation_started = time.perf_counter()
+        trial["metrics"] = _metric_summary(recommendations, truth)
+        trial["evaluation_runtime_ms"] = round((time.perf_counter() - evaluation_started) * 1000, 3)
+        trial["status"] = "passed"
+    except Exception as exc:
+        trial["error"] = safe_error_text(exc)
+        trial["traceback"] = redact_sensitive_text(traceback.format_exc())
+    finally:
+        clear_job_group(spark_context)
+        if recommendations is not None:
+            recommendations.unpersist(blocking=False)
+        if model is not None:
+            _unpersist_model(model)
+    trial["total_runtime_ms"] = round((time.perf_counter() - total_started) * 1000, 3)
+    return trial
+
+
 def _unpersist_model(model):
-    for name in ("userFactors", "itemFactors"):
-        frame = getattr(model, name, None)
-        if frame is not None:
-            frame.unpersist(blocking=False)
+    for factors in (model.userFactors, model.itemFactors):
+        if factors is not None:
+            factors.unpersist(blocking=False)
 
 
 def tune_als(
@@ -151,6 +210,7 @@ def tune_als(
         if evidence_path is not None:
             save_redacted_json(evidence_path, state)
 
+    full_users = None
     try:
         checkpoint()
         if state["pilot_users_actual"] == 0:
@@ -174,51 +234,19 @@ def tune_als(
             }
         finally:
             clear_job_group(spark_context)
+        pilot_input_users = users.count()
+        pilot_input_products = pilot_training.select("product_id").distinct().count()
         for trial_id, params in enumerate(trial_params, 1):
-            trial = {
-                "trial_id": trial_id,
-                "phase": "pilot",
-                "params": asdict(params),
-                "seed": config.seed,
-                "input_interactions": state["pilot_training_interactions"],
-                "input_users": users.count(),
-                "input_products": pilot_training.select("product_id").distinct().count(),
-                "status": "failed",
-            }
-            total_started = time.perf_counter()
-            model = None
-            recommendations = None
-            spark_context.setJobGroup(
-                f"module4.als.pilot.{trial_id}", f"Module 4 ALS pilot trial {trial_id}", True
+            trial = _run_trial(
+                pilot_training, users, pilot_truth, params, config,
+                phase="pilot",
+                trial_id=trial_id,
+                input_interactions=state["pilot_training_interactions"],
+                input_users=pilot_input_users,
+                input_products=pilot_input_products,
+                job_group=f"module4.als.pilot.{trial_id}",
+                job_description=f"Module 4 ALS pilot trial {trial_id}",
             )
-            try:
-                fit_started = time.perf_counter()
-                model = fit_model(pilot_training, params, config.seed, config.als_blocks)
-                trial["fit_runtime_ms"] = round((time.perf_counter() - fit_started) * 1000, 3)
-                trial["user_factors"] = model.userFactors.count()
-                trial["item_factors"] = model.itemFactors.count()
-                recommend_started = time.perf_counter()
-                recommendations = recommend_top_k(model, users, 10)
-                recommendations.count()
-                trial["recommendation_runtime_ms"] = round(
-                    (time.perf_counter() - recommend_started) * 1000, 3
-                )
-                evaluation_started = time.perf_counter()
-                trial["metrics"] = _metric_summary(recommendations, pilot_truth)
-                trial["evaluation_runtime_ms"] = round(
-                    (time.perf_counter() - evaluation_started) * 1000, 3
-                )
-                trial["status"] = "passed"
-            except Exception as exc:
-                trial["error"] = safe_error_text(exc)
-                trial["traceback"] = redact_sensitive_text(traceback.format_exc())
-            finally:
-                clear_job_group(spark_context)
-                if recommendations is not None:
-                    recommendations.unpersist(blocking=False)
-                if model is not None:
-                    _unpersist_model(model)
-            trial["total_runtime_ms"] = round((time.perf_counter() - total_started) * 1000, 3)
             state["pilot_trials"].append(trial)
             checkpoint()
 
@@ -242,55 +270,20 @@ def tune_als(
             }
         finally:
             clear_job_group(spark_context)
+        full_input_users = full_users.count()
+        full_input_products = full_training.select("product_id").distinct().count()
         for full_id, pilot_trial in enumerate(shortlist, 1):
-            params = ALSParams(**pilot_trial["params"])
-            trial = {
-                "trial_id": full_id,
-                "pilot_trial_id": pilot_trial["trial_id"],
-                "phase": "full_internal_validation",
-                "params": asdict(params),
-                "seed": config.seed,
-                "input_interactions": full_training_rows,
-                "input_users": full_users.count(),
-                "input_products": full_training.select("product_id").distinct().count(),
-                "status": "failed",
-            }
-            total_started = time.perf_counter()
-            model = None
-            recommendations = None
-            spark_context.setJobGroup(
-                f"module4.als.full_validation.{full_id}",
-                f"Module 4 ALS full validation trial {full_id}",
-                True,
+            trial = _run_trial(
+                full_training, full_users, full_truth, ALSParams(**pilot_trial["params"]), config,
+                phase="full_internal_validation",
+                trial_id=full_id,
+                pilot_trial_id=pilot_trial["trial_id"],
+                input_interactions=full_training_rows,
+                input_users=full_input_users,
+                input_products=full_input_products,
+                job_group=f"module4.als.full_validation.{full_id}",
+                job_description=f"Module 4 ALS full validation trial {full_id}",
             )
-            try:
-                fit_started = time.perf_counter()
-                model = fit_model(full_training, params, config.seed, config.als_blocks)
-                trial["fit_runtime_ms"] = round((time.perf_counter() - fit_started) * 1000, 3)
-                trial["user_factors"] = model.userFactors.count()
-                trial["item_factors"] = model.itemFactors.count()
-                recommend_started = time.perf_counter()
-                recommendations = recommend_top_k(model, full_users, 10)
-                recommendations.count()
-                trial["recommendation_runtime_ms"] = round(
-                    (time.perf_counter() - recommend_started) * 1000, 3
-                )
-                evaluation_started = time.perf_counter()
-                trial["metrics"] = _metric_summary(recommendations, full_truth)
-                trial["evaluation_runtime_ms"] = round(
-                    (time.perf_counter() - evaluation_started) * 1000, 3
-                )
-                trial["status"] = "passed"
-            except Exception as exc:
-                trial["error"] = safe_error_text(exc)
-                trial["traceback"] = redact_sensitive_text(traceback.format_exc())
-            finally:
-                clear_job_group(spark_context)
-                if recommendations is not None:
-                    recommendations.unpersist(blocking=False)
-                if model is not None:
-                    _unpersist_model(model)
-            trial["total_runtime_ms"] = round((time.perf_counter() - total_started) * 1000, 3)
             state["full_validation_trials"].append(trial)
             checkpoint()
         full_passed = [trial for trial in state["full_validation_trials"] if trial["status"] == "passed"]
@@ -324,7 +317,7 @@ def tune_als(
         checkpoint()
         raise
     finally:
-        if "full_users" in locals():
+        if full_users is not None:
             full_users.unpersist(blocking=False)
         users.unpersist(blocking=False)
         pilot_training.unpersist(blocking=False)

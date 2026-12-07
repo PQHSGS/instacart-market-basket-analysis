@@ -70,7 +70,7 @@ from .schemas import (
 
 
 def _request_id(request: Request) -> str:
-    current = getattr(request.state, "request_id", None)
+    current = request.state.__dict__.get("request_id")
     if current is None:
         current = uuid.uuid4().hex
         request.state.request_id = current
@@ -145,103 +145,39 @@ def create_app(
         redoc_url=None,
     )
 
-    @app.exception_handler(RequestValidationError)
-    async def request_validation_error(request: Request, _exc: RequestValidationError):
-        return _error(request, 422, "invalid_request", "Request parameters are invalid.")
+    _EXCEPTION_HANDLERS: tuple[tuple[type[Exception], int, str, str], ...] = (
+        (RequestValidationError, 422, "invalid_request", "Request parameters are invalid."),
+        (ResponseValidationError, 502, "invalid_source_document", "The stored source failed response validation."),
+        (SnapshotNotFound, 404, "recommendation_snapshot_not_found", "No published snapshot was found."),
+        (SnapshotNotReady, 503, "snapshot_not_ready", "The recommendation snapshot is not ready."),
+        (SnapshotChanged, 409, "snapshot_changed", "The snapshot changed during the read; retry the request."),
+        (InvalidSnapshot, 502, "invalid_snapshot", "The stored recommendation snapshot failed validation."),
+        (DatabaseReadFailure, 503, "service_unavailable", "The data service is temporarily unavailable."),
+        (ALSModelNotFound, 404, "als_model_not_found", "The requested ALS model is not the active published model."),
+        (ALSModelNotReady, 503, "als_model_not_ready", "The active ALS publication is not ready."),
+        (ALSSnapshotChanged, 409, "snapshot_changed", "The active model changed during the read; retry the request."),
+        (InvalidALSSnapshot, 502, "invalid_source_document", "The stored ALS snapshot failed validation."),
+        (BatchDatabaseFailure, 503, "service_unavailable", "The data service is temporarily unavailable."),
+        (BatchIndexUnavailable, 503, "batch_index_unavailable", "A required product ranking index is not provisioned."),
+        (InvalidBatchDocument, 502, "invalid_source_document", "The Module 2 metric snapshot failed validation."),
+        (UnknownEvidence, 404, "unknown_evidence_id", "Evidence ID is not registered."),
+        (RegisteredEvidenceMissing, 503, "evidence_unavailable", "Registered evidence is missing from this API runtime."),
+        (EvidenceReadFailure, 503, "evidence_unavailable", "Registered evidence is unavailable."),
+        (InvalidEvidence, 502, "invalid_evidence", "Registered evidence failed validation."),
+        (TrendSnapshotIntegrityError, 502, "invalid_source_document", "The finalized trend bundle failed validation."),
+        (TrendSnapshotIndexUnavailable, 503, "trend_index_unavailable", "The finalized trend query index is not provisioned."),
+        (TrendSnapshotQueryError, 503, "service_unavailable", "The data service is temporarily unavailable."),
+        (TrendSnapshotRequestError, 422, "invalid_filter", "Trend request parameters are invalid."),
+    )
+    for exc_type, status_code, error_code, error_message in _EXCEPTION_HANDLERS:
+        def _register_handler(
+            target_exc: type[Exception], code_num: int, err_code: str, err_msg: str
+        ) -> None:
+            @app.exception_handler(target_exc)
+            async def _handler(request: Request, _exc: Exception) -> JSONResponse:
+                return _error(request, code_num, err_code, err_msg)
 
-    @app.exception_handler(ResponseValidationError)
-    async def response_validation_error(request: Request, _exc: ResponseValidationError):
-        return _error(request, 502, "invalid_source_document", "The stored source failed response validation.")
-
-    @app.exception_handler(SnapshotNotFound)
-    async def snapshot_not_found(request: Request, _exc: SnapshotNotFound):
-        return _error(request, 404, "recommendation_snapshot_not_found", "No published snapshot was found.")
-
-    @app.exception_handler(SnapshotNotReady)
-    async def snapshot_not_ready(request: Request, _exc: SnapshotNotReady):
-        return _error(request, 503, "snapshot_not_ready", "The recommendation snapshot is not ready.")
-
-    @app.exception_handler(SnapshotChanged)
-    async def snapshot_changed(request: Request, _exc: SnapshotChanged):
-        return _error(request, 409, "snapshot_changed", "The snapshot changed during the read; retry the request.")
-
-    @app.exception_handler(InvalidSnapshot)
-    async def invalid_snapshot(request: Request, _exc: InvalidSnapshot):
-        return _error(request, 502, "invalid_snapshot", "The stored recommendation snapshot failed validation.")
-
-    @app.exception_handler(DatabaseReadFailure)
-    async def database_unavailable(request: Request, _exc: DatabaseReadFailure):
-        return _error(request, 503, "service_unavailable", "The data service is temporarily unavailable.")
-
-    @app.exception_handler(ALSModelNotFound)
-    async def als_model_not_found(request: Request, _exc: ALSModelNotFound):
-        return _error(request, 404, "als_model_not_found", "The requested ALS model is not the active published model.")
-
-    @app.exception_handler(ALSModelNotReady)
-    async def als_model_not_ready(request: Request, _exc: ALSModelNotReady):
-        return _error(request, 503, "als_model_not_ready", "The active ALS publication is not ready.")
-
-    @app.exception_handler(ALSSnapshotChanged)
-    async def als_snapshot_changed(request: Request, _exc: ALSSnapshotChanged):
-        return _error(request, 409, "snapshot_changed", "The active model changed during the read; retry the request.")
-
-    @app.exception_handler(InvalidALSSnapshot)
-    async def invalid_als_snapshot(request: Request, _exc: InvalidALSSnapshot):
-        return _error(request, 502, "invalid_source_document", "The stored ALS snapshot failed validation.")
-
-    @app.exception_handler(BatchDatabaseFailure)
-    async def batch_database_unavailable(request: Request, _exc: BatchDatabaseFailure):
-        return _error(request, 503, "service_unavailable", "The data service is temporarily unavailable.")
-
-    @app.exception_handler(BatchIndexUnavailable)
-    async def batch_index_unavailable(request: Request, _exc: BatchIndexUnavailable):
-        return _error(
-            request,
-            503,
-            "batch_index_unavailable",
-            "A required product ranking index is not provisioned.",
-        )
-
-    @app.exception_handler(InvalidBatchDocument)
-    async def invalid_batch_document(request: Request, _exc: InvalidBatchDocument):
-        return _error(request, 502, "invalid_source_document", "The Module 2 metric snapshot failed validation.")
-
-    @app.exception_handler(UnknownEvidence)
-    async def unknown_evidence(request: Request, _exc: UnknownEvidence):
-        return _error(request, 404, "unknown_evidence_id", "Evidence ID is not registered.")
-
-    @app.exception_handler(RegisteredEvidenceMissing)
-    async def registered_evidence_missing(request: Request, _exc: RegisteredEvidenceMissing):
-        return _error(request, 503, "evidence_unavailable", "Registered evidence is missing from this API runtime.")
-
-    @app.exception_handler(EvidenceReadFailure)
-    async def evidence_read_failure(request: Request, _exc: EvidenceReadFailure):
-        return _error(request, 503, "evidence_unavailable", "Registered evidence is unavailable.")
-
-    @app.exception_handler(InvalidEvidence)
-    async def invalid_evidence(request: Request, _exc: InvalidEvidence):
-        return _error(request, 502, "invalid_evidence", "Registered evidence failed validation.")
-
-    @app.exception_handler(TrendSnapshotIntegrityError)
-    async def trend_integrity_error(request: Request, _exc: TrendSnapshotIntegrityError):
-        return _error(request, 502, "invalid_source_document", "The finalized trend bundle failed validation.")
-
-    @app.exception_handler(TrendSnapshotIndexUnavailable)
-    async def trend_index_unavailable(request: Request, _exc: TrendSnapshotIndexUnavailable):
-        return _error(
-            request,
-            503,
-            "trend_index_unavailable",
-            "The finalized trend query index is not provisioned.",
-        )
-
-    @app.exception_handler(TrendSnapshotQueryError)
-    async def trend_query_error(request: Request, _exc: TrendSnapshotQueryError):
-        return _error(request, 503, "service_unavailable", "The data service is temporarily unavailable.")
-
-    @app.exception_handler(TrendSnapshotRequestError)
-    async def trend_request_error(request: Request, _exc: TrendSnapshotRequestError):
-        return _error(request, 422, "invalid_filter", "Trend request parameters are invalid.")
+        _register_handler(exc_type, status_code, error_code, error_message)
 
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     def health() -> dict[str, str]:

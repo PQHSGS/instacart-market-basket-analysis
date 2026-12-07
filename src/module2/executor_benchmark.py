@@ -18,12 +18,19 @@ import re
 import statistics
 import subprocess
 import sys
-import uuid
 from urllib.parse import quote
 from urllib.request import urlopen
 from typing import Any, Callable, Sequence
 
-from ..common.runtime import code_digest, git_revision, safe_error_text, save_redacted_json
+from ..common.runtime import (
+    code_digest,
+    git_revision,
+    new_run_id,
+    safe_error_text,
+    save_json,
+    save_redacted_json,
+    validate_run_id,
+)
 from .config import Config
 
 
@@ -98,18 +105,53 @@ def build_plan(
         raise ValueError("timeout_seconds must be between 1 and 7200")
     if not root or root.rstrip("/") in ("", "hdfs:", "file:"):
         raise ValueError("an explicit dataset root is required")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", run_id) or ".." in run_id:
-        raise ValueError("run_id must be a 1-80 character path-safe identifier")
+    validate_run_id(run_id, "run_id")
     base = Path(output).resolve() / run_id
-    plan = {
+    shared = {
         "run_id": run_id,
         "output_directory": str(base),
         "root": root,
-        "arms": list(selected),
         "repetitions": repetitions,
         "warmups": warmups,
         "shuffle_partitions": shuffle_partitions,
         "timeout_seconds": timeout_seconds,
+        "workload": "aggregate interaction rows by product and collect the compact product totals",
+    }
+    if configs is not None:
+        return {
+            **shared,
+            "execution_mode": "standalone",
+            "execution_scope": "existing Spark standalone master; explicit executor configuration comparison",
+            "executor_scaling_claimed": False,
+            "spark_session_settings": {
+                "spark.sql.adaptive.enabled": "false",
+                "spark.sql.autoBroadcastJoinThreshold": "-1",
+                "spark.dynamicAllocation.enabled": "false",
+            },
+            "arms": [f"executor-{index}" for index in range(len(configs))],
+            "arms_plan": [
+                {
+                    "master": master,
+                    "execution_model": "Spark standalone",
+                    "native_executor_scaling": True,
+                    "executor_config": config,
+                    "command": [
+                        sys.executable, "-m", "src.module2.executor_benchmark", "worker",
+                        "--root", root, "--master", master, "--execution-mode", "standalone",
+                        "--executor-memory", config["executor_memory"],
+                        "--executor-cores", str(config["executor_cores"]),
+                        "--total-cores", str(config["total_cores"]),
+                        "--repetitions", str(repetitions), "--warmups", str(warmups),
+                        "--shuffle-partitions", str(shuffle_partitions),
+                        "--output", str(base), "--run-id", f"executor-{index}",
+                    ],
+                }
+                for index, config in enumerate(configs)
+            ],
+        }
+    return {
+        **shared,
+        "arms": list(selected),
         "spark_session_settings": {
             "spark.sql.adaptive.enabled": "false",
             "spark.sql.autoBroadcastJoinThreshold": "-1",
@@ -119,42 +161,22 @@ def build_plan(
         },
         "execution_scope": "single-host Spark local thread pool comparison",
         "executor_scaling_claimed": False,
-        "workload": "aggregate interaction rows by product and collect the compact product totals",
         "arms_plan": [
             {
-                "master": master,
+                "master": arm_master,
                 "execution_model": "Spark local mode",
                 "native_executor_scaling": False,
                 "command": [
                     sys.executable, "-m", "src.module2.executor_benchmark", "worker",
-                    "--root", root, "--master", master,
+                    "--root", root, "--master", arm_master,
                     "--repetitions", str(repetitions), "--warmups", str(warmups),
                     "--shuffle-partitions", str(shuffle_partitions),
-                    "--output", str(base), "--run-id", master.replace("[", "-").replace("]", ""),
+                    "--output", str(base), "--run-id", arm_master.replace("[", "-").replace("]", ""),
                 ],
             }
-            for master in selected
+            for arm_master in selected
         ],
     }
-    if configs is not None:
-        plan.update(
-            execution_mode="standalone",
-            execution_scope="existing Spark standalone master; explicit executor configuration comparison",
-            spark_session_settings={"spark.sql.adaptive.enabled": "false", "spark.sql.autoBroadcastJoinThreshold": "-1", "spark.dynamicAllocation.enabled": "false"},
-            arms=[f"executor-{index}" for index in range(len(configs))],
-            arms_plan=[],
-        )
-        for index, config in enumerate(configs):
-            plan["arms_plan"].append({
-                "master": master, "execution_model": "Spark standalone", "native_executor_scaling": True,
-                "executor_config": config,
-                "command": [sys.executable, "-m", "src.module2.executor_benchmark", "worker", "--root", root,
-                            "--master", master, "--execution-mode", "standalone", "--executor-memory", config["executor_memory"],
-                            "--executor-cores", str(config["executor_cores"]), "--total-cores", str(config["total_cores"]),
-                            "--repetitions", str(repetitions), "--warmups", str(warmups), "--shuffle-partitions", str(shuffle_partitions),
-                            "--output", str(base), "--run-id", f"executor-{index}"],
-            })
-    return plan
 
 
 def execute_plan(
@@ -166,9 +188,7 @@ def execute_plan(
     if type(timeout) is not int or not 1 <= timeout <= 7200:
         raise ValueError("execution timeout must be between 1 and 7200 seconds")
     output.mkdir(parents=True, exist_ok=False)
-    (output / "plan.json").write_text(
-        json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    save_json(output / "plan.json", plan)
     summaries = []
     for arm in plan["arms_plan"]:
         runner(arm["command"], check=True, timeout=timeout)
@@ -217,18 +237,8 @@ def execute_plan(
             "no Kubernetes executor scaling or performance improvement is implied",
             "host caches, OS scheduling and background load remain uncontrolled",
         ])
-    (output / "summary.json").write_text(
-        json.dumps(result, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8"
-    )
+    save_json(output / "summary.json", result)
     return result
-
-
-def _source_revision() -> dict[str, Any]:
-    return git_revision("MODULE2_COMMIT")
-
-
-def _code_digest() -> str:
-    return code_digest("src")
 
 
 def run_worker(args: argparse.Namespace) -> int:
@@ -262,8 +272,8 @@ def run_worker(args: argparse.Namespace) -> int:
             "warmups": config.warmups,
         },
         "environment": {
-            **_source_revision(),
-            "source_code_sha256": _code_digest(),
+            **git_revision("MODULE2_COMMIT"),
+            "source_code_sha256": code_digest(),
             "python": platform.python_version(),
             "platform": platform.platform(),
             "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -351,10 +361,6 @@ def run_worker(args: argparse.Namespace) -> int:
             spark.stop()
 
 
-def _write_json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -387,7 +393,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "worker":
         return run_worker(args)
-    run_id = args.run_id or (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "_" + uuid.uuid4().hex[:8])
+    run_id = args.run_id or new_run_id()
     plan = build_plan(
         root=args.root,
         output=args.output,

@@ -12,7 +12,7 @@ try:
 except ImportError:
     StorageLevel = None
     F = None
-from ..common.spark import CONTROLLED_BENCHMARK_SPARK_CONFIG
+from ..common.spark import CONTROLLED_BENCHMARK_SPARK_CONFIG, clear_job_group
 from .data import require
 
 
@@ -93,25 +93,22 @@ def trial(spark, df, label, verifier=None):
     spark.sparkContext.setJobGroup(label, label)
     try:
         with _controlled_benchmark_conf(spark):
-            before = plan(df)
+            executed_plan = plan(df)
             if verifier:
-                verifier(before)
+                verifier(executed_plan)
             start = time.perf_counter()
             result = df.collect()  # only small departmental/scan aggregates
             seconds = time.perf_counter() - start
-            after = plan(df)
-            if verifier:
-                verifier(after)
+            canonical_text = canonical(result)
             return {
                 "job_group": label,
                 "seconds": seconds,
-                "checksum": checksum(result),
-                "physical_plan": after,
-                "result": json.loads(canonical(result)),
+                "checksum": hashlib.sha256(canonical_text.encode()).hexdigest(),
+                "physical_plan": executed_plan,
+                "result": json.loads(canonical_text),
             }
     finally:
-        spark.sparkContext.setLocalProperty("spark.jobGroup.id", None)
-        spark.sparkContext.setLocalProperty("spark.job.description", None)
+        clear_job_group(spark.sparkContext)
 
 
 def summarize(trials):

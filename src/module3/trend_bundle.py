@@ -498,6 +498,8 @@ def _reconcile_duplicate_chunk(
     chunk: list[dict[str, Any]],
     counters: _Counters,
     started: float,
+    *,
+    partial_accounted: int = 0,
 ) -> None:
     missing_count = 0
     matching_count = 0
@@ -545,12 +547,9 @@ def _reconcile_duplicate_chunk(
             f"duplicate-key recovery found {missing_count} missing expected trending bundle identity/identities",
             counters.report(started),
         )
-    # Count only previously existing documents in this chunk that weren't
-    # already counted as newly upserted or matched in the partial bulk result.
-    counters.identical_content_retries = max(
-        counters.identical_content_retries,
-        matching_count - counters.bundles_created,
-    )
+    # Count only pre-existing documents in this chunk not already counted by partial bulk results.
+    unaccounted_retries = max(0, matching_count - partial_accounted)
+    counters.identical_content_retries += unaccounted_retries
 
 
 def _upsert_chunk(
@@ -573,14 +572,17 @@ def _upsert_chunk(
     try:
         result = collection.bulk_write(operations, ordered=False)
     except Exception as exc:
+        partial_accounted = 0
         if isinstance(exc, BulkWriteError) and isinstance(exc.details, Mapping):
             details = exc.details
             partial_upserted = details.get("nUpserted", 0)
             partial_matched = details.get("nMatched", 0)
             if type(partial_upserted) is int and partial_upserted >= 0:
                 counters.bundles_created += partial_upserted
+                partial_accounted += partial_upserted
             if type(partial_matched) is int and partial_matched >= 0:
                 counters.identical_content_retries += partial_matched
+                partial_accounted += partial_matched
 
         duplicate_outcome = _duplicate_key_outcome(exc, documents)
         if duplicate_outcome is not None:
@@ -589,6 +591,7 @@ def _upsert_chunk(
                 documents,
                 counters=counters,
                 started=started,
+                partial_accounted=partial_accounted,
             )
             return
         counters.rejected_publications += 1
@@ -599,7 +602,6 @@ def _upsert_chunk(
 
     counters.bundles_created += int(result.upserted_count)
     counters.identical_content_retries += int(result.matched_count)
-    return False
 
 
 def write_trend_bundles(
@@ -691,10 +693,13 @@ def write_trend_bundles(
         window_summary = source.groupBy("window_end").agg(
             F.count(F.lit(1)).alias("_rows"),
             F.countDistinct("window_start").alias("_starts"),
-        )
-        if window_summary.where(F.col("_rows") > top_k).limit(1).count():
+        ).agg(
+            F.max("_rows").alias("max_rows"),
+            F.max("_starts").alias("max_starts"),
+        ).first()
+        if window_summary and int(window_summary["max_rows"] or 0) > top_k:
             invalid(f"input contains a finalized window larger than configured Top-{top_k}")
-        if window_summary.where(F.col("_starts") > 1).limit(1).count():
+        if window_summary and int(window_summary["max_starts"] or 0) > 1:
             invalid("one window_end is associated with multiple window_start values")
         backwards = source.where(
             F.col("window_start").isNotNull()

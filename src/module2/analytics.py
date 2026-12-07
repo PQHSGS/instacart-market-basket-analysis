@@ -113,74 +113,68 @@ def analyze(
     The caller's validated table counts are included unchanged in the report.
     """
     enriched, product, department, users = metrics(tables)
-
-    department_hour_pivot, department_hour_unpivot = department_hour_pivot_unpivot(enriched)
-    pivot_total = sum(
-        int(row[column])
-        for row in department_hour_pivot.collect()
-        for column in (str(hour) for hour in range(24))
-    )
-    unpivot_total = int(
-        department_hour_unpivot.agg(F.sum("purchase_count").alias("total")).first().total
-    )
-    if pivot_total != unpivot_total:
-        raise ValueError(
-            f"Department-hour pivot/unpivot total mismatch: {pivot_total} != {unpivot_total}"
+    try:
+        department_hour_pivot, department_hour_unpivot = department_hour_pivot_unpivot(enriched)
+        pivot_total = sum(
+            int(row[column])
+            for row in department_hour_pivot.collect()
+            for column in (str(hour) for hour in range(24))
         )
-    tables["prior"].createOrReplaceTempView("prior_facts")
-    # SparkSQL is also exercised directly, including a nested basket aggregation.
-    purchase = (
-        spark.sql(
-            "SELECT count(*) AS purchases, avg(cast(reordered as double)) AS reorder_rate FROM prior_facts"
+        unpivot_total = int(
+            department_hour_unpivot.agg(F.sum("purchase_count").alias("total")).first().total
         )
-        .first()
-        .asDict()
-    )
-    basket = (
-        spark.sql(
-            "SELECT avg(n) AS average_basket_size FROM "
-            "(SELECT order_id, count(*) n FROM prior_facts GROUP BY order_id)"
+        if pivot_total != unpivot_total:
+            raise ValueError(
+                f"Department-hour pivot/unpivot total mismatch: {pivot_total} != {unpivot_total}"
+            )
+        # Derive overall prior purchase and basket averages directly from the
+        # already-aggregated product and user tables instead of rescanning 32.4M rows.
+        purchase_row = product.agg(
+            F.sum("purchase_count").alias("purchases"),
+            (F.sum("reorder_count") / F.sum("purchase_count")).alias("reorder_rate"),
+        ).first().asDict()
+        basket_row = users.agg(
+            (F.sum("purchase_count") / F.sum("order_count")).alias("average_basket_size")
+        ).first().asDict()
+        order_summary = (
+            tables["orders"]
+            .groupBy("user_id")
+            .count()
+            .agg(
+                F.min("count").alias("min"),
+                F.max("count").alias("max"),
+                F.avg("count").alias("mean"),
+                F.expr("percentile_approx(count, array(0.5, 0.9, 0.99), 10000)").alias("quantiles"),
+            )
         )
-        .first()
-        .asDict()
-    )
-    order_summary = (
-        tables["orders"]
-        .groupBy("user_id")
-        .count()
-        .agg(
-            F.min("count").alias("min"),
-            F.max("count").alias("max"),
-            F.avg("count").alias("mean"),
-            F.expr("percentile_approx(count, array(0.5, 0.9, 0.99), 10000)").alias("quantiles"),
-        )
-    )
-    named = product.join(F.broadcast(tables["products"].select("product_id", "product_name")), "product_id")
-    summary = {
-        "scope": "purchase metrics and features: prior only; order distributions: all orders",
-        "counts": counts,
-        "purchase_behavior": purchase | basket,
-        "orders_per_user": order_summary.first().asDict(),
-        "top_purchased": rows(named.orderBy(F.desc("purchase_count"), "product_id").limit(20)),
-        "top_reordered": rows(
-            named.where(F.col("purchase_count") >= min_support)
-            .orderBy(F.desc("reorder_rate"), F.desc("purchase_count"), "product_id")
-            .limit(20)
-        ),
-        "minimum_reorder_support": min_support,
-        "departments": rows(department.join(tables["departments"], "department_id"), "department_id"),
-        "orders_by_dow": rows(tables["orders"].groupBy("order_dow").count(), "order_dow"),
-        "orders_by_hour": rows(tables["orders"].groupBy("order_hour_of_day").count(), "order_hour_of_day"),
-        "department_hour_pivot": rows(department_hour_pivot, "department_id"),
-        "department_hour_unpivot": rows(
-            department_hour_unpivot, "department_id", "order_hour_of_day"
-        ),
-        "pivot_unpivot_validation": {
-            "pivot_total": pivot_total,
-            "unpivot_total": unpivot_total,
-            "consistent": True,
-        },
-    }
+        named = product.join(F.broadcast(tables["products"].select("product_id", "product_name")), "product_id")
+        summary = {
+            "scope": "purchase metrics and features: prior only; order distributions: all orders",
+            "counts": counts,
+            "purchase_behavior": purchase_row | basket_row,
+            "orders_per_user": order_summary.first().asDict(),
+            "top_purchased": rows(named.orderBy(F.desc("purchase_count"), "product_id").limit(20)),
+            "top_reordered": rows(
+                named.where(F.col("purchase_count") >= min_support)
+                .orderBy(F.desc("reorder_rate"), F.desc("purchase_count"), "product_id")
+                .limit(20)
+            ),
+            "minimum_reorder_support": min_support,
+            "departments": rows(department.join(tables["departments"], "department_id"), "department_id"),
+            "orders_by_dow": rows(tables["orders"].groupBy("order_dow").count(), "order_dow"),
+            "orders_by_hour": rows(tables["orders"].groupBy("order_hour_of_day").count(), "order_hour_of_day"),
+            "department_hour_pivot": rows(department_hour_pivot, "department_id"),
+            "department_hour_unpivot": rows(
+                department_hour_unpivot, "department_id", "order_hour_of_day"
+            ),
+            "pivot_unpivot_validation": {
+                "pivot_total": pivot_total,
+                "unpivot_total": unpivot_total,
+                "consistent": True,
+            },
+        }
+    finally:
+        enriched.unpersist(blocking=False)
     # Calendar-day range, not seven preceding observations (dates can be sparse).
     events = tables["interactions"].join(
         tables["orders"].where("eval_set = 'prior'").select("order_id"), "order_id"
@@ -231,14 +225,13 @@ def publish_mongo(outputs: dict[str, DataFrame], uri: str, run_id: str) -> None:
                 if batch:
                     collection.insert_many(batch)
                 if key == "product_id":
-                    index_prefix = "batch_product" if name == "batch_product_metrics" else name
                     collection.create_index(
                         [("purchase_count", -1), ("product_id", 1)],
-                        name=f"idx_{index_prefix}_purchase_count_desc_product_id_asc",
+                        name="idx_batch_product_purchase_count_desc_product_id_asc",
                     )
                     collection.create_index(
                         [("reorder_rate", -1), ("product_id", 1)],
-                        name=f"idx_{index_prefix}_reorder_rate_desc_product_id_asc",
+                        name="idx_batch_product_reorder_rate_desc_product_id_asc",
                     )
                 collection.rename(name, dropTarget=True)
             except Exception:

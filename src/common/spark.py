@@ -59,10 +59,13 @@ def build_session(
     from pyspark.sql import SparkSession
 
     extra = dict(extra_config or {})
-    forbidden = sorted(set(extra).intersection(INVARIANT_SPARK_CONFIG))
+    protected = set(INVARIANT_SPARK_CONFIG)
+    if controlled_benchmarks:
+        protected |= set(CONTROLLED_BENCHMARK_SPARK_CONFIG)
+    forbidden = sorted(set(extra).intersection(protected))
     if forbidden:
         raise ValueError(
-            f"extra_config cannot override invariant Spark keys: {', '.join(forbidden)}"
+            f"extra_config cannot override protected Spark keys: {', '.join(forbidden)}"
         )
 
     builder = SparkSession.builder.appName(app_name).master(config.master)

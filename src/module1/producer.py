@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 from threading import Lock
@@ -17,10 +18,9 @@ import time
 import warnings
 
 import numpy as np
-import pandas as pd
 from kafka import KafkaProducer
 
-from ..common.runtime import safe_error_text
+from ..common.runtime import safe_error_text, save_json
 from .event_reader import iter_ordered_events, manifest_declares_sorted
 
 warnings.filterwarnings("ignore", message=".*serializer does not implement.*")
@@ -60,7 +60,7 @@ class DeliveryAccounting:
                 return
             self.failed_events += 1
             if error is not None and len(self.failure_samples) < 10:
-                self.failure_samples.append(f"{type(error).__name__}: {error}")
+                self.failure_samples.append(safe_error_text(error))
 
     def reconcile_unconfirmed(self, reason: str) -> None:
         """Account for futures left unresolved after flush/close failure."""
@@ -101,7 +101,7 @@ def parse_injections(injection_spec: str | None) -> dict[str, float]:
 
 
 def format_iso(epoch_ms: int) -> str:
-    return pd.to_datetime(epoch_ms, unit="ms", utc=True).strftime("%Y-%m-%dT%H:%M:%S.%f")
+    return datetime.fromtimestamp(epoch_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
 
 
 def build_message(row: dict, event_time_ms: int, iso_string: str | None = None) -> dict:
@@ -178,7 +178,7 @@ def publish_rows(
             if first_event_ms is None:
                 first_event_ms = event_time_ms
             if target_events_per_second is not None and target_events_per_second > 0:
-                target_time = replay_start + accounting.attempted_events / target_events_per_second
+                target_time = replay_start + index / target_events_per_second
                 sleep_duration = target_time - time.monotonic()
                 if sleep_duration > 0:
                     time.sleep(sleep_duration)
@@ -304,7 +304,7 @@ def main(argv=None) -> int:
             injections=injections,
         )
     except Exception as exc:
-        print(f"[error] {type(exc).__name__}: {exc}", flush=True)
+        print(f"[error] {safe_error_text(exc)}", flush=True)
         return 1
 
     receipt = {
@@ -328,11 +328,7 @@ def main(argv=None) -> int:
         p50, p99 = np.percentile(np.asarray(latencies, dtype="int64"), [50, 99])
         print(f"  producer pacing lag (ms): p50={p50:.0f} p99={p99:.0f}", flush=True)
     if args.receipt is not None:
-        args.receipt.parent.mkdir(parents=True, exist_ok=True)
-        args.receipt.write_text(
-            json.dumps(receipt, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        save_json(args.receipt, receipt)
     return 1 if receipt["failed_events"] or receipt["lifecycle_errors"] else 0
 
 

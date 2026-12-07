@@ -43,41 +43,27 @@ def _publish_finalized_batch(batch_df, batch_id, config: Config) -> dict:
         timestamp_stats = result.pop(
             "ingestion_timestamp_stats", {"count": 0, "sum": 0, "min": None, "max": None}
         )
-        if not config.publish_trend_bundles:
-            result["ingestion_to_output_latency"] = summarize_ingestion_to_output(
-                timestamp_stats, time.time_ns() // 1_000_000
-            )
-            return result
+        if config.publish_trend_bundles:
+            started = time.perf_counter()
+            from pymongo import MongoClient
 
-        if not config.trend_source_namespace:
-            # Config validates this invariant; retain a local guard for non-Config
-            # callers and to prevent publication with an unstable implicit identity.
-            raise ValueError(
-                "trend_source_namespace is required when trend bundle publication is enabled"
-            )
-
-        started = time.perf_counter()
-        from pymongo import MongoClient
-
-        with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
-            collection = client[config.mongo_database][BUNDLE_COLLECTION_NAME]
-            bundle_report = write_trend_bundles(
-                top_k,
-                collection,
-                config,
-                source_namespace=config.trend_source_namespace,
-                source_scope=config.trend_source_scope,
-                retention_seconds=config.ttl_seconds,
-            )
-
-        result = dict(result)
-        result["trend_bundles"] = {
-            "collection": BUNDLE_COLLECTION_NAME,
-            "source_namespace": config.trend_source_namespace,
-            "source_scope": config.trend_source_scope,
-            **asdict(bundle_report),
-            "publication_duration_ms": round((time.perf_counter() - started) * 1000, 3),
-        }
+            with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
+                collection = client[config.mongo_database][BUNDLE_COLLECTION_NAME]
+                bundle_report = write_trend_bundles(
+                    top_k,
+                    collection,
+                    config,
+                    source_namespace=config.trend_source_namespace,
+                    source_scope=config.trend_source_scope,
+                    retention_seconds=config.ttl_seconds,
+                )
+            result["trend_bundles"] = {
+                "collection": BUNDLE_COLLECTION_NAME,
+                "source_namespace": config.trend_source_namespace,
+                "source_scope": config.trend_source_scope,
+                **asdict(bundle_report),
+                "publication_duration_ms": round((time.perf_counter() - started) * 1000, 3),
+            }
         result["ingestion_to_output_latency"] = summarize_ingestion_to_output(
             timestamp_stats, time.time_ns() // 1_000_000
         )
@@ -245,7 +231,7 @@ def run_stream(
             query.stop()
         finally:
             stop_event.set()
-            logger_thread.join()
+            logger_thread.join(timeout=30.0)
 
     if logger_thread.is_alive() or metrics_errors:
         detail = metrics_errors[0] if metrics_errors else "progress logger did not stop"

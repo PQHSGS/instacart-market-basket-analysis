@@ -177,10 +177,10 @@ def new_run_id() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "_" + uuid.uuid4().hex[:8]
 
 
-def validate_run_id(run_id: str) -> str:
-    """Require a path-safe run identifier."""
+def validate_run_id(run_id: str, label: str = "run_id") -> str:
+    """Require a path-safe run or version identifier."""
     if not RUN_ID_PATTERN.fullmatch(run_id or "") or ".." in run_id:
-        raise ValueError("run_id must be a 1-80 character path-safe identifier")
+        raise ValueError(f"{label} must be a 1-80 character path-safe identifier")
     return run_id
 
 

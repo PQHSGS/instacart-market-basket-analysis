@@ -10,23 +10,25 @@ import json
 import os
 from pathlib import Path
 import platform
-import re
-import subprocess
 import time
 import traceback
 import uuid
 
-from ..common.runtime import new_run_id, save_json, save_redacted_json
-from ..common.runtime import REPOSITORY_ROOT
 from ..common.runtime import (
+    REPOSITORY_ROOT,
     SensitiveArgumentParser,
+    config_section as config_section,
+    git_revision,
+    new_run_id,
+    read_yaml_mapping as read_yaml_mapping,
     redact_arguments,
     redact_sensitive_text,
     redact_sensitive_values,
     redact_uri,
     safe_error_text,
-    config_section as config_section,
-    read_yaml_mapping as read_yaml_mapping,
+    save_json,
+    save_redacted_json,
+    validate_run_id,
 )
 from .als import (
     ALSParams,
@@ -99,16 +101,6 @@ def _log(msg: str) -> None:
 
 
 
-def revision() -> dict:
-    try:
-        git = ["git", "-c", f"safe.directory={REPO_ROOT}"]
-        commit = subprocess.check_output([*git, "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
-        dirty = bool(subprocess.check_output([*git, "status", "--porcelain"], cwd=REPO_ROOT, text=True))
-        return {"commit": commit, "dirty": dirty}
-    except (OSError, subprocess.CalledProcessError):
-        return {"commit": os.environ.get("MODULE4_COMMIT", "unavailable"), "dirty": None}
-
-
 def source_digest() -> str:
     """Hash code and pinned runtime declarations that can change this run."""
     digest = hashlib.sha256()
@@ -136,12 +128,6 @@ def _safe_config(config: Config) -> dict:
     values = asdict(config)
     values["mongodb_uri"] = redact_uri(config.mongodb_uri)
     return redact_sensitive_values(values)
-
-
-def _valid_version(value: str, label: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", value) or ".." in value:
-        raise ValueError(f"{label} must be a 1–80 character path-safe version identifier")
-    return value
 
 
 def _hdfs_exists(spark, path: str) -> bool:
@@ -767,7 +753,7 @@ def _validate_directed_edges(edges):
     return actual
 
 
-def run_graph(spark, tables, prior, config: Config, _run_id: str, graph_version: str):
+def run_graph(spark, tables, prior, config: Config, graph_version: str):
     from pyspark.sql import functions as F
 
     started = time.perf_counter()
@@ -1075,7 +1061,7 @@ def main(argv=None):
         inspection_id = args.run_id or (
             datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "_" + uuid.uuid4().hex[:8]
         )
-        inspection_id = _valid_version(inspection_id, "run_id")
+        inspection_id = validate_run_id(inspection_id, "run_id")
         output = args.output / "user-features" / inspection_id
         output.mkdir(parents=True, exist_ok=False)
         started_at = datetime.now(timezone.utc).isoformat()
@@ -1114,9 +1100,9 @@ def main(argv=None):
             save_redacted_json(output / "user_features.json", redact_sensitive_values(report))
         print(redact_sensitive_text(f"[USER FEATURES] {output.resolve()}"), flush=True)
         return exit_code
-    run_id = _valid_version(args.run_id or new_run_id(), "run_id")
-    model_version = _valid_version(args.model_version or f"als-{run_id}", "model_version")
-    graph_version = _valid_version(args.graph_version or f"graph-{run_id}", "graph_version")
+    run_id = validate_run_id(args.run_id or new_run_id(), "run_id")
+    model_version = validate_run_id(args.model_version or f"als-{run_id}", "model_version")
+    graph_version = validate_run_id(args.graph_version or f"graph-{run_id}", "graph_version")
     output = args.output / run_id
     output.mkdir(parents=True, exist_ok=False)
     started_at = datetime.now(timezone.utc).isoformat()
@@ -1130,7 +1116,7 @@ def main(argv=None):
         "stages": {"input_validation": "pending"},
         "stage_timings_ms": {},
         "environment": {
-            **revision(),
+            **git_revision("MODULE4_COMMIT"),
             "source_code_sha256": code_hash,
             "python": platform.python_version(),
             "platform": platform.platform(),
@@ -1233,7 +1219,7 @@ def main(argv=None):
             if args.command in {"graph", "all"}:
                 current_stage = "graph_build_and_metrics"
                 stage_started = time.perf_counter()
-                graph_result = run_graph(spark, tables, prior, config, run_id, graph_version)
+                graph_result = run_graph(spark, tables, prior, config, graph_version)
                 report["graph"] = {
                     key: value for key, value in graph_result.items() if key != "metrics"
                 }

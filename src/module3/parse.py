@@ -52,6 +52,9 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
             F.col("add_to_cart_order").isNull() | (F.col("add_to_cart_order") <= 0),
             "add_to_cart_order",
         ),
+        F.when(F.col("reordered").isNull(), "reordered"),
+        F.when(F.col("aisle_id").isNull() | (F.col("aisle_id") <= 0), "aisle_id"),
+        F.when(F.col("department_id").isNull() | (F.col("department_id") <= 0), "department_id"),
         F.when(
             F.col("order_dow").isNull() | ~F.col("order_dow").between(0, 6),
             "order_dow",
