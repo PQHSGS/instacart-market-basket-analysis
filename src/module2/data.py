@@ -1,10 +1,10 @@
-import json
 from functools import reduce
 try:
     from pyspark.sql import functions as F
 except ImportError:
     F = None
 from .config import TABLES
+from ..common.spark import hdfs_read_json
 
 REQUIRED = {
     "orders": ["order_id", "user_id", "eval_set", "order_number", "order_dow", "order_hour_of_day", "days_since_prior_order"],
@@ -44,16 +44,11 @@ def read_tables(spark, config):
 
 
 def read_json(spark, path):
-    # Spark's file datasource deliberately ignores underscore-prefixed metadata.
     jvm = spark._jvm
     location = jvm.org.apache.hadoop.fs.Path(path)
     fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
     require(fs.getFileStatus(location).getLen() < 1024 * 1024, "Oversized source receipt")
-    stream = fs.open(location)
-    try:
-        return json.loads(jvm.org.apache.commons.io.IOUtils.toString(stream, "UTF-8"))
-    finally:
-        stream.close()
+    return hdfs_read_json(spark, path)
 
 
 def no_rows(df, message):
@@ -70,14 +65,70 @@ def validate(spark, config, tables):
     counts = {}
     for name, df in tables.items():
         nulls = reduce(lambda a, b: a | b, [F.col(c).isNull() for c in REQUIRED[name]])
-        stats = df.agg(
-            F.count("*").alias("rows"), F.sum(F.when(nulls, 1).otherwise(0)).alias("nulls")
-        ).first()
+        agg_exprs = [
+            F.count("*").alias("rows"),
+            F.sum(F.when(nulls, 1).otherwise(0)).alias("nulls"),
+        ]
+        if name == "orders":
+            agg_exprs.append(
+                F.sum(
+                    F.when(
+                        ~F.col("order_dow").between(0, 6)
+                        | ~F.col("order_hour_of_day").between(0, 23)
+                        | ~F.col("eval_set").isin("prior", "train", "test"),
+                        1,
+                    ).otherwise(0)
+                ).alias("invalid_domain")
+            )
+        elif name in ("prior", "train"):
+            agg_exprs.append(
+                F.sum(
+                    F.when(
+                        ~F.col("reordered").cast("int").isin(0, 1) | (F.col("add_to_cart_order") < 1),
+                        1,
+                    ).otherwise(0)
+                ).alias("invalid_domain")
+            )
+        elif name == "interactions":
+            date = F.to_date("synthetic_date", "yyyy-MM-dd")
+            utc_date = F.to_date(F.from_utc_timestamp(F.timestamp_millis("event_time_epoch_ms"), "UTC"))
+            agg_exprs.append(
+                F.sum(
+                    F.when(
+                        date.isNull()
+                        | (F.year(date) != F.col("synthetic_year"))
+                        | (F.month(date) != F.col("synthetic_month"))
+                        | (F.dayofmonth(date) != F.col("synthetic_day"))
+                        | (utc_date != date),
+                        1,
+                    ).otherwise(0)
+                ).alias("invalid_date")
+            )
+            agg_exprs.append(
+                F.sum(
+                    F.when(
+                        F.col("event_id") != F.concat_ws("_", "order_id", "add_to_cart_order"),
+                        1,
+                    ).otherwise(0)
+                ).alias("bad_event_id")
+            )
+        stats = df.agg(*agg_exprs).first()
         counts[name] = stats.rows
         require(stats.rows > 0 and stats.nulls == 0, f"{name}: empty table or critical null")
-        if name != "interactions":
+        if name == "orders":
+            require(stats.invalid_domain == 0, "Invalid order domain")
+        elif name in ("prior", "train"):
+            require(stats.invalid_domain == 0, f"{name}: invalid fact value")
+        elif name == "interactions":
+            require(stats.invalid_date == 0, "Invalid date partition/epoch")
+            require(stats.bad_event_id == 0, "event_id differs from order/cart position")
+        else:
             key = TABLES[name].split("/")[-1]
             require(counts[name] == sources[key]["rows"], f"{name}: source/staged count mismatch")
+        if name in ("orders", "prior", "train"):
+            key = TABLES[name].split("/")[-1]
+            require(counts[name] == sources[key]["rows"], f"{name}: source/staged count mismatch")
+
     for name, keys in {
         "orders": ["order_id"],
         "products": ["product_id"],
@@ -91,14 +142,6 @@ def validate(spark, config, tables):
     orders, products, events = tables["orders"], tables["products"], tables["interactions"]
     foreign(products, tables["aisles"], ["aisle_id"], "Orphan product aisle")
     foreign(products, tables["departments"], ["department_id"], "Orphan product department")
-    no_rows(
-        orders.where(
-            ~F.col("order_dow").between(0, 6)
-            | ~F.col("order_hour_of_day").between(0, 23)
-            | ~F.col("eval_set").isin("prior", "train", "test")
-        ),
-        "Invalid order domain",
-    )
     for name in ("prior", "train"):
         foreign(tables[name], products, ["product_id"], f"{name}: orphan product")
         foreign(
@@ -107,28 +150,9 @@ def validate(spark, config, tables):
             ["order_id"],
             f"{name}: orphan order or wrong eval_set",
         )
-        no_rows(
-            tables[name].where(~F.col("reordered").cast("int").isin(0, 1) | (F.col("add_to_cart_order") < 1)),
-            f"{name}: invalid fact value",
-        )
     require(
         counts["interactions"] == receipt["source_rows"] == receipt["local_rows"],
         "Source/local/Spark interaction count mismatch",
-    )
-    date = F.to_date("synthetic_date", "yyyy-MM-dd")
-    no_rows(
-        events.where(
-            date.isNull()
-            | (F.year(date) != F.col("synthetic_year"))
-            | (F.month(date) != F.col("synthetic_month"))
-            | (F.dayofmonth(date) != F.col("synthetic_day"))
-            | (F.to_date(F.timestamp_millis("event_time_epoch_ms")) != date)
-        ),
-        "Invalid date partition/epoch",
-    )
-    no_rows(
-        events.where(F.col("event_id") != F.concat_ws("_", "order_id", "add_to_cart_order")),
-        "event_id differs from order/cart position",
     )
     foreign(events, orders, ["order_id", "user_id"], "Event order/user mismatch")
     foreign(events, products, ["product_id", "aisle_id", "department_id"], "Event dimension mismatch")
@@ -143,8 +167,8 @@ def validate(spark, config, tables):
             .orderBy("user_id")
             .limit(limit_users)
         )
-        valid_orders = orders.join(F.broadcast(limited_users), "user_id", "left_semi").select("order_id")
-        facts = facts.join(F.broadcast(valid_orders), "order_id").select(*fact_cols)
+        valid_orders = orders.join(limited_users, "user_id", "left_semi").select("order_id")
+        facts = facts.join(valid_orders, "order_id", "left_semi").select(*fact_cols)
     # Exact multiset equality catches missing+duplicated rows even when counts happen to agree.
     no_rows(facts.exceptAll(events.select(*fact_cols)), "Interactions missing source facts")
     no_rows(events.select(*fact_cols).exceptAll(facts), "Interactions contain unexpected facts")

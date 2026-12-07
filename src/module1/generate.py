@@ -264,13 +264,12 @@ class EventWriter:
                 import gzip
                 self._gzip_file = gzip.open(str(self.path), "wt", encoding="utf-8")
             self._gzip_file.write(batch_df[SCHEMA_ORDER].to_json(orient="records", lines=True))
-            self._gzip_file.write("\n")
             return
 
         import pyarrow as pa
         import pyarrow.parquet as pq
 
-        table = pa.Table.from_pandas(batch_df)
+        table = pa.Table.from_pandas(batch_df, preserve_index=False)
         if self._parquet_writer is None:
             self._parquet_writer = pq.ParquetWriter(
                 self.path, table.schema, compression=PARQUET_COMPRESSION
@@ -322,29 +321,39 @@ def main(argv: list[str] | None = None) -> int:
 
     orders, prior, train, products = load_clean(clean_dir)
     order_products = pd.concat([prior, train], ignore_index=True)
+    del prior, train
 
     scope = orders[orders["eval_set"].isin(["prior", "train"])].copy()
+    del orders
     user_ids = np.unique(np.sort(scope["user_id"].to_numpy()))
     if config.limit_users:
         user_ids = user_ids[: config.limit_users]
         scope = scope[scope["user_id"].isin(user_ids)].copy()
 
-    # Pre-partition orders and order_products once by user batch index instead
-    # of scanning the full 33.8M-row order_products table on every user batch.
+    # Pre-partition orders and order_products once by user batch index, then
+    # sort order_products in-place by batch index and slice contiguous ranges
+    # instead of duplicating 33.8M rows into a Python dict of DataFrames.
     user_to_batch = pd.Series(
         np.arange(len(user_ids), dtype="int64") // args.batch_users,
         index=user_ids,
     )
     scope["_batch_idx"] = scope["user_id"].map(user_to_batch).astype("int64")
     order_to_batch = scope.set_index("order_id")["_batch_idx"]
-    order_products["_batch_idx"] = order_products["order_id"].map(order_to_batch)
-    order_products = order_products.dropna(subset=["_batch_idx"])
-    order_products["_batch_idx"] = order_products["_batch_idx"].astype("int64")
+    product_batches = order_products["order_id"].map(order_to_batch)
+    if config.limit_users:
+        keep_mask = product_batches.notna().to_numpy()
+        order_products = order_products.iloc[keep_mask].reset_index(drop=True)
+        batch_idx_arr = product_batches.iloc[keep_mask].to_numpy(dtype="int64")
+    else:
+        batch_idx_arr = product_batches.to_numpy(dtype="int64")
+    del product_batches, order_to_batch, user_to_batch
+
+    sort_order = np.argsort(batch_idx_arr, kind="mergesort")
+    order_products = order_products.iloc[sort_order].reset_index(drop=True)
+    sorted_batch_idx = batch_idx_arr[sort_order]
+    del sort_order, batch_idx_arr
     grouped_orders = {idx: frame.drop(columns=["_batch_idx"]) for idx, frame in scope.groupby("_batch_idx", sort=True)}
-    grouped_products = {
-        idx: frame.drop(columns=["_batch_idx"]) for idx, frame in order_products.groupby("_batch_idx", sort=True)
-    }
-    del scope, order_products, order_to_batch, user_to_batch
+    del scope
 
     writer = EventWriter(output_dir, args.fmt)
     print(f"[config] {json.dumps(config.to_dict(), default=str)}", flush=True)
@@ -354,13 +363,15 @@ def main(argv: list[str] | None = None) -> int:
         if batch_orders is None or batch_orders.empty:
             continue
         batch_stream = prepare_orders(batch_orders, config)
-        batch_order_products = grouped_products.pop(batch_idx, pd.DataFrame(columns=["order_id", "product_id", "add_to_cart_order", "reordered"]))
+        start = int(np.searchsorted(sorted_batch_idx, batch_idx, side="left"))
+        end = int(np.searchsorted(sorted_batch_idx, batch_idx, side="right"))
+        batch_order_products = order_products.iloc[start:end]
         events_df = expand_events(batch_stream, batch_order_products, products, config)
         writer.add(finalize(events_df))
         del events_df, batch_stream, batch_order_products, batch_orders
         print(f"  batch {batch_idx + 1}/{total_batches}: events so far={writer.events_count:,}", flush=True)
     writer.close()
-    del orders, grouped_orders, grouped_products
+    del grouped_orders, order_products, sorted_batch_idx
 
     daily_counts = pd.Series(writer.daily_counts, dtype="int64").sort_index()
     stats = {

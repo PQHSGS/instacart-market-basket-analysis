@@ -80,7 +80,7 @@ def runtime(monkeypatch, tmp_path):
         query.stop_event = stop_event
         return logger
 
-    def join():
+    def join(timeout=None):
         assert query.stop_event.is_set()
         assert events[-1] == "stop"
         events.append("join")

@@ -111,13 +111,12 @@ existing source CSVs. Keep and inspect any existing files before fetching.
 Clean first, then generate one feed at a time. The cleaner requires all six
 inputs, validates raw domains/keys/relationships and contiguous cart positions,
 and rejects inconsistent weekday reconstruction before publishing. It replaces
-only a recognized owned output directory after staging all outputs. Its
-`--validate` option prints statistics; mandatory validation runs without it.
+only a recognized owned output directory after staging all outputs. Mandatory validation runs on every clean execution.
 Generation reuses its selected output directory and replaces the feed file and
 manifest there; retain any existing feed before selecting the same path.
 
 ```bash
-python3 -m src.module1.clean --validate
+python3 -m src.module1.clean
 
 # Historical feed presets: 1 week, 1 month (4 weeks), or 3 months (13 weeks).
 python3 -m src.module1.generate --scenario default --scatter-weeks 1 \
@@ -213,7 +212,7 @@ boundary explicit.
 
 ## Temporal split export and descriptive feature contracts
 
-`python3 -m src.module1.split` reads the three curated orders/prior/train Parquet
+`python3 -m src.module4.split` reads the three curated orders/prior/train Parquet
 files and writes a fresh `data/clean/split_80_20/` directory. Set
 `temporal_split.train_ratio` in `config/pipeline.yaml`; `--pipeline-config`,
 `--clean-dir`, and `--output-dir` select explicit input/output locations.
@@ -480,7 +479,7 @@ python -m pip install -r requirements.txt
 
 # Fetch only when data/raw/ has no source CSVs; the fetcher refuses overwrite.
 python3 scripts/fetch_instacart.py
-python3 -m src.module1.clean --validate
+python3 -m src.module1.clean
 docker compose build spark-master spark-worker
 docker compose up -d --wait namenode datanode mongodb spark-master spark-worker
 docker compose exec -T namenode hdfs dfsadmin -safemode wait
@@ -593,9 +592,9 @@ the `spark` stage for the accepted C5 imports and fixture validation described
 above.
 
 The API process may also set `MODULE4D_APP_ROOT` to the application or
-repository root containing `src/module4/dashboard/assets/`; the default is the packaged source
+repository root containing `docs/assets/`; the default is the packaged source
 root and is normally `/workspace` in the API image. Do not set it to the
-`src/module4/dashboard/assets/` directory itself. `/health` is process liveness only and does
+`docs/assets/` directory itself. `/health` is process liveness only and does
 not establish that MongoDB or any source collection is available. Never put
 the MongoDB URI in the UI process, browser configuration, request URL, or
 source control.
@@ -790,7 +789,7 @@ ordinary event feed can include both prior and train events. See the
 The original C8B report and procedure are absent. The existing
 `scripts/experiments/module4c_streaming_demo.py` harness implements a bounded
 synthetic experiment, not a production or full-data workflow. Inspect its
-`--help` and the remaining [curated receipt](../src/module4/dashboard/assets/c8b-receipt.json)
+`--help` and the remaining [curated receipt](assets/c8b-receipt.json)
 before planning an isolated run; the receipt is not a complete reproduction log. It
 requires the pinned Kafka 3.7.0, MongoDB 7.0.16, and `instacart-spark:3.5.5`
 images to be present locally and refuses to pull or build them. It creates an

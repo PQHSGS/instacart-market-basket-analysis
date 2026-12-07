@@ -14,11 +14,7 @@ from src.module3.progress_log import ensure_checkpoint, CHECKPOINT_VERSION_MARKE
 class PipelineCheckpointResumeTests(unittest.TestCase):
     def test_resume_policy_reads_from_pipeline_config(self):
         exec_cfg = get_execution_config()
-        self.assertIn("resume_policy", exec_cfg)
-        self.assertIn("checkpoint_dir", exec_cfg)
-        self.assertIn("data_dir", exec_cfg)
-        self.assertEqual(exec_cfg["checkpoint_dir"], "/run/checkpoints")
-        self.assertEqual(exec_cfg["data_dir"], "/run/pipeline")
+        self.assertEqual(exec_cfg, {"resume_policy": "enabled"})
         self.assertTrue(_is_resume_allowed())
 
     def test_checkpoint_tree_structure_and_marker(self):

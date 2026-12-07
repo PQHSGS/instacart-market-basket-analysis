@@ -3,6 +3,7 @@
 from dataclasses import asdict
 from itertools import count
 import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -61,6 +62,12 @@ def test_trial_order_prioritizes_recall_precision_runtime_then_input_order():
 
 @pytest.fixture
 def experiment(monkeypatch, tmp_path):
+    if "pyspark" not in sys.modules:
+        monkeypatch.setitem(
+            sys.modules,
+            "pyspark",
+            SimpleNamespace(StorageLevel=SimpleNamespace(DISK_ONLY="DISK_ONLY")),
+        )
     cleanup = []
 
     def frame(name, rows):
@@ -90,7 +97,7 @@ def experiment(monkeypatch, tmp_path):
     monkeypatch.setattr(tuning, "time", SimpleNamespace(perf_counter=lambda: next(ticks) / 1000))
     models, predictions = [], []
 
-    def fit(source, selected, seed, blocks):
+    def fit(source, selected, seed, blocks, **_kwargs):
         model = MagicMock()
         model.source = source
         model.params = selected
@@ -119,7 +126,12 @@ def experiment(monkeypatch, tmp_path):
     monkeypatch.setattr(tuning, "recommend_top_k", recommendations)
     baseline = frame("baseline", 4)
     baseline.metrics = {"recall_at_k": 0.05, "precision_at_k": 0.01}
+    fallback_frame = MagicMock(name="fallback")
+    fallback_frame.cache.return_value = fallback_frame
+    fallback_frame.where.return_value = fallback_frame
     global_baseline = MagicMock(return_value=baseline)
+    monkeypatch.setattr(tuning, "popularity_products", MagicMock(return_value=fallback_frame))
+    monkeypatch.setattr(tuning, "_training_frame", MagicMock(return_value=MagicMock()))
     monkeypatch.setattr(tuning, "global_popularity", global_baseline)
     monkeypatch.setattr(tuning, "personal_frequency", MagicMock(return_value=baseline))
 
@@ -161,8 +173,8 @@ def test_tuning_selects_full_holdout_winner_and_preserves_evidence_and_cleanup(e
     experiment.builds.assert_called_once_with(experiment.split["training"])
     experiment.sampling.assert_called_once_with(experiment.truth, 2, 7)
     assert experiment.fit.call_args_list == [
-        call(experiment.pilot_training, params, 7, 4) for params in experiment.params
-    ] + [call(experiment.training, experiment.params[index], 7, 4) for index in (2, 1, 3)]
+        call(experiment.pilot_training, params, 7, 4, validate_interactions=False) for params in experiment.params
+    ] + [call(experiment.training, experiment.params[index], 7, 4, validate_interactions=False) for index in (2, 1, 3)]
     context = experiment.pilot_training.sparkSession.sparkContext
     assert [args.args[0] for args in context.setJobGroup.call_args_list] == [
         "module4.als.pilot_baseline", *[f"module4.als.pilot.{i}" for i in range(1, 5)],
@@ -195,12 +207,12 @@ def test_tuning_failure_and_empty_states_preserve_selection_and_owned_cache_clea
     if scenario == "empty":
         experiment.users.count.return_value = 0
     else:
-        def fit(source, params, seed, blocks):
+        def fit(source, params, seed, blocks, **kwargs):
             if scenario == "pilot" or source is experiment.training and (
                 scenario == "full" or params.rank == 32
             ):
                 raise RuntimeError("synthetic fit failure")
-            return original_fit(source, params, seed, blocks)
+            return original_fit(source, params, seed, blocks, **kwargs)
         experiment.fit.side_effect = fit
     result = run(experiment)
     assert result["status"] == status

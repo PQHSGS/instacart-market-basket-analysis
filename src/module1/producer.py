@@ -90,13 +90,24 @@ def build_producer(bootstrap_servers: str) -> KafkaProducer:
         ) from exc
 
 
+_ALLOWED_INJECTIONS = frozenset({"late", "dup", "burst", "poison"})
+
+
 def parse_injections(injection_spec: str | None) -> dict[str, float]:
     injections: dict[str, float] = {}
     if not injection_spec:
         return injections
-    for item in injection_spec.split(","):
-        key, _, value = item.partition(":")
-        injections[key.strip()] = float(value or 1.0)
+    for raw_item in injection_spec.split(","):
+        item = raw_item.strip()
+        if not item:
+            raise ValueError("injection specification must not contain empty segments")
+        key, sep, value = item.partition(":")
+        name = key.strip()
+        if name not in _ALLOWED_INJECTIONS:
+            raise ValueError(f"unknown injection {name!r}; choose from {sorted(_ALLOWED_INJECTIONS)}")
+        if sep and not value.strip():
+            raise ValueError(f"injection {name!r} requires a numeric value after ':'")
+        injections[name] = float(value.strip() if value.strip() else 1.0)
     return injections
 
 
@@ -213,7 +224,7 @@ def publish_rows(
             if probability_late and rng.random() < probability_late:
                 late_injection_sequence += 1
                 late_delta_ms = int(rng.uniform(4 * 60, 25 * 60) * 1000)
-                late_epoch_ms = max(0, event_time_ms - late_delta_ms)
+                late_epoch_ms = max(1, event_time_ms - late_delta_ms)
                 late_message = build_message(row, late_epoch_ms, format_iso(late_epoch_ms))
                 late_message["event_id"] = build_late_event_id(
                     message["event_id"], late_injection_sequence

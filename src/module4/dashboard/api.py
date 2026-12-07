@@ -70,8 +70,9 @@ from .schemas import (
 
 
 def _request_id(request: Request) -> str:
-    current = request.state.__dict__.get("request_id")
-    if current is None:
+    try:
+        current = request.state.request_id
+    except AttributeError:
         current = uuid.uuid4().hex
         request.state.request_id = current
     return current
@@ -304,14 +305,11 @@ def create_app(
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
-    # D1A's injected fixture app retains its accepted OpenAPI snapshot; the
-    # production app and runtime smoke publish the full D1A+D1B contract.
     @app.get(
         "/api/v1/batch/products",
         response_model=BatchProductsResponse,
         responses={422: {"model": ErrorEnvelope}, 502: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["batch analytics"],
-        include_in_schema=database is None,
     )
     def batch_products(
         request: Request,
@@ -333,7 +331,6 @@ def create_app(
         response_model=BatchDepartmentsResponse,
         responses={502: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["batch analytics"],
-        include_in_schema=database is None,
     )
     def batch_departments(request: Request) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config
@@ -345,7 +342,6 @@ def create_app(
         "/api/v1/evidence",
         response_model=EvidenceRegistryResponse,
         tags=["evidence"],
-        include_in_schema=database is None,
     )
     def evidence_list(request: Request) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config
@@ -359,7 +355,6 @@ def create_app(
         response_model=EvidenceResponse,
         responses={404: {"model": ErrorEnvelope}, 502: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["evidence"],
-        include_in_schema=database is None,
     )
     def evidence_detail(
         request: Request, evidence_id: str = Path(..., min_length=1, max_length=80)
@@ -374,7 +369,6 @@ def create_app(
         response_model=OrdersDistributionResponse,
         responses={502: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["evidence"],
-        include_in_schema=database is None,
     )
     def orders_distribution(request: Request) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config
@@ -387,7 +381,6 @@ def create_app(
         response_model=AlsEvaluationResponse,
         responses={502: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["evidence"],
-        include_in_schema=database is None,
     )
     def als_evaluation(request: Request) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config

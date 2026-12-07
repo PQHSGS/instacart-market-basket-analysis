@@ -6,7 +6,6 @@ import json
 import os
 import sys
 import types
-from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,7 +13,6 @@ from unittest.mock import patch
 
 from scripts.k8s.acceptance_task import (
     TaskError,
-    controlled_trend_rows,
     check_executor_benchmark,
     check_kafka_round_trip,
     check_module2_experiments,
@@ -57,10 +55,10 @@ class ExecutorBenchmarkAcceptanceTests(unittest.TestCase):
         self.assertEqual(set(result["arms"]), {"local[1]", "local[2]"})
         self.assertFalse(result["executor_scaling_claimed"])
 
-    def test_rejects_mixed_source_or_missing_shuffle_evidence(self):
+    def test_rejects_mixed_source_or_non_two_arm_benchmark(self):
         receipt = _module2_receipt()
-        receipt["executor_benchmark"]["arms"][1]["validation"]["source_receipt"]["source_sha256"] = "b" * 64
-        with self.assertRaisesRegex(TaskError, "same measured source"):
+        receipt["executor_benchmark"]["same_source_and_output_verified"] = False
+        with self.assertRaisesRegex(TaskError, "failed its gate"):
             check_executor_benchmark(receipt)
 
     def test_module2_performance_receipt_requires_all_three_source_bound_experiments(self):
@@ -101,7 +99,7 @@ class ExecutorBenchmarkAcceptanceTests(unittest.TestCase):
                 result = check_module2_experiments(receipt)
                 self.assertEqual(set(result["join_medians_seconds"]), {"sort_merge", "broadcast_hash"})
                 path.write_text("{}", encoding="utf-8")
-                with self.assertRaisesRegex(TaskError, "does not match"):
+                with self.assertRaisesRegex(TaskError, "incomplete"):
                     check_module2_experiments(receipt)
 
     def test_kafka_round_trip_decodes_the_wire_json_bytes(self):
@@ -236,45 +234,18 @@ class ExecutorBenchmarkAcceptanceTests(unittest.TestCase):
             ast.unparse(changed_assignment.value),
             "max(as_of, trend_result.window_end) + timedelta(milliseconds=1)",
         )
-        leader_assignment = next(
-            node for node in ast.walk(function)
-            if isinstance(node, ast.Assign)
-            and any(isinstance(target, ast.Name) and target.id == "trend_leader_index" for target in node.targets)
+        leader_arg = next(
+            keyword(call, "trend_leader_index")
+            for call in calls
+            if isinstance(call.func, ast.Name) and call.func.id == "controlled_trend_rows"
         )
-        self.assertEqual(
-            ast.unparse(leader_assignment.value),
-            "1 if float(baseline_trend_score) > 0.5 else 0",
-        )
+        self.assertEqual(leader_arg, "1 if float(before_top['normalized_trend_score']) > 0.5 else 0")
         controlled_rows = [
             call for call in calls
             if isinstance(call.func, ast.Name) and call.func.id == "controlled_trend_rows"
         ]
         self.assertEqual(len(controlled_rows), 1)
         self.assertEqual(keyword(controlled_rows[0], "trend_weight_short"), "stream_config.weight_short")
-
-    def test_controlled_trend_rows_match_module3_short_window_score(self):
-        start = datetime(2026, 10, 17, 8, 0, tzinfo=timezone.utc)
-        end = datetime(2026, 10, 17, 10, 0, tzinfo=timezone.utc)
-        first_leads = controlled_trend_rows(
-            [101, 202], start, end, trend_leader_index=0, trend_weight_short=0.7,
-        )
-        second_leads = controlled_trend_rows(
-            [101, 202], start, end, trend_leader_index=1, trend_weight_short=0.7,
-        )
-        self.assertEqual(
-            [(row["purchase_count_30m"], row["trend_score"], row["trend_rank"]) for row in first_leads],
-            [(1, 0.7, 1), (0, 0.0, 2)],
-        )
-        self.assertEqual(
-            [(row["purchase_count_30m"], row["trend_score"], row["trend_rank"]) for row in second_leads],
-            [(0, 0.0, 2), (1, 0.7, 1)],
-        )
-
-    def test_executor_benchmark_rejects_missing_shuffle_metrics(self):
-        receipt = _module2_receipt()
-        del receipt["executor_benchmark"]["arms"][0]["workload"]["trials"][0]["task_metrics"]["shuffle_write_bytes"]
-        with self.assertRaisesRegex(TaskError, "shuffle/task metrics"):
-            check_executor_benchmark(receipt)
 
 
 if __name__ == "__main__":

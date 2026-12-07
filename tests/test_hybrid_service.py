@@ -149,7 +149,7 @@ def _install_boundaries(
             raise read_error
         return trend_value
 
-    def capture(config, user_id, *, prospective_trend_product_ids=()):
+    def capture(config, user_id, *, prospective_trend_product_ids=(), client=None):
         events.append("capture")
         calls["capture"].append((config, user_id, tuple(prospective_trend_product_ids)))
         if capture_error is not None:
@@ -189,7 +189,7 @@ def _serve(**kwargs):
         user_id=USER_ID,
         source_namespace=NAMESPACE,
         as_of_event_time=AS_OF,
-        ranking_config=HybridRankingConfig(lambda_weight=0.5),
+        ranking_config=HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
         client=object(),
         trend_collection=FakeTrendCollection(),
         **kwargs,
@@ -332,24 +332,25 @@ def test_missing_trend_only_catalog_product_is_excluded_and_reported(monkeypatch
     assert result.candidate_count == len(ranked_rows)
 
 
-@pytest.mark.parametrize("lambda_weight", [0.0, 0.5, 0.7, 0.9, 1.0])
-def test_all_required_lambda_values_flow_through_existing_ranker_and_preparation(
-    monkeypatch, lambda_weight
+@pytest.mark.parametrize("alpha_weight", [0.0, 0.5, 0.7, 0.9, 1.0])
+def test_all_required_weight_values_flow_through_existing_ranker_and_preparation(
+    monkeypatch, alpha_weight
 ):
     events, calls = _install_boundaries(monkeypatch)
+    gamma_weight = round(1.0 - alpha_weight, 10)
 
     result = service_module.serve_hybrid_user(
         _config(),
         user_id=USER_ID,
         source_namespace=NAMESPACE,
         as_of_event_time=AS_OF,
-        ranking_config=HybridRankingConfig(lambda_weight=lambda_weight),
+        ranking_config=HybridRankingConfig(alpha=alpha_weight, beta=0.0, gamma=gamma_weight),
         client=object(),
         trend_collection=FakeTrendCollection(),
     )
 
     prepared = calls["publish"][0][1]
-    assert prepared.lambda_requested == lambda_weight
+    assert prepared.alpha_requested == alpha_weight
     assert result.recommendation_count <= 20
     assert events[-1] == "publish"
 
@@ -377,7 +378,7 @@ def test_c5_receives_explicit_collection_namespace_asof_and_staleness_options(mo
         user_id=USER_ID,
         source_namespace=NAMESPACE,
         as_of_event_time=AS_OF,
-        ranking_config=HybridRankingConfig(lambda_weight=0.5),
+        ranking_config=HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
         max_event_age=timedelta(days=5),
         processing_time_utc=PROCESSING_TIME,
         client=client,
@@ -406,7 +407,7 @@ def test_c6_preparation_and_publisher_receive_the_exact_verified_inputs(monkeypa
     assert args[0].user_id == USER_ID
     assert args[1].status == "available"
     assert args[2].user_id == USER_ID
-    assert args[3].lambda_weight == 0.5
+    assert args[3].alpha == 0.5
     assert kwargs == {"as_of_event_time": AS_OF}
     publish_config, published, _client, _processing_time = calls["publish"][0]
     assert isinstance(prepared, PreparedHybridSnapshot)
@@ -501,7 +502,7 @@ def test_different_users_receive_independent_source_and_pointer_identity(monkeyp
         user_id=USER_ID + 1,
         source_namespace=NAMESPACE,
         as_of_event_time=AS_OF,
-        ranking_config=HybridRankingConfig(lambda_weight=0.5),
+        ranking_config=HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
         client=object(),
         trend_collection=FakeTrendCollection(),
     )
@@ -550,7 +551,7 @@ def test_service_does_not_write_legacy_trend_or_ab_collections(monkeypatch):
         user_id=USER_ID,
         source_namespace=NAMESPACE,
         as_of_event_time=AS_OF,
-        ranking_config=HybridRankingConfig(lambda_weight=0.5),
+        ranking_config=HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
         client=object(),
         trend_collection=collection,
     )
@@ -581,7 +582,7 @@ def test_invalid_request_is_rejected_before_any_dependency_call(monkeypatch, ove
         "user_id": USER_ID,
         "source_namespace": NAMESPACE,
         "as_of_event_time": AS_OF,
-        "ranking_config": HybridRankingConfig(lambda_weight=0.5),
+        "ranking_config": HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
         "client": object(),
         "trend_collection": FakeTrendCollection(),
     }
@@ -641,7 +642,7 @@ def test_in_process_ranker_and_prepare_respond_to_trend_scores_deterministically
             user_id=USER_ID,
             source_namespace=NAMESPACE,
             as_of_event_time=AS_OF,
-            ranking_config=HybridRankingConfig(lambda_weight=0.4),
+            ranking_config=HybridRankingConfig(alpha=0.4, beta=0.0, gamma=0.6),
             client=object(),
             trend_collection=FakeTrendCollection(),
         )
@@ -679,7 +680,7 @@ def test_actual_ranker_is_deterministic_when_source_rows_are_permuted():
         trend_a.trend_snapshot,
         captured_a.product_catalog,
         captured_a.source_context,
-        HybridRankingConfig(lambda_weight=0.5),
+        HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
     )
     second = service_module.rank_hybrid_recommendations(
         USER_ID,
@@ -687,7 +688,7 @@ def test_actual_ranker_is_deterministic_when_source_rows_are_permuted():
         trend_b.trend_snapshot,
         captured_b.product_catalog,
         captured_b.source_context,
-        HybridRankingConfig(lambda_weight=0.5),
+        HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
     )
 
     assert first == second

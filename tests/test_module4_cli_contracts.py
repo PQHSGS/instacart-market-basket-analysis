@@ -7,7 +7,11 @@ import subprocess
 import sys
 from unittest.mock import MagicMock, call
 
-from src.module4 import cli, tuning
+import pytest
+
+pytest.importorskip("pyspark")
+
+from src.module4 import cli, metrics, tuning
 
 
 def test_cli_commands_preserve_defaults_and_explicit_experiment_arguments():
@@ -20,8 +24,7 @@ def test_cli_commands_preserve_defaults_and_explicit_experiment_arguments():
             "model_version", "graph_version",
         )
     }
-    defaults.update(pilot_users=5000, max_trials=12,
-                    output=Path("results/module4"), scope="staged_curated", skip_serving=False)
+    defaults.update(pilot_users=5000, max_trials=12, output=Path("results/module4"), scope="staged_curated", skip_serving=False)
     for command in ("validate", "als", "graph", "all", "user-features"):
         assert vars(parser.parse_args([command])) == {"command": command, **defaults}
     arguments = parser.parse_args([
@@ -35,13 +38,13 @@ def test_cli_commands_preserve_defaults_and_explicit_experiment_arguments():
 def test_evaluation_dispatch_and_deltas_preserve_order_missing_values_and_sign(monkeypatch):
     first, second, truth = object(), object(), object()
     evaluate = MagicMock(side_effect=[{"5": "first"}, {"5": "second"}])
-    monkeypatch.setattr(cli, "evaluate_at_k", evaluate)
-    assert cli._evaluate_methods({"personal_frequency": first, "als": second}, truth, 4) == {
+    monkeypatch.setattr(metrics, "evaluate_at_k", evaluate)
+    assert metrics.evaluate_methods({"personal_frequency": first, "als": second}, truth, 4) == {
         "personal_frequency": {"5": "first"}, "als": {"5": "second"},
     }
     assert evaluate.call_args_list == [call(first, truth, (5, 10, 20), catalog_size=4),
                                        call(second, truth, (5, 10, 20), catalog_size=4)]
-    result = cli._evaluation_deltas({"cohort": {"metrics": {
+    result = metrics.evaluation_deltas({"cohort": {"metrics": {
         "als": {"5": {"precision_at_k": 0.5, "recall_at_k": 0.25, "map_at_k": 0.0, "ndcg_at_k": None}},
         "global_popularity": {"5": {"precision_at_k": 0.25, "recall_at_k": 0.5, "map_at_k": 0.0}},
     }}})["cohort"]
@@ -91,13 +94,11 @@ def test_run_artifacts_preserve_manifest_schema_redaction_and_existing_test_evid
     assert (tmp_path / "test-results.txt").read_text() == "existing evidence\n"
 
 
-def test_cli_keeps_direct_imports_of_canonical_tuning_implementations():
-    assert cli.tune_als is tuning.tune_als
+def test_cli_exports_run_als_and_tuning_stays_spark_free():
+    from src.module4 import als_pipeline
+
+    assert cli.run_als is als_pipeline.run_als
     assert cli._trial_grid is tuning._trial_grid
-    assert cli._metric_summary is tuning._metric_summary
-    assert cli._trial_order is tuning._trial_order
-    assert cli._sample_users is tuning._sample_users
-    assert cli._unpersist_model is tuning._unpersist_model
 
 
 def test_tuning_imports_independently_without_cli_or_spark():
@@ -117,8 +118,8 @@ def test_source_digest_covers_relocated_tuning_implementation(tmp_path, monkeypa
                  "compose.yaml", "requirements.txt", "requirements-dev.txt", "src/module4/tuning.py"):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes((cli.REPO_ROOT / name).read_bytes())
-    monkeypatch.setattr(cli, "REPO_ROOT", tmp_path)
+        target.write_bytes((cli.REPOSITORY_ROOT / name).read_bytes())
+    monkeypatch.setattr(cli, "REPOSITORY_ROOT", tmp_path)
     original = cli.source_digest()
     source = tmp_path / "src/module4/tuning.py"
     content = source.read_bytes()

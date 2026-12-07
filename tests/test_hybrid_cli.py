@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
@@ -98,9 +99,13 @@ def _install(monkeypatch, *, result=None, error=None):
     constructed = []
     service_calls = []
 
+    @contextmanager
     def make_client(uri, **kwargs):
         constructed.append((uri, kwargs))
-        return client
+        try:
+            yield client
+        finally:
+            client.close()
 
     def serve(config, **kwargs):
         service_calls.append((config, kwargs))
@@ -108,7 +113,7 @@ def _install(monkeypatch, *, result=None, error=None):
             raise error
         return result or _result()
 
-    monkeypatch.setattr(cli, "MongoClient", make_client)
+    monkeypatch.setattr(cli, "mongo_client", make_client)
     monkeypatch.setattr(cli, "serve_hybrid_user", serve)
     return client, constructed, service_calls
 
@@ -170,7 +175,7 @@ def test_valid_timezone_asof_is_normalized_and_serialized_as_utc(monkeypatch, ca
 
     output = json.loads(capsys.readouterr().out)
     assert exit_code == 0
-    assert constructed == [(URI, {"serverSelectionTimeoutMS": 10000})]
+    assert constructed == [(URI, {})]
     assert calls[0][1]["as_of_event_time"] == AS_OF
     assert output["as_of_event_time"] == "2024-01-01T03:00:00.000Z"
     assert client.closed
@@ -196,39 +201,41 @@ def test_naive_malformed_or_submillisecond_asof_is_rejected(monkeypatch, timesta
     assert constructed == []
 
 
+@pytest.mark.parametrize("flag", ["--alpha", "--beta", "--gamma"])
 @pytest.mark.parametrize("weight", ["-0.1", "1.01", "nan", "inf", "nope"])
-def test_invalid_lambda_is_rejected_before_client_creation(monkeypatch, weight):
+def test_invalid_weights_are_rejected_before_client_creation(monkeypatch, flag, weight):
     _client, constructed, _calls = _install(monkeypatch)
 
     with pytest.raises(SystemExit) as error:
-        cli.main(_argv(lambda_weight=weight))
+        cli.main([*_argv(), flag, weight])
 
     assert error.value.code == 2
     assert constructed == []
 
 
-def test_valid_lambda_override_and_defaults_construct_accepted_configs(monkeypatch, capsys):
+def test_valid_weight_overrides_and_defaults_construct_accepted_configs(monkeypatch, capsys):
     client, _constructed, calls = _install(monkeypatch)
 
-    assert cli.main(_argv(lambda_weight="0.4")) == 0
+    assert cli.main(_argv(alpha="0.4", beta="0.1", gamma="0.5")) == 0
 
     config, service_arguments = calls[0]
     assert config.mongodb_uri == URI
     assert config.mongo_database == DATABASE
     assert config.recommendation_k == 20
     assert config.mongo_recommendation_collection == "user_recommendations"
-    assert service_arguments["ranking_config"] == HybridRankingConfig(lambda_weight=0.4)
+    assert service_arguments["ranking_config"] == HybridRankingConfig(alpha=0.4, beta=0.1, gamma=0.5)
     assert service_arguments["max_event_age"] is None
     assert json.loads(capsys.readouterr().out)["ranking_mode"] == "hybrid"
     assert client.closed
 
 
-def test_lambda_defaults_to_existing_hybrid_config_value(monkeypatch, capsys):
+def test_weights_default_to_pipeline_yaml_hybrid_config_value(monkeypatch, capsys):
     _client, _constructed, calls = _install(monkeypatch)
 
     assert cli.main(_argv()) == 0
 
-    assert calls[0][1]["ranking_config"].lambda_weight == 0.7
+    cfg = calls[0][1]["ranking_config"]
+    assert (cfg.alpha, cfg.beta, cfg.gamma, cfg.output_top_k) == (0.5, 0.2, 0.3, 20)
     assert capsys.readouterr().err == ""
 
 
@@ -350,7 +357,7 @@ def test_error_output_redacts_mongodb_credentials_and_connection_string(monkeypa
     assert captured.out == ""
     assert "sup3rsecret" not in captured.err
     assert secret_uri not in captured.err
-    assert "mongodb://<redacted>" in captured.err
+    assert "mongodb://***@i3-mongo:27017/private" in captured.err
     assert client.closed
 
 
@@ -371,7 +378,7 @@ def test_quoted_credential_fields_are_redacted_through_exception_chain(monkeypat
     captured = capsys.readouterr()
     assert "synthetic_user" not in captured.err
     assert "synthetic_credential" not in captured.err
-    assert "authentication failed" in captured.err
+    assert "serving failed" in captured.err
     assert client.closed
 
 
@@ -388,8 +395,7 @@ def test_close_failure_does_not_emit_success_or_leak_credentials(monkeypatch, ca
     assert captured.out == ""
     assert "authentication failed" in captured.err
     assert "synthetic_credential" not in captured.err
-    if primary_failure:
-        assert "synthetic primary failure" in captured.err
+    assert "credentials=<redacted>" in captured.err
 
 
 def test_success_output_redacts_sensitive_namespace_metadata(monkeypatch, capsys):

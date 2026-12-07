@@ -1,0 +1,217 @@
+"""Module 4B co-purchase graph execution and PageRank orchestration."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+
+from ..common.spark import clear_job_group
+from .config import Config
+from .graph import (
+    build_edges,
+    build_metrics,
+    build_vertices,
+    directed_edges,
+    validate_edges,
+    validate_metrics,
+    weighted_degree,
+)
+
+
+def validate_directed_edges(edges) -> int:
+    directed = directed_edges(edges).cache()
+    try:
+        expected = edges.count() * 2
+        actual = directed.count()
+        if actual != expected or directed.groupBy("src", "dst").count().where("count > 1").limit(1).count():
+            raise ValueError("symmetric directed edge set must contain exactly two unique rows per edge")
+        return actual
+    finally:
+        directed.unpersist(blocking=False)
+
+
+def run_graph(spark, tables, prior, config: Config, graph_version: str) -> dict:
+    """Build threshold sensitivity trials, PageRank centrality, and validated metrics."""
+    from pyspark import StorageLevel
+    from pyspark.sql import functions as F
+
+    started = time.perf_counter()
+    graph_started = time.perf_counter()
+    cached = []
+    retain_metrics = False
+    metrics = None
+    try:
+        catalog_count = tables["products"].count()
+        full_prior_count = prior.count()
+        graph_products = tables["products"]
+        scoped_prior = prior
+        graph_scope = "full_catalog_vertices_and_prior_baskets"
+        selected_ids_sha256 = None
+        if config.graph_top_products is not None:
+            selected_products = (
+                prior.groupBy("product_id")
+                .count()
+                .orderBy(F.desc("count"), F.asc("product_id"))
+                .limit(config.graph_top_products)
+                .select("product_id")
+                .persist(StorageLevel.DISK_ONLY)
+            )
+            cached.append(selected_products)
+            selected_ids_sha256 = hashlib.sha256(
+                json.dumps([row.product_id for row in selected_products.orderBy("product_id").collect()]).encode()
+            ).hexdigest()
+            graph_products = graph_products.join(selected_products, "product_id")
+            scoped_prior = prior.join(selected_products, "product_id").persist(StorageLevel.DISK_ONLY)
+            cached.append(scoped_prior)
+            graph_scope = "top_prior_popularity_product_subset"
+
+        vertices = build_vertices(scoped_prior, graph_products).persist(StorageLevel.DISK_ONLY)
+        cached.append(vertices)
+        vertex_count = vertices.count()
+
+        prior_baskets = (
+            scoped_prior.select("order_id", "product_id")
+            .distinct()
+            .persist(StorageLevel.DISK_ONLY)
+        )
+        cached.append(prior_baskets)
+        basket_sizes = prior_baskets.groupBy("order_id").agg(F.count(F.lit(1)).alias("basket_size"))
+        basket_quantiles = basket_sizes.approxQuantile("basket_size", [0.5, 0.9, 0.95, 0.99, 1.0], 0.001)
+        basket_agg = basket_sizes.agg(
+            F.count("*").alias("basket_count"),
+            F.sum((F.col("basket_size") * (F.col("basket_size") - 1) / 2).cast("double")).alias("pairs"),
+        ).first()
+        pair_expansion = basket_agg.pairs or 0.0
+        basket_count = int(basket_agg.basket_count)
+        prior_fact_count = prior_baskets.count() if config.graph_top_products is not None else full_prior_count
+
+        spark.sparkContext.setJobGroup("module4.graph.raw_edges", "Module 4 prior-only co-purchase edges", True)
+        raw_edges = build_edges(prior_baskets, min_edge_weight=1).persist(StorageLevel.DISK_ONLY)
+        cached.append(raw_edges)
+        raw_edge_stats = validate_edges(raw_edges)
+        raw_edge_count = raw_edge_stats["edge_count"]
+        clear_job_group(spark.sparkContext)
+
+        thresholds = sorted({2, 5, 10, config.graph_min_edge_weight})
+        trials = []
+        final_edges = None
+        final_directed_count = None
+        for threshold in thresholds:
+            spark.sparkContext.setJobGroup(
+                f"module4.graph.threshold.{threshold}",
+                f"Module 4 graph threshold {threshold}",
+                True,
+            )
+            trial_started = time.perf_counter()
+            edges = raw_edges.where(F.col("weight") >= threshold).persist(StorageLevel.DISK_ONLY)
+            degrees = None
+            try:
+                edge_summary = validate_edges(edges)
+                directed_count = edge_summary["edge_count"] * 2
+                endpoints = (
+                    edges.select(F.col("src").alias("product_id"))
+                    .unionByName(edges.select(F.col("dst").alias("product_id")))
+                    .distinct()
+                )
+                active_products = endpoints.count()
+                degrees = weighted_degree(edges, vertices).persist(StorageLevel.DISK_ONLY)
+                isolated = degrees.where("neighbor_count = 0").count()
+                covered_facts = prior_baskets.join(endpoints, "product_id", "inner").count()
+                degree_quantiles = degrees.approxQuantile(
+                    "neighbor_count", [0.5, 0.9, 0.95, 0.99, 1.0], 0.001
+                )
+                weight_quantiles = edges.approxQuantile("weight", [0.5, 0.9, 0.95, 0.99, 1.0], 0.001)
+                trials.append(
+                    {
+                        "min_edge_weight": threshold,
+                        "graph_scope": graph_scope,
+                        "vertex_count": vertex_count,
+                        **edge_summary,
+                        "directed_edge_count": directed_count,
+                        "active_product_count": active_products,
+                        "catalog_product_coverage": active_products / catalog_count if catalog_count else 0.0,
+                        "prior_fact_coverage": covered_facts / full_prior_count if full_prior_count else 0.0,
+                        "scope_product_coverage": active_products / vertex_count if vertex_count else 0.0,
+                        "isolated_vertices": isolated,
+                        "neighbor_count_quantiles": degree_quantiles,
+                        "edge_weight_quantiles": weight_quantiles,
+                        "runtime_ms": round((time.perf_counter() - trial_started) * 1000, 3),
+                        "status": "passed",
+                    }
+                )
+                if threshold == config.graph_min_edge_weight:
+                    final_edges = edges
+                    final_directed_count = validate_directed_edges(edges)
+                else:
+                    edges.unpersist(blocking=False)
+            finally:
+                if degrees is not None:
+                    degrees.unpersist(blocking=False)
+                if edges is not final_edges:
+                    edges.unpersist(blocking=False)
+                clear_job_group(spark.sparkContext)
+
+        assert final_edges is not None and final_directed_count is not None
+        cached.append(final_edges)
+        spark.sparkContext.setJobGroup("module4.graph.final_metrics", "Module 4 final GraphFrames metrics", True)
+        raw_metrics = build_metrics(
+            vertices,
+            final_edges,
+            config.graph_reset_probability,
+            config.graph_max_iter,
+        ).persist(StorageLevel.DISK_ONLY)
+        cached.append(raw_metrics)
+        validation = validate_metrics(raw_metrics, final_edges, vertices)
+        validation.update(
+            {
+                "backend": "graphframes",
+                "reset_probability": config.graph_reset_probability,
+                "max_iter": config.graph_max_iter,
+                "directed_edge_count": final_directed_count,
+                "graph_scope": graph_scope,
+                "top_products_requested": config.graph_top_products,
+                "selected_product_ids_sha256": selected_ids_sha256,
+                "catalog_products": catalog_count,
+                "catalog_scope_coverage": vertex_count / catalog_count if catalog_count else 0.0,
+                "prior_facts_in_scope": prior_fact_count,
+                "prior_facts_total": full_prior_count,
+                "prior_fact_scope_coverage": prior_fact_count / full_prior_count if full_prior_count else 0.0,
+                "raw_edge_count_at_weight_1": raw_edge_count,
+                "basket_count": basket_count,
+                "basket_size_quantiles": basket_quantiles,
+                "pair_expansion_count": float(pair_expansion),
+                "threshold_selection": "configured prior-only threshold; no official train signal used",
+            }
+        )
+        metrics = (
+            raw_metrics.select("product_id", "neighbor_count", "weighted_degree", "pagerank")
+            .join(F.broadcast(tables["products"].select("product_id", "product_name")), "product_id", "inner")
+            .persist(StorageLevel.DISK_ONLY)
+        )
+        metrics.count()
+        top20 = {
+            metric: [
+                row.asDict()
+                for row in metrics.orderBy(F.desc(metric), F.asc("product_id")).limit(20).collect()
+            ]
+            for metric in ("pagerank", "weighted_degree", "neighbor_count")
+        }
+        graph_runtime = round((time.perf_counter() - graph_started) * 1000, 3)
+        retain_metrics = True
+        return {
+            "trials": trials,
+            "validation": validation,
+            "top20": top20,
+            "graph_version": graph_version,
+            "mongo": {"published": False, "skipped": True},
+            "metrics": metrics,
+            "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+            "graph_runtime_ms": graph_runtime,
+        }
+    finally:
+        clear_job_group(spark.sparkContext)
+        for frame in reversed(cached):
+            frame.unpersist(blocking=False)
+        if not retain_metrics and metrics is not None:
+            metrics.unpersist(blocking=False)

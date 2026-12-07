@@ -14,25 +14,34 @@ def make_internal_holdout(prior_enriched, official_train_order_ids=None):
     from pyspark import StorageLevel
 
     cached = []
+    returned = []
 
-    def retain(frame):
-        cached.append(frame.persist(StorageLevel.MEMORY_AND_DISK))
-        return frame
+    def retain(frame, *, keep_for_caller: bool = False):
+        persisted = frame.persist(StorageLevel.DISK_ONLY)
+        if keep_for_caller:
+            returned.append(persisted)
+        else:
+            cached.append(persisted)
+        return persisted
 
+    result = None
     try:
-        return _build_holdout(prior_enriched, official_train_order_ids, retain)
+        result = _build_holdout(prior_enriched, official_train_order_ids, retain)
+        return result
     finally:
-        # Only intermediate frames created here are owned by this function.
-        # Returned DataFrames remain usable and tuning materializes them once.
+        # Unpersist internal intermediates immediately; keep returned split frames
+        # persisted on success so callers (e.g., tune_als) do not recompute them.
         original_error = sys.exc_info()[1]
-        for frame in reversed(cached):
+        to_release = list(reversed(cached))
+        if result is None:
+            to_release.extend(reversed(returned))
+        for frame in to_release:
             try:
                 frame.unpersist(blocking=False)
             except Exception as cleanup_error:
                 if original_error is None:
                     raise
-                if original_error is not None:
-                    original_error.add_note(f"Split cache cleanup failed: {cleanup_error}")
+                original_error.add_note(f"Split cache cleanup failed: {cleanup_error}")
 
 
 def _build_holdout(prior_enriched, official_train_order_ids, retain):
@@ -65,11 +74,12 @@ def _build_holdout(prior_enriched, official_train_order_ids, retain):
         .where(F.col("_last_rank") == 1)
         .select("user_id", "order_id")
     )
-    training = retain(eligible_facts.join(last_order, ["user_id", "order_id"], "left_anti"))
-    validation = retain(eligible_facts.join(last_order, ["user_id", "order_id"], "inner"))
-    truth = retain(validation.groupBy("user_id").agg(
-        F.sort_array(F.collect_set("product_id")).alias("ground_truth")
-    ))
+    training = retain(eligible_facts.join(last_order, ["user_id", "order_id"], "left_anti"), keep_for_caller=True)
+    validation = retain(eligible_facts.join(last_order, ["user_id", "order_id"], "inner"), keep_for_caller=True)
+    truth = retain(
+        validation.groupBy("user_id").agg(F.sort_array(F.collect_set("product_id")).alias("ground_truth")),
+        keep_for_caller=True,
+    )
     heldout_order_ids = last_order.select("order_id").distinct()
     training_order_ids = retain(training.select("order_id").distinct())
     if training_order_ids.join(heldout_order_ids, "order_id", "inner").limit(1).count():

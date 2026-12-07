@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 import sys
 import time
 import uuid
 
-from ..common.runtime import redact_sensitive_text
+from ..common.mongo import ensure_indexes, mongo_client
+from ..common.runtime import redact_sensitive_text, require_columns
+
+RECOMMENDATION_INDEX_SPECS = (
+    ([("model_version", 1), ("user_id", 1), ("product_id", 1)], {"unique": True, "name": "uq_model_user_product"}),
+    ([("model_version", 1), ("user_id", 1), ("als_rank", 1)], {"unique": True, "name": "uq_model_user_rank"}),
+    ([("model_version", 1), ("user_id", 1)], {"unique": False, "name": "idx_model_user"}),
+)
+
+GRAPH_INDEX_SPECS = (
+    ([("graph_version", 1), ("product_id", 1)], {"unique": True, "name": "uq_graph_product"}),
+    ([("graph_version", 1), ("pagerank", -1)], {"unique": False, "name": "idx_graph_pagerank"}),
+    ([("graph_version", 1), ("weighted_degree", -1)], {"unique": False, "name": "idx_graph_weighted_degree"}),
+)
+
 
 def recommendation_identity(model_version: str, user_id: int, product_id: int) -> str:
     return f"{model_version}__{int(user_id)}__{int(product_id)}"
@@ -19,31 +33,11 @@ def graph_identity(graph_version: str, product_id: int) -> str:
 
 
 def ensure_recommendation_indexes(collection) -> None:
-    collection.create_index(
-        [("model_version", 1), ("user_id", 1), ("product_id", 1)],
-        unique=True,
-        name="uq_model_user_product",
-    )
-    collection.create_index(
-        [("model_version", 1), ("user_id", 1), ("als_rank", 1)],
-        unique=True,
-        name="uq_model_user_rank",
-    )
-    collection.create_index([("model_version", 1), ("user_id", 1)], name="idx_model_user")
+    ensure_indexes(collection, RECOMMENDATION_INDEX_SPECS)
 
 
 def ensure_graph_indexes(collection) -> None:
-    collection.create_index(
-        [("graph_version", 1), ("product_id", 1)],
-        unique=True,
-        name="uq_graph_product",
-    )
-    collection.create_index(
-        [("graph_version", 1), ("pagerank", -1)], name="idx_graph_pagerank"
-    )
-    collection.create_index(
-        [("graph_version", 1), ("weighted_degree", -1)], name="idx_graph_weighted_degree"
-    )
+    ensure_indexes(collection, GRAPH_INDEX_SPECS)
 
 
 def snapshot_validation(collection, version_field, version, expected_count, run_id):
@@ -65,23 +59,14 @@ def snapshot_validation(collection, version_field, version, expected_count, run_
         )
     )
     indexes = collection.index_information()
-    expected_indexes = (
-        {
-            "uq_model_user_product": ([("model_version", 1), ("user_id", 1), ("product_id", 1)], True),
-            "uq_model_user_rank": ([("model_version", 1), ("user_id", 1), ("als_rank", 1)], True),
-            "idx_model_user": ([("model_version", 1), ("user_id", 1)], False),
-        } if version_field == "model_version" else {
-            "uq_graph_product": ([("graph_version", 1), ("product_id", 1)], True),
-            "idx_graph_pagerank": ([("graph_version", 1), ("pagerank", -1)], False),
-            "idx_graph_weighted_degree": ([("graph_version", 1), ("weighted_degree", -1)], False),
-        }
-    )
+    specs = RECOMMENDATION_INDEX_SPECS if version_field == "model_version" else GRAPH_INDEX_SPECS
+    expected_indexes = {opts["name"]: (keys, bool(opts.get("unique", False))) for keys, opts in specs}
     missing_indexes = sorted(set(expected_indexes).difference(indexes))
     invalid_indexes = sorted(
-        name for name, (keys, unique) in expected_indexes.items()
-        if name in indexes and (
-            list(indexes[name]["key"]) != keys or bool(indexes[name].get("unique", False)) != unique
-        )
+        name
+        for name, (keys, unique) in expected_indexes.items()
+        if name in indexes
+        and (list(indexes[name]["key"]) != keys or bool(indexes[name].get("unique", False)) != unique)
     )
     return {
         "documents": count,
@@ -94,7 +79,7 @@ def snapshot_validation(collection, version_field, version, expected_count, run_
     }
 
 
-def _write_snapshot(db, collection_name, documents, ensure_indexes, version_field, version, run_id, expected_count):
+def _write_snapshot(db, collection_name, documents, ensure_fn, version_field, version, run_id, expected_count):
     """Validate an owned temporary collection before promoting it by rename."""
     temp_name = f"{collection_name}__staging_{uuid.uuid4().hex}"
     temp = db[temp_name]
@@ -114,7 +99,7 @@ def _write_snapshot(db, collection_name, documents, ensure_indexes, version_fiel
             raise RuntimeError(
                 f"snapshot writer inserted {inserted} documents; expected {expected_count}"
             )
-        ensure_indexes(temp)
+        ensure_fn(temp)
         before = snapshot_validation(temp, version_field, version, expected_count, run_id)
         if not before["valid"]:
             raise RuntimeError(f"temporary snapshot validation failed: {before}")
@@ -141,10 +126,7 @@ def _write_snapshot(db, collection_name, documents, ensure_indexes, version_fiel
 def _check_recommendations(frame, config):
     from pyspark.sql import functions as F
 
-    required = {"user_id", "product_id", "als_score", "als_rank"}
-    missing = required.difference(frame.columns)
-    if missing:
-        raise ValueError(f"recommendations: missing required columns {sorted(missing)}")
+    require_columns(frame.columns, frozenset({"user_id", "product_id", "als_score", "als_rank"}), "recommendations")
     score = F.col("als_score").cast("double")
     if frame.where(
         F.col("user_id").isNull()
@@ -168,10 +150,11 @@ def _check_recommendations(frame, config):
 def _check_graph_metrics(frame, min_edge_weight):
     from pyspark.sql import functions as F
 
-    required = {"product_id", "neighbor_count", "weighted_degree", "pagerank"}
-    missing = required.difference(frame.columns)
-    if missing:
-        raise ValueError(f"graph metrics: missing required columns {sorted(missing)}")
+    require_columns(
+        frame.columns,
+        frozenset({"product_id", "neighbor_count", "weighted_degree", "pagerank"}),
+        "graph metrics",
+    )
     rank = F.col("pagerank").cast("double")
     weighted = F.col("weighted_degree").cast("double")
     if frame.where(
@@ -200,11 +183,10 @@ def _check_graph_metrics(frame, min_edge_weight):
 @contextmanager
 def publication_lock(config, run_id, lease_minutes=180):
     """Enforce a single writer across both Module 4 collection promotions."""
-    from pymongo import MongoClient, ReturnDocument
+    from pymongo import ReturnDocument
     from pymongo.errors import DuplicateKeyError
 
-    with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
-        client.admin.command("ping")
+    with mongo_client(config.mongodb_uri) as client:
         locks = client[config.mongo_database]["module4_publication_lock"]
         now = datetime.now(timezone.utc)
         try:
@@ -292,85 +274,89 @@ def _iter_documents(frame, version_field, version, run_id, timestamp_field, now,
         yield document
 
 
-def publish_recommendations(frame, config, model_version, run_id, client=None):
+def publish_recommendations(
+    frame,
+    config,
+    model_version,
+    run_id,
+    client=None,
+    *,
+    expected_count: int | None = None,
+    skip_checks: bool = False,
+):
     """Publish a complete warm-user recommendation snapshot in bounded batches."""
-    from pymongo import MongoClient
-
     started = time.perf_counter()
-    _check_recommendations(frame, config)
-    expected_count = int(frame.count())
+    if not skip_checks:
+        _check_recommendations(frame, config)
+    target_count = int(expected_count if expected_count is not None else frame.count())
     now = datetime.now(timezone.utc)
-    if client is None:
-        with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as owned_client:
-            owned_client.admin.command("ping")
-            result = _write_snapshot(
-                owned_client[config.mongo_database],
-                config.mongo_recommendation_collection,
-                _iter_documents(
-                    frame, "model_version", model_version, run_id, "generated_at", now,
-                    recommendation_identity,
-                ),
-                ensure_recommendation_indexes,
-                "model_version", model_version, run_id, expected_count,
-            )
-    else:
+    documents = _iter_documents(
+        frame, "model_version", model_version, run_id, "generated_at", now, recommendation_identity
+    )
+    with (mongo_client(config.mongodb_uri) if client is None else nullcontext(client)) as active_client:
         result = _write_snapshot(
-            client[config.mongo_database],
+            active_client[config.mongo_database],
             config.mongo_recommendation_collection,
-            _iter_documents(
-                frame, "model_version", model_version, run_id, "generated_at", now,
-                recommendation_identity,
-            ),
+            documents,
             ensure_recommendation_indexes,
-            "model_version", model_version, run_id, expected_count,
+            "model_version",
+            model_version,
+            run_id,
+            target_count,
         )
     return {
         **result,
         "model_version": model_version,
         "run_id": run_id,
-        "expected_documents": expected_count,
+        "expected_documents": target_count,
         "duration_ms": round((time.perf_counter() - started) * 1000, 3),
     }
 
 
-def publish_graph_metrics(frame, config, graph_version, run_id, min_edge_weight, client=None):
+def publish_graph_metrics(
+    frame,
+    config,
+    graph_version,
+    run_id,
+    min_edge_weight,
+    client=None,
+    *,
+    expected_count: int | None = None,
+    skip_checks: bool = False,
+):
     """Publish catalog-complete graph metrics without collecting rows on driver."""
-    from pymongo import MongoClient
-
     started = time.perf_counter()
-    _check_graph_metrics(frame, min_edge_weight)
-    expected_count = int(frame.count())
+    if not skip_checks:
+        _check_graph_metrics(frame, min_edge_weight)
+    target_count = int(expected_count if expected_count is not None else frame.count())
     now = datetime.now(timezone.utc)
-    if client is None:
-        with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as owned_client:
-            owned_client.admin.command("ping")
-            result = _write_snapshot(
-                owned_client[config.mongo_database],
-                config.mongo_graph_collection,
-                _iter_documents(
-                    frame, "graph_version", graph_version, run_id, "computed_at", now,
-                    graph_identity, {"min_edge_weight": min_edge_weight},
-                ),
-                ensure_graph_indexes,
-                "graph_version", graph_version, run_id, expected_count,
-            )
-    else:
+    documents = _iter_documents(
+        frame,
+        "graph_version",
+        graph_version,
+        run_id,
+        "computed_at",
+        now,
+        graph_identity,
+        {"min_edge_weight": min_edge_weight},
+    )
+    with (mongo_client(config.mongodb_uri) if client is None else nullcontext(client)) as active_client:
         result = _write_snapshot(
-            client[config.mongo_database],
+            active_client[config.mongo_database],
             config.mongo_graph_collection,
-            _iter_documents(
-                frame, "graph_version", graph_version, run_id, "computed_at", now,
-                graph_identity, {"min_edge_weight": min_edge_weight},
-            ),
+            documents,
             ensure_graph_indexes,
-            "graph_version", graph_version, run_id, expected_count,
+            "graph_version",
+            graph_version,
+            run_id,
+            target_count,
         )
     return {
         **result,
         "graph_version": graph_version,
         "run_id": run_id,
         "min_edge_weight": min_edge_weight,
-        "expected_documents": expected_count,
+        "expected_documents": target_count,
         "duration_ms": round((time.perf_counter() - started) * 1000, 3),
     }
 

@@ -26,10 +26,8 @@ UNIT_TESTS = (
     "tests/test_hybrid_data.py",
     "tests/test_hybrid_cli.py",
     "tests/test_hybrid_ranking.py",
-    "tests/test_hybrid_responsiveness.py",
     "tests/test_hybrid_service.py",
     "tests/test_hybrid_sink_mongo.py",
-    "tests/test_hybrid_streaming_demo.py",
     "tests/test_hybrid_trend_reader.py",
 )
 def _run(command: list[str], *, check: bool = True, env=None) -> subprocess.CompletedProcess:
@@ -55,6 +53,9 @@ def _copy_context(destination: Path) -> None:
     requirements_dir.mkdir(parents=True)
     shutil.copy2(ROOT / "deploy/dashboard/requirements/api.txt", requirements_dir / "api.txt")
     shutil.copy2(ROOT / "pyproject.toml", destination / "pyproject.toml")
+    (destination / "config").mkdir(exist_ok=True)
+    shutil.copy2(ROOT / "config/pipeline.yaml", destination / "config/pipeline.yaml")
+    shutil.copytree(ROOT / "docs/assets", destination / "docs/assets")
     shutil.copytree(ROOT / "src", destination / "src", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     tests_dir = destination / "tests"
     tests_dir.mkdir()
@@ -74,8 +75,6 @@ def _copy_context(destination: Path) -> None:
         "scripts/dashboard/api_validation.py",
         "scripts/dashboard/demo_fixture.py",
         "scripts/dashboard/demo_validate.py",
-        "scripts/experiments/module4c_responsiveness.py",
-        "scripts/experiments/module4c_streaming_demo.py",
         "scripts/k8s/write_python_environment.py",
     ):
         target = destination / relative

@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -198,7 +199,7 @@ def test_cart_sequence_checks_internal_gaps(tmp_path, last_position):
 
 
 def test_kubernetes_synthetic_fixture_passes_all_cleaning_gates(tmp_path, monkeypatch):
-    from scripts.k8s.fixture_data import write_fixture
+    from scripts.k8s.common import write_fixture
     data_dir = tmp_path / "data"
     write_fixture(data_dir / "raw")
     monkeypatch.setattr("sys.argv", ["clean", "--data-dir", str(data_dir)])
@@ -375,9 +376,15 @@ def test_raw_gap_rejects_missing_scalars_with_a_diagnostic(tmp_path, row, missin
     with pytest.raises(raw_clean.RawInputValidationError) as failure:
         raw_clean._validate_raw_tables(tables)
 
-    assert failure.value.diagnostics == (
-        f"orders.csv row {row + 2}: days_since_prior_order must be blank or a finite number in [0, 30]",
-    )
+    if row == 0:
+        assert failure.value.diagnostics == (
+            "orders.csv row 2: days_since_prior_order must be blank or a finite number in [0, 30]",
+            "orders.csv row 2: days_since_prior_order must be blank for order_number 1",
+        )
+    else:
+        assert failure.value.diagnostics == (
+            f"orders.csv row {row + 2}: days_since_prior_order must be blank or a finite number in [0, 30]",
+        )
 
 
 @pytest.mark.parametrize(
@@ -478,6 +485,8 @@ def test_clean_publication_rejects_raw_input_overlap_without_touching_sources(tm
 
 
 def test_clean_publication_rejects_symlink_aliases(tmp_path):
+    if os.name == "nt":
+        pytest.skip("directory symlinks require POSIX or Windows Developer Mode")
     data_dir = tmp_path / "data"
     raw_dir = data_dir / "raw"
     raw_dir.mkdir(parents=True)

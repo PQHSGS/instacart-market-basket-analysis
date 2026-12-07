@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pyspark.sql import functions as F
 
+from ..common.runtime import require_columns
+
 
 def build_edges(prior_enriched, min_edge_weight: int = 2):
     """Create canonical undirected co-purchase edges from prior baskets."""
@@ -46,18 +48,10 @@ def build_vertices(prior_enriched, products=None):
 
 
 def directed_edges(edges):
-    """Expand canonical edges in both directions for GraphFrames algorithms."""
-
-    required = {"src", "dst"}
-    missing = required.difference(edges.columns)
-    if missing:
-        raise ValueError(f"edges: missing required columns {sorted(missing)}")
-    forward = edges.select("src", "dst", *(["weight"] if "weight" in edges.columns else []))
-    reverse = edges.select(
-        F.col("dst").alias("src"),
-        F.col("src").alias("dst"),
-        *(["weight"] if "weight" in edges.columns else []),
-    )
+    """Expand canonical weighted edges in both directions for GraphFrames algorithms."""
+    require_columns(edges.columns, frozenset({"src", "dst", "weight"}), "edges")
+    forward = edges.select("src", "dst", "weight")
+    reverse = edges.select(F.col("dst").alias("src"), F.col("src").alias("dst"), "weight")
     return forward.unionByName(reverse)
 
 
@@ -88,6 +82,8 @@ def pagerank(
     edges,
     reset_probability: float = 0.15,
     max_iter: int = 10,
+    *,
+    deduplicate_edges: bool = True,
 ):
     """Run topology-only GraphFrames PageRank."""
     if not 0.0 < reset_probability < 1.0:
@@ -95,7 +91,7 @@ def pagerank(
     if max_iter < 1:
         raise ValueError("max_iter must be positive")
     vertex_frame = vertices.select("id").distinct()
-    edge_frame = edges.select("src", "dst").distinct()
+    edge_frame = edges.select("src", "dst").distinct() if deduplicate_edges else edges.select("src", "dst")
     from graphframes import GraphFrame
 
     graph = GraphFrame(vertex_frame, edge_frame)
@@ -108,7 +104,11 @@ def build_metrics(vertices, edges, reset_probability=0.15, max_iter=10):
     """Join graph topology metrics with PageRank for every graph vertex."""
     topology = weighted_degree(edges, vertices)
     ranks = pagerank(
-        vertices, directed_edges(edges), reset_probability, max_iter
+        vertices,
+        directed_edges(edges),
+        reset_probability,
+        max_iter,
+        deduplicate_edges=False,
     ).withColumnRenamed("id", "product_id")
     return topology.join(ranks, "product_id", "left")
 
@@ -143,12 +143,12 @@ def validate_edges(edges) -> dict:
 
 def validate_metrics(metrics, edges, vertices=None) -> dict:
     """Validate degree conservation, vertex uniqueness and finite PageRank."""
-
-    required = {"product_id", "neighbor_count", "weighted_degree", "pagerank"}
-    missing = required.difference(metrics.columns)
-    if missing:
-        raise ValueError(f"graph metrics: missing required columns {sorted(missing)}")
-    validate_edges(edges)
+    require_columns(
+        metrics.columns,
+        frozenset({"product_id", "neighbor_count", "weighted_degree", "pagerank"}),
+        "graph metrics",
+    )
+    edge_stats = validate_edges(edges)
     if metrics.groupBy("product_id").count().where("count > 1").limit(1).count():
         raise ValueError("graph metrics contain duplicate products")
     pagerank_value = F.col("pagerank").cast("double")
@@ -168,15 +168,15 @@ def validate_metrics(metrics, edges, vertices=None) -> dict:
     ).limit(1).count():
         raise ValueError("graph metrics contain invalid values")
     degree_total = metrics.agg(F.sum("weighted_degree")).first()[0] or 0
-    edge_total = edges.agg(F.sum("weight")).first()[0] or 0
+    edge_total = edge_stats["total_weight"]
     if int(degree_total) != 2 * int(edge_total):
         raise ValueError("weighted-degree conservation failed")
-    vertex_count = metrics.select("product_id").distinct().count()
+    vertex_count = metrics.count()
     if metrics.where(F.col("neighbor_count") > max(0, vertex_count - 1)).limit(1).count():
         raise ValueError("neighbor_count exceeds the number of other vertices")
     if vertices is not None:
         expected_vertices = vertices.select(F.col("id").alias("product_id")).distinct()
-        actual_vertices = metrics.select("product_id").distinct()
+        actual_vertices = metrics.select("product_id")
         if expected_vertices.join(actual_vertices, "product_id", "left_anti").limit(1).count() or actual_vertices.join(
             expected_vertices, "product_id", "left_anti"
         ).limit(1).count():
@@ -190,8 +190,8 @@ def validate_metrics(metrics, edges, vertices=None) -> dict:
         ).limit(1).count():
             raise ValueError("graph edge references a product outside the vertex set")
     return {
-        "vertex_count": metrics.select("product_id").distinct().count(),
-        "edge_count": edges.count(),
+        "vertex_count": vertex_count,
+        "edge_count": edge_stats["edge_count"],
         "total_edge_weight": int(edge_total),
         "weighted_degree_sum": int(degree_total),
         "isolated_vertices": metrics.where("neighbor_count = 0").count(),

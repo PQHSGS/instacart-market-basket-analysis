@@ -9,11 +9,9 @@ Standalone mode compares explicit executor layouts on an existing Spark master.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import statistics
 import subprocess
@@ -23,14 +21,14 @@ from urllib.request import urlopen
 from typing import Any, Callable, Sequence
 
 from ..common.runtime import (
-    code_digest,
-    git_revision,
+    env_report_metadata,
     new_run_id,
     safe_error_text,
     save_json,
     save_redacted_json,
     validate_run_id,
 )
+from ..common.spark import spark_conf_summary, stop_spark_safely
 from .config import Config
 
 
@@ -272,11 +270,7 @@ def run_worker(args: argparse.Namespace) -> int:
             "warmups": config.warmups,
         },
         "environment": {
-            **git_revision("MODULE2_COMMIT"),
-            "source_code_sha256": code_digest(),
-            "python": platform.python_version(),
-            "platform": platform.platform(),
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            **env_report_metadata("MODULE2_COMMIT"),
             "requested_master": config.master,
         },
     }
@@ -284,16 +278,8 @@ def run_worker(args: argparse.Namespace) -> int:
     try:
         spark = session(config, output / "eventlog", controlled_benchmarks=True)
         report["environment"].update(
-            spark=spark.version,
-            java=spark._jvm.java.lang.System.getProperty("java.version"),
+            **spark_conf_summary(spark),
             actual_master=spark.sparkContext.master,
-            spark_conf={
-                key: value
-                for key, value in spark.sparkContext.getConf().getAll()
-                if key.startswith(
-                    ("spark.sql.shuffle.partitions", "spark.executor.", "spark.cores.", "spark.master")
-                )
-            },
             execution_model="Spark local mode",
             native_executor_scaling=False,
         )
@@ -346,8 +332,10 @@ def run_worker(args: argparse.Namespace) -> int:
                 execution_model="Spark standalone", native_executor_scaling=True,
                 observed_executors=observed_executors(spark, config),
             )
-        spark.stop()
+        stop_error = stop_spark_safely(spark)
         spark = None
+        if stop_error is not None:
+            raise RuntimeError(f"Spark session failed to stop cleanly: {stop_error}")
         attach_metrics(report["workload"], parse_event_logs(output / "eventlog"))
         report["status"] = "passed"
         save_redacted_json(output / "summary.json", report)
@@ -358,7 +346,7 @@ def run_worker(args: argparse.Namespace) -> int:
         raise
     finally:
         if spark is not None:
-            spark.stop()
+            stop_spark_safely(spark)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

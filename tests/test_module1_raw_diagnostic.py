@@ -189,10 +189,16 @@ class RawDiagnosticTests(unittest.TestCase):
                 environment = os.environ.copy()
                 environment["PREFLIGHT_STATUS"] = str(preflight_status)
                 environment["DIAGNOSTIC_STATUS"] = str(diagnostic_status)
+                script = (
+                    f"PREFLIGHT_STATUS={preflight_status}\n"
+                    f"DIAGNOSTIC_STATUS={diagnostic_status}\n"
+                    + (command_stub + workflow_script).replace("\r", "")
+                )
                 result = subprocess.run(
-                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", command_stub + workflow_script],
+                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-s"],
                     cwd=REPOSITORY_ROOT,
                     env=environment,
+                    input=script.encode("utf-8"),
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     timeout=10,

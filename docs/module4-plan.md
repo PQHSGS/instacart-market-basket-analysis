@@ -382,29 +382,34 @@ specified in the [Module 3 contract guide](module3-contracts.md).
 
 ### 19.2. Candidate generation and ranking
 
-The configured defaults are `als_top_n=20`, `trend_top_m=20`,
-`output_top_k=20`, `lambda_weight=0.7`, and `epsilon=1e-12`. Each size is a
-positive integer no greater than 20; lambda is finite in `[0,1]`.
+The configured defaults in `config/pipeline.yaml` (loaded by
+`HybridRankingConfig.from_pipeline_config()`) are `als_top_n=20`,
+`trend_top_m=20`, `output_top_k=20`, `alpha=0.5`, `beta=0.2`, `gamma=0.3`,
+and `epsilon=1e-12`. Each size is a positive integer no greater than 20;
+`(alpha, beta, gamma)` are finite non-negative weights summing to 1.0.
 
 For ALS scores, min-max normalization is
 `(score - min_score) / (max_score - min_score + epsilon)`; a constant ALS score
 set maps to zero. Trend scores are divided by `max_trend_score + epsilon`; an
-all-zero trend set maps to zero. For each candidate, the final score is
+all-zero trend set maps to zero. Catalog PageRank scores use global min-max
+normalization across `product_graph_metrics`. For each candidate, the final score is
 
 ```text
-final_score = lambda_effective * normalized_als_score
-            + (1 - lambda_effective) * normalized_trend_score
+final_score = alpha_effective * normalized_als_score
+            + beta_effective * normalized_pagerank_score
+            + gamma_effective * normalized_trend_score
 ```
 
 The candidate set is the union of the selected ALS and trend rows in hybrid
-mode. Lambda 1 selects ALS candidates only; lambda 0 selects trend candidates
-only. The final sort uses full-precision scores descending and `product_id`
-ascending as a deterministic tie-break, then applies Top-K. Persisted raw
-scores, normalized scores, inclusion flags, requested/effective lambda, mode,
-reason, and rank make the result explainable.
+mode (or all-catalog/ALS/trend-only according to weight configuration). The
+final sort uses full-precision scores descending and `product_id` ascending as
+a deterministic tie-break, then applies Top-K. Persisted raw scores, normalized
+scores, inclusion flags, requested/effective weights, mode, reason, and rank
+make the result explainable.
 
-If trends are unavailable while ALS rows exist, the service uses an ALS-only
-fallback and records its reason. If ALS rows are absent and the trend snapshot
+If trends are unavailable while ALS rows exist, the service re-normalizes
+`(alpha, beta)` across ALS and PageRank (when PageRank bounds exist) or uses
+an ALS-only fallback and records its reason. If ALS rows are absent and the trend snapshot
 is unavailable, the service publishes a valid empty result with mode
 `no_candidates` and a reason. When no ALS rows exist but a trend snapshot is
 available, the mode remains `cold_user_trend_only`, even if the snapshot has no
@@ -413,10 +418,9 @@ eligible candidates; an empty snapshot produces an empty result with reason
 record the specific reason. Missing or unverified A/B graph/catalog context is
 an error; it is not silently interpreted as a cold user.
 
-The pure ranker also supports explicitly supplied alpha/beta/gamma scoring
-when graph weight is positive and catalog PageRank values are available. The
-serving CLI retains the two-source lambda contract above; pipeline YAML does
-not activate three-way CLI scoring. See [configuration boundaries](progress.md#configuration-and-recovery-boundaries).
+Both the library ranker and `src/module4/hybrid/cli.py` use this unified
+three-way contract (overridable via `--alpha`, `--beta`, `--gamma`,
+`--output-top-k`). See [configuration boundaries](progress.md#configuration-and-recovery-boundaries).
 
 ### 19.3. MongoDB publication and CLI contract
 
@@ -461,8 +465,8 @@ and Mongo serving but excludes fixture setup; it is not Kafka-to-serving
 latency. The bounded C8B event, watermark, bundle and serving observations have
 separate boundaries and did not exercise checkpoint restart. See the
 [historical findings](progress.md#historical-findings-and-evidence-limits) and
-surviving [C8A](../src/module4/dashboard/assets/c8a-receipt.json) and
-[C8B](../src/module4/dashboard/assets/c8b-receipt.json) receipts. Their original
+surviving [C8A](assets/c8a-receipt.json) and
+[C8B](assets/c8b-receipt.json) receipts. Their original
 full procedures/logs are unavailable here; neither establishes quality or capacity.
 
 The reproducible offline Hybrid evaluation now uses the official Instacart

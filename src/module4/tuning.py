@@ -16,10 +16,10 @@ from ..common.runtime import (
     save_redacted_json,
 )
 from ..common.spark import clear_job_group
-from .als import ALSParams, fit_model, recommend_top_k
+from .als import ALSParams, _training_frame, fit_model, recommend_top_k
 from .config import Config
 from .data import build_prior_interactions
-from .evaluation import global_popularity, personal_frequency, ranking_metrics
+from .evaluation import global_popularity, personal_frequency, popularity_products, ranking_metrics
 
 
 def _sample_users(frame, limit: int | None, seed: int):
@@ -114,6 +114,7 @@ def _run_trial(
     job_group: str,
     job_description: str,
     pilot_trial_id: int | None = None,
+    validate_interactions: bool = False,
 ) -> dict:
     """Execute one bounded ALS fit/recommend/evaluation trial with guaranteed cleanup."""
     trial = {
@@ -133,13 +134,18 @@ def _run_trial(
     spark_context.setJobGroup(job_group, job_description, True)
     try:
         fit_started = time.perf_counter()
-        model = fit_model(training_frame, params, config.seed, config.als_blocks)
+        model = fit_model(
+            training_frame,
+            params,
+            config.seed,
+            config.als_blocks,
+            validate_interactions=validate_interactions,
+        )
         trial["fit_runtime_ms"] = round((time.perf_counter() - fit_started) * 1000, 3)
         trial["user_factors"] = model.userFactors.count()
         trial["item_factors"] = model.itemFactors.count()
         recommend_started = time.perf_counter()
         recommendations = recommend_top_k(model, users, 10)
-        recommendations.count()
         trial["recommendation_runtime_ms"] = round((time.perf_counter() - recommend_started) * 1000, 3)
         evaluation_started = time.perf_counter()
         trial["metrics"] = _metric_summary(recommendations, truth)
@@ -172,15 +178,14 @@ def tune_als(
     evidence_path: Path | None = None,
 ) -> dict:
     """Run seeded pilot trials, then validate its best three on full internal holdout."""
-    from pyspark import StorageLevel
-
     if pilot_users < 1:
         raise ValueError("pilot_users must be positive")
     if not 1 <= max_trials <= 12:
         raise ValueError("max_trials must be between 1 and 12")
     trial_params = _trial_grid(max_trials)
+    from pyspark import StorageLevel
     started = time.perf_counter()
-    full_training = build_prior_interactions(split["training"]).persist(StorageLevel.MEMORY_AND_DISK)
+    full_training = build_prior_interactions(split["training"]).persist(StorageLevel.DISK_ONLY)
     full_training_rows = full_training.count()
     full_truth = split["validation_truth"].cache()
     full_truth.count()
@@ -223,18 +228,25 @@ def tune_als(
 
         spark_context = pilot_training.sparkSession.sparkContext
         spark_context.setJobGroup("module4.als.pilot_baseline", "Module 4 pilot baselines", True)
+        pilot_fallback = None
         try:
+            pilot_fallback = popularity_products(pilot_training, 20).cache()
+            pilot_top10 = pilot_fallback.where("als_rank <= 10")
             baseline_frames = {
-                "global_popularity": global_popularity(pilot_training, users, 10),
-                "personal_frequency": personal_frequency(pilot_training, users, 10),
+                "global_popularity": global_popularity(pilot_training, users, 10, pilot_top10),
+                "personal_frequency": personal_frequency(pilot_training, users, 10, pilot_fallback),
             }
             state["pilot_baselines"] = {
                 name: _metric_summary(frame, pilot_truth) for name, frame in baseline_frames.items()
             }
         finally:
+            if pilot_fallback is not None:
+                pilot_fallback.unpersist(blocking=False)
             clear_job_group(spark_context)
-        pilot_input_users = users.count()
+        pilot_input_users = state["pilot_users_actual"]
         pilot_input_products = pilot_training.select("product_id").distinct().count()
+        # Validate once before launching pilot grid trials.
+        _training_frame(pilot_training, trial_params[0].strength_col)
         for trial_id, params in enumerate(trial_params, 1):
             trial = _run_trial(
                 pilot_training, users, pilot_truth, params, config,
@@ -246,6 +258,7 @@ def tune_als(
                 input_products=pilot_input_products,
                 job_group=f"module4.als.pilot.{trial_id}",
                 job_description=f"Module 4 ALS pilot trial {trial_id}",
+                validate_interactions=False,
             )
             state["pilot_trials"].append(trial)
             checkpoint()
@@ -258,20 +271,26 @@ def tune_als(
 
         shortlist = sorted(pilot_passed, key=_trial_order, reverse=True)[:3]
         state["shortlist_trial_ids"] = [trial["trial_id"] for trial in shortlist]
-        full_users = full_truth.select("user_id").distinct().cache()
+        full_users = full_truth.select("user_id").cache()
         spark_context.setJobGroup("module4.als.full_baseline", "Module 4 full internal baselines", True)
+        full_fallback = None
         try:
+            full_fallback = popularity_products(full_training, 20).cache()
+            full_top10 = full_fallback.where("als_rank <= 10")
             full_baselines = {
-                "global_popularity": global_popularity(full_training, full_users, 10),
-                "personal_frequency": personal_frequency(full_training, full_users, 10),
+                "global_popularity": global_popularity(full_training, full_users, 10, full_top10),
+                "personal_frequency": personal_frequency(full_training, full_users, 10, full_fallback),
             }
             state["full_validation_baselines"] = {
                 name: _metric_summary(frame, full_truth) for name, frame in full_baselines.items()
             }
         finally:
+            if full_fallback is not None:
+                full_fallback.unpersist(blocking=False)
             clear_job_group(spark_context)
         full_input_users = full_users.count()
         full_input_products = full_training.select("product_id").distinct().count()
+        _training_frame(full_training, trial_params[0].strength_col)
         for full_id, pilot_trial in enumerate(shortlist, 1):
             trial = _run_trial(
                 full_training, full_users, full_truth, ALSParams(**pilot_trial["params"]), config,
@@ -284,6 +303,7 @@ def tune_als(
                 input_products=full_input_products,
                 job_group=f"module4.als.full_validation.{full_id}",
                 job_description=f"Module 4 ALS full validation trial {full_id}",
+                validate_interactions=False,
             )
             state["full_validation_trials"].append(trial)
             checkpoint()
@@ -325,3 +345,7 @@ def tune_als(
         pilot_truth.unpersist(blocking=False)
         full_truth.unpersist(blocking=False)
         full_training.unpersist(blocking=False)
+        for key in ("training", "validation"):
+            frame = split.get(key)
+            if frame is not None and hasattr(frame, "unpersist"):
+                frame.unpersist(blocking=False)

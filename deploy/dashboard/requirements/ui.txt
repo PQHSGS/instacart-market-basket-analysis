@@ -1,3 +1,4 @@
 # Streamlit frontend runtime; install in an isolated virtual environment.
 streamlit==1.65.0
 requests==2.34.2
+pydantic==2.14.1

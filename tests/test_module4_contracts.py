@@ -4,7 +4,6 @@ import pytest
 
 from src.module4.als import ALSParams
 from src.module4.config import Config
-from src.module4.evaluation import _score_lists
 from src.module4.sink_mongo import (
     _write_snapshot,
     ensure_graph_indexes,
@@ -21,21 +20,16 @@ def test_module4_config_paths_and_validation():
         Config(graph_reset_probability=1.0)
 
 
-def test_als_strength_aliases_are_canonicalised():
-    assert ALSParams(strength_col="raw").strength_col == "strength_raw"
-    assert ALSParams(strength_col="log").strength_col == "strength_log"
+def test_als_strength_columns_reject_legacy_aliases():
+    assert ALSParams(strength_col="strength_raw").strength_col == "strength_raw"
+    assert ALSParams(strength_col="strength_log").strength_col == "strength_log"
+    with pytest.raises(ValueError, match="strength_col must be strength_raw or strength_log"):
+        ALSParams(strength_col="raw")
 
 
-def test_ranking_detail_and_snapshot_identities_are_deterministic():
-    assert _score_lists([2, 3], [2, 3]) == pytest.approx((1.0, 1.0))
+def test_snapshot_identities_are_deterministic():
     assert recommendation_identity("m1", 7, 42) == "m1__7__42"
     assert graph_identity("g1", 42) == "g1__42"
-
-
-def test_short_ranking_uses_k_for_map_and_ideal_dcg():
-    average_precision, ndcg = _score_lists([1], [1, 2, 3, 4, 5], 5)
-    assert average_precision == pytest.approx(0.2)
-    assert ndcg == pytest.approx(0.3391602052736161)
 
 
 def test_environment_values_are_overridden_only_when_cli_value_is_present(monkeypatch):

@@ -5,6 +5,8 @@ import json
 import math
 import re
 
+from ..common.mongo import mongo_client
+
 COLLECTION = "streaming_metrics"
 MAX_BSON_INT64 = (1 << 63) - 1
 MIN_BSON_INT64 = -(1 << 63)
@@ -131,11 +133,8 @@ def build_snapshot(progress, sink_result, *, source_namespace, source_scope, run
 
 def publish_snapshot(config, document):
     """Upsert one latest snapshot per namespace; API readers never call this."""
-    from pymongo import MongoClient
-
     validate_snapshot(document)
-    with MongoClient(config.mongodb_uri, timeoutMS=10_000, serverSelectionTimeoutMS=10_000,
-                     connectTimeoutMS=5_000, socketTimeoutMS=5_000) as client:
+    with mongo_client(config.mongodb_uri) as client:
         client[config.mongo_database][COLLECTION].replace_one(
             {"_id": document["source_namespace"]}, {"_id": document["source_namespace"], **document}, upsert=True
         )

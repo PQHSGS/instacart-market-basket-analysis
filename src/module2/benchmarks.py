@@ -12,6 +12,7 @@ try:
 except ImportError:
     StorageLevel = None
     F = None
+from ..common.runtime import canonical_json
 from ..common.spark import CONTROLLED_BENCHMARK_SPARK_CONFIG, clear_job_group
 from .data import require
 
@@ -34,9 +35,7 @@ def _controlled_benchmark_conf(spark):
 
 def canonical(rows):
     records = [r.asDict(recursive=True) for r in rows]
-    return json.dumps(
-        sorted(records, key=lambda r: json.dumps(r, sort_keys=True)), sort_keys=True, default=str
-    )
+    return canonical_json(sorted(records, key=canonical_json))
 
 
 def checksum(rows):

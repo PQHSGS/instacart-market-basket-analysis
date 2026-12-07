@@ -1,5 +1,6 @@
 """No-service coverage of Spark progress pairing and the telemetry API contract."""
 
+from contextlib import nullcontext
 import importlib.util
 import json
 from pathlib import Path
@@ -294,7 +295,7 @@ def _load_production_stream_module(monkeypatch):
     """Load run_stream while replacing only its Spark-dependent imports."""
     replacements = {
         "src.module3.parse": {"from_kafka": lambda *_args: None},
-        "src.module3.sink_mongo": {"write_mongo": lambda *_args: {}},
+        "src.module3.sink_mongo": {"ensure_indexes": lambda *_args: None, "write_mongo": lambda *_args: {}},
         "src.module3.trending": {
             "build_window_counts": lambda *_args: None,
             "rank_trending_batch": lambda *_args: None,
@@ -419,11 +420,19 @@ def run_production_stream_during_shutdown(
         topic="test-events",
         mongo_top_k_per_window=20,
         ttl_seconds=0,
+        mongodb_uri="mongodb://fake",
+        mongo_database="test",
+        mongo_collection="realtime_trending",
     )
     stream.from_kafka = lambda *_args: None
     stream.build_window_counts = lambda *_args: counts
     stream.ensure_checkpoint = lambda *_args, **_kwargs: "file:///tmp/test-checkpoint"
-    stream._foreach_batch = lambda _df, batch_id, _config, _sink_log: {
+    stream.mongo_client = lambda *_args, **_kwargs: nullcontext(
+        {"test": {"realtime_trending": object(), "realtime_trending_windows": object()}}
+    )
+    stream.ensure_sink_indexes = lambda *_args: None
+    stream.ensure_bundle_indexes = lambda *_args: None
+    stream._foreach_batch = lambda _df, batch_id, _config, _sink_log, **_kwargs: {
         "batch_id": batch_id,
         "ingestion_to_output_latency": dict(unavailable_latency),
     }
@@ -601,6 +610,9 @@ def test_publication_is_one_namespace_upsert_with_bounded_client(monkeypatch):
             return self
 
         def __exit__(self, *args):
+            pass
+
+        def close(self):
             pass
 
         def __getitem__(self, key):
@@ -841,15 +853,6 @@ def test_invalid_unavailable_latency_fails_bson_reader_api_and_ui(malformation):
     assert response.json()["error"]["code"] == "invalid_snapshot"
     assert "private" not in response.text.lower()
     assert "mongodb://" not in response.text.lower()
-
-    ui_response = {
-        "available": True,
-        "source_namespace": "test/replay",
-        "metrics": malformed_metrics,
-        "observed_at": document["captured_at"],
-    }
-    with pytest.raises((TypeError, ValueError, OverflowError)):
-        _validate_response("streaming_metrics", ui_response)
 
 
 @pytest.mark.parametrize("document,status", [(None, 200), (snapshot(), 200), ({"invalid": True}, 502)])

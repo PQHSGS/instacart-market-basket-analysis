@@ -17,7 +17,7 @@ runtime demonstration is still required to close the Proposal requirements.
 
 The implementation includes private rendering, B2 serving and ownership
 proof, B3 isolated HDFS/Kafka/Spark Jobs, B4 runtime acceptance and guarded
-teardown, and the `scripts.k8s.demo` coordinator. It also includes the per-user
+teardown, and the `scripts.k8s.orchestrator` coordinator. It also includes the per-user
 ALS API/dashboard view and the prior-only Hybrid evaluation harness.
 
 **RUNTIME NOT VERIFIED:** no image build, cluster deployment, pipeline run,
@@ -35,11 +35,10 @@ Offline receipts and tests are not Kubernetes runtime acceptance.
   Module 1/2/4, and Hybrid Jobs use run-specific PVCs, names, manifests, and receipts.
 - **B4 — acceptance and teardown:** the runtime scenario collector, sanitized
   failure evidence, and separately gated exact-profile/namespace teardown are implemented.
-- **Coordinator:** `python3 -m scripts.k8s.demo run --mode fixture
-  --execute` can discover a fresh run identity, create the dedicated profile,
-  build and inspect images, finalize the lock, deploy B2/B3, run B4, and retain
-  evidence. `preflight`, `plan`, `verify`, `collect`, and `teardown` are separate
-  commands; only execution-bearing commands contact runtime services.
+- **Coordinator:** `python3 -m scripts.k8s.orchestrator run --mode fixture
+  --output /tmp/it4931-k8s-render --execute` can deploy B2/B3 and execute the pipeline
+  for a fresh run identity. `plan`, `run`, `acceptance`, and `teardown` are separate
+  subcommands; only execution-bearing subcommands contact runtime services.
 
 The per-user ALS recommendation endpoint and dashboard view are implemented in
 the application work; Kubernetes B2 remains a serving-only deployment layer.
@@ -69,8 +68,8 @@ Example of the **offline renderer only** (the output must be a new private
 directory):
 
 ```bash
-python3 -m scripts.k8s.render --run-id 0123456789ab --output /tmp/it4931-k8s-0123456789ab-render
-kubectl kustomize /tmp/it4931-k8s-0123456789ab-render/run
+python3 -m scripts.k8s.orchestrator plan --run-id 0123456789ab --output /tmp/it4931-k8s-0123456789ab-render
+kubectl kustomize /tmp/it4931-k8s-0123456789ab-render
 ```
 
 The first command writes a per-run Namespace and ConfigMap patches for the
@@ -210,13 +209,8 @@ Because `.git` is excluded from the image context, builds must come from a
 clean checkout and the supplied SHA must be recorded externally; inside the
 image the revision is available, while the dirty-state value remains unknown.
 
-`scripts.k8s.image_operations.image_build_plan` creates the API/UI BuildKit
-commands from a clean full Git SHA, run ID, and one target platform. The plan
-collects BuildKit metadata, checks each local image's revision label and config
-digest, reads the embedded Python inventory from a stopped container, then
-loads and verifies images against the selected Minikube profile. Build and load
-functions require explicit `execute=True`; none was invoked during this coding
-campaign. `scripts.k8s.deployment.deploy_serving` requires a complete lock and
+`scripts.k8s.images` handles the API/UI BuildKit commands and image inspection from a clean full Git SHA, run ID, and target platform. Build functions require explicit `execute=True`; none was invoked during this coding
+campaign. `scripts.k8s.cluster.deploy_serving` requires a complete lock and
 verified host/toolchain/cluster/storage/image evidence before applying the
 namespace, Secrets, or serving overlay.
 
@@ -285,7 +279,7 @@ are in the [Kubernetes demo runbook](kubernetes.md).
 
 ## Operator procedure
 
-The commands below are owned by the coordinator in [`scripts/k8s/demo.py`](../scripts/k8s/demo.py). Runtime acceptance remains pending; consult [project status](progress.md) before planning a run.
+The commands below are owned by the coordinator in [`scripts/k8s/orchestrator.py`](../scripts/k8s/orchestrator.py). Runtime acceptance remains pending; consult [project status](progress.md) before planning a run.
 
 ## Prerequisites and capacity
 
@@ -293,144 +287,73 @@ The commands below are owned by the coordinator in [`scripts/k8s/demo.py`](../sc
 - Docker Engine and Docker Buildx. The runner records the server version and
   builds only run-tagged API, UI, and pipeline images from a clean committed
   source revision.
-- Minikube v1.39.0, `kubectl`, Docker driver, one containerd node, Calico, and a
-  default profile-local dynamic StorageClass with ReadWriteOnce and Immediate
-  binding. Delayed binding is rejected because the runner waits for PVCs before Jobs.
+- A standard Linux/Kubernetes node with `kubectl` and Dynamic `ReadWriteOnce`
+  (`Immediate` binding) StorageClass support.
 - At least 6 physical CPU cores, 12 GiB available RAM, and 40 GiB free disk for
-  B3 and image work. B2 serving alone reserves 4 CPU, 6 GiB RAM, and 20 GiB disk.
-- In WSL, a separately measured Windows backing-disk value of at least 40 GiB;
-  provide it with `--windows-backing-disk-gib`. The guest's free space does not
-  prove Windows has the corresponding capacity.
+  B3 and image work (measured via standard OS disk telemetry). B2 serving alone reserves 4 CPU, 6 GiB RAM, and 20 GiB disk.
 - Fixture mode uses the bounded deterministic image fixture (at most 50 users
-  and 5,000 generated events). Full-data mode accepts exactly the six required
-  CSV files with declared headers, hashes them before any cluster creation,
-  requires the B3 reserve, and caps raw inputs at 4 GiB. The 16 GiB pipeline
-  claim budgets up to 3× raw bytes plus 2 GiB; the DataNode has its own 16 GiB claim. Module 1 performs its full raw-domain validation inside the run.
-
-Run preflight on the operator's selected host before each run. In WSL, measure
-the Windows backing disk independently and provide its current value; guest
-free space does not establish backing-disk capacity. Preflight does not contact
-Docker Engine or Kubernetes.
+  and 5,000 generated events). Full-data mode accepts the six required
+  CSV files with declared headers, requires the B3 reserve, and budgets a 16 GiB pipeline claim plus 16 GiB DataNode claim. Module 1 performs its full raw-domain validation inside the run.
 
 ## Commands
 
-Run all commands from the repository root. `preflight` and `plan` are local
-checks; they do not call Docker, Minikube, `kubectl`, or application services.
-They do inspect local CPU/memory/disk, the input files, Git source identity, and
-executable presence.
+Run all commands from the repository root. `plan` is a local offline render;
+it does not call Docker or `kubectl`.
 
 ```bash
-python3 -m scripts.k8s.demo preflight --mode fixture
-python3 -m scripts.k8s.demo plan --mode fixture --run-id 0123456789ab
+python3 -m scripts.k8s.orchestrator plan --mode fixture --run-id 0123456789ab --output /tmp/it4931-k8s-0123456789ab
 ```
 
-Choose a fresh 12-character lowercase hexadecimal run ID. Review the run plan
-before execution. `plan` lists the profile/context/namespace, dependency order,
-timeouts, retry policy, Spark execution model, and effects authorized by
-`run --execute`.
+Choose a fresh 12-character lowercase hexadecimal run ID. Review the rendered manifests before execution.
 
 Fixture run:
 
 ```bash
-python3 -m scripts.k8s.demo run \
+python3 -m scripts.k8s.orchestrator run \
   --mode fixture \
   --run-id 0123456789ab \
+  --output /tmp/it4931-k8s-0123456789ab \
   --execute
 ```
 
 Full-data run:
 
 The pipeline image packages and validates the canonical `config/pipeline.yaml`
-during its build. Preflight and Kubernetes tasks require explicit workload
-settings. The full run uses four-week timestamp scatter, a producer target of
+during its build. The full run uses four-week timestamp scatter, a producer target of
 4,000 events per second, and a five-hour replay deadline for delivery and drain.
 
 ```bash
-python3 -m scripts.k8s.demo preflight \
+python3 -m scripts.k8s.orchestrator plan \
   --mode full \
-  --input-dir /data/instacart \
-  --windows-backing-disk-gib 120
-
-python3 -m scripts.k8s.demo plan \
-  --mode full \
-  --run-id 0123456789ab \
-  --input-dir /data/instacart \
-  --windows-backing-disk-gib 120
-
-python3 -m scripts.k8s.demo run \
-  --mode full \
-  --run-id 0123456789ab \
-  --input-dir /data/instacart \
-  --windows-backing-disk-gib 120 \
-  --execute
-```
-
-On WSL, replace `120` with a current measurement of Windows backing-disk free
-capacity. Supply that measured value independently to each applicable
-`preflight`, `plan`, and `run` invocation; an earlier command does not persist
-it for the next one. The runner records this as operator-supplied evidence and
-does not inspect Windows free capacity from inside WSL.
-
-The runner refuses an existing profile/context, namespace, output path, or
-preparation path. With no `--lock`, it creates a new profile and derives a
-complete lock from live and image-build evidence. An optional `--lock` is for a
-fully finalized run-specific B3 lock and existing profile; it skips the
-preparation stages and still validates the exact profile identity.
-
-By default, run evidence is written to `/tmp/it4931-k8s-<run-id>` and
-preparation evidence to its sibling
-`/tmp/it4931-k8s-<run-id>.preparation`. `--output` can select another new path
-under an existing parent outside the repository and its worktrees. Both paths
-are private, and partial evidence is preserved after failure.
-
-Inspect results and sanitized evidence:
-
-```bash
-python3 -m scripts.k8s.demo verify \
   --run-id 0123456789ab \
   --output /tmp/it4931-k8s-0123456789ab
 
-python3 -m scripts.k8s.demo collect \
-  --run-id 0123456789ab \
-  --output /tmp/it4931-k8s-0123456789ab
-```
-
-`verify` checks saved B2/B3 ownership receipts, lock identity, acceptance
-scenario inventory, and artifact hashes without contacting the cluster. It
-reports runtime pass only when those saved receipts reconcile; it is not a
-fresh live identity comparison. `collect` prints a local artifact inventory
-containing paths, sizes, and hashes, not credentials or raw dataset contents.
-
-If a stage fails, resources remain for inspection. Capture sanitized live
-failure evidence before teardown:
-
-```bash
-python3 -m scripts.k8s.demo collect \
-  --run-id 0123456789ab \
-  --output /tmp/it4931-k8s-0123456789ab \
-  --failure \
-  --execute
-```
-
-Teardown is separate and requires another explicit authorization. The first
-command prints the exact action plan only; inspect it before adding
-`--execute`:
-
-```bash
-python3 -m scripts.k8s.demo teardown \
-  --run-id 0123456789ab \
-  --output /tmp/it4931-k8s-0123456789ab
-
-# Separately authorized only after reviewing evidence and the exact plan:
-python3 -m scripts.k8s.demo teardown \
+python3 -m scripts.k8s.orchestrator run \
+  --mode full \
   --run-id 0123456789ab \
   --output /tmp/it4931-k8s-0123456789ab \
   --execute
 ```
 
-The teardown gate rechecks the complete B2/B3/B4 receipts, exact run profile,
-namespace and live object UIDs, storage ownership, and captured failure
-evidence. It deletes only the run namespace and its dedicated Minikube profile.
+Run B4 acceptance verification after `run`:
+
+```bash
+python3 -m scripts.k8s.orchestrator acceptance \
+  --mode fixture \
+  --run-id 0123456789ab \
+  --pipeline-dir /tmp/it4931-k8s-0123456789ab/pipeline \
+  --execute
+```
+
+Teardown is separate and requires explicit `--execute` authorization:
+
+```bash
+python3 -m scripts.k8s.orchestrator teardown \
+  --run-id 0123456789ab \
+  --execute
+```
+
+Teardown deletes only the run namespace (`it4931-k8s-<run-id>`).
 Do not use global prune, Compose cleanup, or name-only deletion.
 
 ## Ordered execution and recovery
@@ -448,8 +371,8 @@ No recursive ownership changes affect other paths.
 
 Replay waits for successful producer delivery and committed terminal Kafka
 offsets, then reconciles generated/attempted/acknowledged/consumed counts.
-Fixture replay has a 1,200-second hard deadline. Full replay retains the entire
-feed at 1,000 events/second with an 18-hour ceiling; its Job allows 65,400 seconds.
+Fixture replay has a 1,800-second hard deadline. Full replay retains the entire
+feed at 4,000 events/second with an 18-hour ceiling; its Job allows 65,400 seconds.
 Final event-time tail state remains in the checkpoint; no future events are
 fabricated to close it. Inspect both completion and output evidence.
 

@@ -104,7 +104,7 @@ model, replay and Hybrid work, and B4 checks acceptance evidence. Dedicated
 identities, private receipts, ownership checks, separate MongoDB roles,
 network policies and resource bounds are implemented. Spark runs locally inside
 Jobs, not as distributed Kubernetes executors. Manifest and policy validation
-is owned by [`scripts/k8s/render.py`](../scripts/k8s/render.py); pipeline
+is owned by [`scripts/k8s/manifests.py`](../scripts/k8s/manifests.py); pipeline
 orchestration imports those validators.
 
 The committed version lock is a template until real host, cluster, storage,
@@ -120,8 +120,7 @@ remain unverified on the current source. See the [Kubernetes guide](kubernetes.m
 control surface. Its comments identify active consumers and declared intent.
 Standalone CLIs retain their own defaults and supported environment/argument
 precedence. Module 4 ALS tuning reads fit parameters for its first candidate;
-CLI limits still determine the standalone tuning budget. Hybrid YAML loading
-requires an explicit `HybridRankingConfig.from_pipeline_config()` call.
+CLI limits still determine the standalone tuning budget. Both Module 3 streaming windows (`Config.from_pipeline_config()`) and Hybrid serving (`HybridRankingConfig.from_pipeline_config()`) load defaults from `config/pipeline.yaml`, overridable via CLI flags.
 
 Kubernetes consumes operational deadlines, host reserves and selected synthesis,
 model, replay and Top-K settings. It does not forward every synthesis option,
@@ -174,11 +173,10 @@ readable with their original provenance; they are not a complete run archive.
 
 | Record | Observation that remains useful | Limit |
 |---|---|---|
-| [Batch benchmark receipt](../src/module4/dashboard/assets/current-hardening-2026-10-03.json) | Historical input/generation reconciliation and join, filter and cache comparisons. | One warm host and a small standalone executor; cache construction and filtered scan scope matter. No distributed speedup is established. |
-| [ALS evaluation](../src/module4/dashboard/assets/evaluation.json) | Official-train Recall@10: ALS 0.121472 versus personal frequency 0.319232. | ALS did not outperform this baseline. The plan's historical 21/21 A/B acceptance statement cannot replace its missing full run archive or current acceptance. |
-| [Hybrid responsiveness](../src/module4/dashboard/assets/c8a-receipt.json) | Top-1 changed at lambda 0 and 0.5, but not at default 0.7; Top-20 overlap stayed 20/20. | Controlled synthetic inputs; no accuracy measurement. |
-| [Streaming demonstration](../src/module4/dashboard/assets/c8b-receipt.json) | 48 planned/acknowledged/consumed events, zero invalid records and 36 finalized bundles. | No Spark checkpoint restart or A/B source-generation race. The original cleanup claim omitted three anonymous Kafka volumes. |
-| [Style regression comparison](style-regression-validation.md) | Bounded logical outputs matched; Parquet byte differences were traced to footer serialization. | Two original browser assertions remained unexplained; possible earlier persistent-volume writes and full-data equivalence remained unresolved. Its final assessment is NOT FULLY VERIFIED. |
+| [Batch benchmark receipt](assets/current-hardening-2026-10-03.json) | Historical input/generation reconciliation and join, filter and cache comparisons. | One warm host and a small standalone executor; cache construction and filtered scan scope matter. No distributed speedup is established. |
+| [ALS evaluation](assets/evaluation.json) | Official-train Recall@10: ALS 0.121472 versus personal frequency 0.319232. | ALS did not outperform this baseline. The plan's historical 21/21 A/B acceptance statement cannot replace its missing full run archive or current acceptance. |
+| [Hybrid responsiveness](assets/c8a-receipt.json) | Historical lambda sweep response metrics from the earlier two-way baseline. | Controlled synthetic inputs; no accuracy measurement. |
+| [Streaming demonstration](assets/c8b-receipt.json) | 48 planned/acknowledged/consumed events, zero invalid records and 36 finalized bundles. | No Spark checkpoint restart or A/B source-generation race. The original cleanup claim omitted three anonymous Kafka volumes. |
 
 ### Graph comparison limits
 

@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import time
 
+from ..common.mongo import mongo_client
 from .config import Config
 from .kafka_utils import create_topic, produce_json_events, safe_topic_name, topic_metadata
 from .stream import run_stream
@@ -18,12 +19,12 @@ def _epoch_ms(value: datetime) -> int:
     return int(value.timestamp() * 1000)
 
 
-def build_event(event_id: str, product_id: int, event_time: datetime) -> dict:
+def build_event(event_id: str, product_id: int, event_time: datetime, *, user_id: int = 900001) -> dict:
     epoch_ms = _epoch_ms(event_time)
     return {
         "event_id": event_id,
         "order_id": epoch_ms + product_id,
-        "user_id": 900001,
+        "user_id": user_id,
         "product_id": product_id,
         "add_to_cart_order": 1,
         "reordered": False,
@@ -131,7 +132,8 @@ def run_late_data_demo(
     advance_at = datetime(2030, 1, 1, 3, 0, tzinfo=timezone.utc)
     expected_watermark = datetime(2030, 1, 1, 2, 50, tzinfo=timezone.utc)
     selected_window_end = datetime(2030, 1, 1, 0, 25, tzinfo=timezone.utc)
-    started_at = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    started_at = now.replace(microsecond=(now.microsecond // 1000) * 1000)
 
     events = {
         "on_time": build_event("late-demo-on-time", 4242, on_time_at),
@@ -222,9 +224,7 @@ def run_late_data_demo(
         on_query_started=orchestrate,
     )
 
-    from pymongo import MongoClient
-
-    with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
+    with mongo_client(config.mongodb_uri) as client:
         collection = client[config.mongo_database][config.mongo_collection]
         document = collection.find_one(
             {"window_end": selected_window_end.replace(tzinfo=None), "product_id": 4242}
@@ -273,22 +273,7 @@ def run_late_data_demo(
 
 def _scenario_event(event_id: str, product_id: int, hour: int, minute: int) -> dict:
     event_time = datetime(2031, 1, 1, hour, minute, tzinfo=timezone.utc)
-    epoch_ms = int(event_time.timestamp() * 1000)
-    return {
-        "event_id": event_id,
-        "order_id": epoch_ms + product_id,
-        "user_id": 910001,
-        "product_id": product_id,
-        "add_to_cart_order": 1,
-        "reordered": False,
-        "aisle_id": 1,
-        "department_id": 1,
-        "order_dow": event_time.weekday(),
-        "order_hour_of_day": event_time.hour,
-        "event_time_epoch_ms": epoch_ms,
-        "event_time_iso": event_time.isoformat(),
-        "ingestion_time_epoch_ms": int(time.time() * 1000),
-    }
+    return build_event(event_id, product_id, event_time, user_id=910001)
 
 
 SCENARIOS = {

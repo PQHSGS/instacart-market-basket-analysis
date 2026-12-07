@@ -15,6 +15,20 @@ _MAX_CACHE_ENTRIES = 32
 _REFRESH_KEY = "_module4d_refresh_requested"
 ANALYTICS_LAST_RUN_KEY = "_module4d_analytics_last_run"
 
+_CLIENT_METHODS: dict[str, Callable[..., dict[str, Any]]] = {
+    "get_health": lambda client, *args, **kwargs: client.get_health(*args, **kwargs),
+    "get_recommendations": lambda client, *args, **kwargs: client.get_recommendations(*args, **kwargs),
+    "get_als_recommendations": lambda client, *args, **kwargs: client.get_als_recommendations(*args, **kwargs),
+    "get_trends": lambda client, *args, **kwargs: client.get_trends(*args, **kwargs),
+    "get_streaming_metrics": lambda client, *args, **kwargs: client.get_streaming_metrics(*args, **kwargs),
+    "get_batch_products": lambda client, *args, **kwargs: client.get_batch_products(*args, **kwargs),
+    "get_batch_departments": lambda client, *args, **kwargs: client.get_batch_departments(*args, **kwargs),
+    "get_evidence_registry": lambda client, *args, **kwargs: client.get_evidence_registry(*args, **kwargs),
+    "get_als_evaluation": lambda client, *args, **kwargs: client.get_als_evaluation(*args, **kwargs),
+    "get_evidence": lambda client, *args, **kwargs: client.get_evidence(*args, **kwargs),
+    "get_orders_distribution": lambda client, *args, **kwargs: client.get_orders_distribution(*args, **kwargs),
+}
+
 
 def configured_trend_namespaces() -> tuple[str, ...]:
     raw = os.environ.get("MODULE4D_TREND_SOURCE_NAMESPACES", "")
@@ -68,12 +82,18 @@ def fetch(
         return cache[key], None, True
     if refresh:
         cache.pop(key, None)
+    runner = _CLIENT_METHODS.get(method_name)
+    if runner is None:
+        return (
+            None,
+            ApiClientError("The dashboard could not prepare this API request.", code="invalid_request"),
+            False,
+        )
     try:
-        method: Callable[..., dict[str, Any]] = getattr(client, method_name)
-        payload = method(*args, **kwargs)
+        payload = runner(client, *args, **kwargs)
     except ApiClientError as exc:
         return None, exc, False
-    except (AttributeError, TypeError, ValueError):
+    except (TypeError, ValueError):
         return (
             None,
             ApiClientError("The dashboard could not prepare this API request.", code="invalid_request"),

@@ -1,253 +1,39 @@
-"""Atomic, replay-safe bundles for finalized Module 3 trending windows.
-
-The production stream enables this publisher explicitly with a stable source
-namespace. Pure document validation remains usable without importing Spark.
-"""
+"""Atomic, replay-safe Spark -> MongoDB bundles for finalized Module 3 trending windows."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
-import hashlib
-import math
-from numbers import Real
+from datetime import datetime, timezone
 import time
 from typing import TYPE_CHECKING, Any, Iterable
 
 if TYPE_CHECKING:
     from pyspark.sql import DataFrame
 
+from ..common.mongo import ensure_indexes
+from ..common.runtime import record_mapping, sha256_json, strict_canonical_json
 from .config import Config
-from ..common.runtime import strict_canonical_json
-
-
-BUNDLE_COLLECTION_NAME = "realtime_trending_windows"
-BUNDLE_SCHEMA_VERSION = 1
-DEFAULT_SOURCE_SCOPE = "unknown_or_mixed"
-MAX_TREND_TOP_K = 20
-DEFAULT_WRITE_BATCH_SIZE = 250
-MAX_WRITE_BATCH_SIZE = 500
-TTL_INDEX_NAME = "ttl_expires_at"
-TREND_SELECTION_INDEX_NAME = "idx_source_namespace_window_end_desc"
-
-REQUIRED_ROW_FIELDS = (
-    "window_start",
-    "window_end",
-    "product_id",
-    "purchase_count_30m",
-    "purchase_count_120m",
-    "trend_score",
-    "trend_rank",
+from .trend_bundle_schema import (  # noqa: F401
+    BUNDLE_COLLECTION_NAME,
+    BUNDLE_SCHEMA_VERSION,
+    DEFAULT_SOURCE_SCOPE,
+    DEFAULT_WRITE_BATCH_SIZE,
+    MAX_TREND_TOP_K,
+    MAX_WRITE_BATCH_SIZE,
+    REQUIRED_ROW_FIELDS,
+    TREND_SELECTION_INDEX_NAME,
+    TTL_INDEX_NAME,
+    TrendBundleConflictError,
+    TrendBundlePublicationError,
+    TrendBundleValidationError,
+    TrendBundleWriteReport,
+    _Counters,
+    _canonical_datetime,
+    _config_payload,
+    build_document,
+    canonical_window_datetime,
+    validate_namespace,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class TrendBundleWriteReport:
-    """Counts for a completed write or a failed publication attempt."""
-
-    bundles_created: int = 0
-    identical_content_retries: int = 0
-    windows_processed: int = 0
-    trend_rows_represented: int = 0
-    rejected_publications: int = 0
-    duration_ms: float = 0.0
-
-
-class _ReportedError:
-    def __init__(self, message: str, report: TrendBundleWriteReport):
-        super().__init__(message)
-        self.report = report
-
-
-class TrendBundleValidationError(_ReportedError, ValueError):
-    """Input rows or publication metadata violate the bundle contract."""
-
-
-class TrendBundleConflictError(_ReportedError, RuntimeError):
-    """A namespace/window identity already contains different logical content."""
-
-
-class TrendBundlePublicationError(_ReportedError, RuntimeError):
-    """MongoDB rejected an otherwise validated bundle publication."""
-
-
-@dataclass(slots=True)
-class _Counters:
-    bundles_created: int = 0
-    identical_content_retries: int = 0
-    windows_processed: int = 0
-    trend_rows_represented: int = 0
-    rejected_publications: int = 0
-
-    def report(self, started: float) -> TrendBundleWriteReport:
-        return TrendBundleWriteReport(
-            bundles_created=self.bundles_created,
-            identical_content_retries=self.identical_content_retries,
-            windows_processed=self.windows_processed,
-            trend_rows_represented=self.trend_rows_represented,
-            rejected_publications=self.rejected_publications,
-            duration_ms=round((time.perf_counter() - started) * 1000, 3),
-        )
-
-
-def _sha256(value: Any) -> str:
-    return hashlib.sha256(strict_canonical_json(value).encode("utf-8")).hexdigest()
-
-
-def validate_namespace(value: Any, field: str, *, maximum: int) -> str:
-    if (
-        not isinstance(value, str)
-        or value != value.strip()
-        or not value
-        or len(value) > maximum
-        or "\x00" in value
-    ):
-        raise ValueError(f"{field} must be a non-empty, stable string of at most {maximum} characters")
-    return value
-
-
-def _canonical_datetime(value: Any, field: str, *, allow_naive_utc: bool) -> tuple[datetime, str]:
-    if not isinstance(value, datetime):
-        raise ValueError(f"{field} must be a timestamp")
-    if value.tzinfo is None or value.utcoffset() is None:
-        if not allow_naive_utc:
-            raise ValueError(f"{field} must include an explicit UTC offset")
-        # Spark TimestampType rows are returned as naive datetimes. The writer
-        # accepts those only after verifying that the Spark session timezone is UTC.
-        value = value.replace(tzinfo=timezone.utc)
-    utc_value = value.astimezone(timezone.utc)
-    canonical = utc_value.isoformat(timespec="microseconds").replace("+00:00", "Z")
-    return utc_value, canonical
-
-
-def canonical_window_datetime(value: Any, field: str) -> tuple[datetime, str]:
-    """Normalize a window bound to UTC and require BSON-exact milliseconds.
-
-    Spark TimestampType values are returned as naive Python datetimes when the
-    session timezone is UTC; ``_canonical_datetime`` explicitly interprets
-    those values as UTC. MongoDB BSON Date preserves milliseconds only, so
-    rejecting finer precision here keeps the stored value, identity, and
-    logical digest in agreement without silently changing the event time.
-    """
-    utc_value, canonical = _canonical_datetime(value, field, allow_naive_utc=True)
-    if utc_value.microsecond % 1000 != 0:
-        raise ValueError(f"{field} must be aligned to BSON millisecond precision")
-    return utc_value, canonical
-
-
-def _config_payload(config: Config, top_k: int) -> dict[str, Any]:
-    return {
-        "formula_version": "module3-trend-v1",
-        "window_short": config.window_short,
-        "window_long": config.window_long,
-        "slide": config.slide,
-        "watermark": config.watermark,
-        "weight_short": float(config.weight_short),
-        "weight_long": float(config.weight_long),
-        "top_k": top_k,
-    }
-
-
-def _item_from_row(row: Any) -> dict[str, Any]:
-    item = row.asDict(recursive=True) if hasattr(row, "asDict") else dict(row)
-    product_id = item.get("product_id")
-    if type(product_id) is not int or product_id <= 0:
-        raise ValueError("product_id must be a positive integer")
-
-    counts = {}
-    for field in ("purchase_count_30m", "purchase_count_120m"):
-        value = item.get(field)
-        if type(value) is not int or value < 0:
-            raise ValueError(f"{field} must be a nonnegative integer")
-        counts[field] = value
-    if counts["purchase_count_30m"] > counts["purchase_count_120m"]:
-        raise ValueError("purchase_count_30m cannot exceed purchase_count_120m")
-
-    score = item.get("trend_score")
-    if isinstance(score, bool) or not isinstance(score, Real):
-        raise ValueError("trend_score must be a finite normalized number")
-    score = float(score)
-    if not math.isfinite(score) or not 0.0 <= score <= 1.0:
-        raise ValueError("trend_score must be finite and within [0, 1]")
-
-    rank = item.get("trend_rank")
-    if type(rank) is not int or rank <= 0:
-        raise ValueError("trend_rank must be a positive integer")
-
-    return {
-        "product_id": product_id,
-        "purchase_count_30m": counts["purchase_count_30m"],
-        "purchase_count_120m": counts["purchase_count_120m"],
-        "trend_score": score,
-        "trend_rank": rank,
-    }
-
-
-def build_document(
-    group: Any,
-    *,
-    source_namespace: str,
-    source_scope: str,
-    top_k: int,
-    config_hash: str,
-    published_at: datetime,
-    retention_seconds: int,
-) -> dict[str, Any]:
-    window_start, start_iso = canonical_window_datetime(group["window_start"], "window_start")
-    window_end, end_iso = canonical_window_datetime(group["window_end"], "window_end")
-    if window_end <= window_start:
-        raise ValueError("window_end must be later than window_start")
-
-    raw_items = group["items"]
-    items = [_item_from_row(item) for item in raw_items]
-    row_count = group["_row_count"]
-    if type(row_count) is not int or row_count != len(items):
-        raise ValueError("row_count must equal the number of window items")
-    if not items:
-        raise ValueError("an empty window cannot be published")
-    if len(items) > top_k:
-        raise ValueError(f"window contains more than configured Top-{top_k}")
-
-    product_ids = [item["product_id"] for item in items]
-    ranks = [item["trend_rank"] for item in items]
-    if len(set(product_ids)) != len(product_ids):
-        raise ValueError("window contains duplicate product IDs")
-    if len(set(ranks)) != len(ranks):
-        raise ValueError("window contains duplicate trend ranks")
-    items.sort(key=lambda item: item["trend_rank"])
-    if [item["trend_rank"] for item in items] != list(range(1, len(items) + 1)):
-        raise ValueError("trend ranks must be contiguous, beginning at 1")
-
-    logical_content = {
-        "schema_version": BUNDLE_SCHEMA_VERSION,
-        "source_namespace": source_namespace,
-        "source_scope": source_scope,
-        "window_start": start_iso,
-        "window_end": end_iso,
-        "top_k": top_k,
-        "row_count": len(items),
-        "items": items,
-        "config_hash": config_hash,
-    }
-    namespace_digest = hashlib.sha256(source_namespace.encode("utf-8")).hexdigest()
-    document = {
-        "_id": f"trend-window:{namespace_digest}:{end_iso}",
-        "schema_version": BUNDLE_SCHEMA_VERSION,
-        "source_namespace": source_namespace,
-        "source_scope": source_scope,
-        "window_start": window_start,
-        "window_end": window_end,
-        "top_k": top_k,
-        "row_count": len(items),
-        "items": items,
-        "content_sha256": _sha256(logical_content),
-        "config_hash": config_hash,
-        "published_at": published_at,
-    }
-    if retention_seconds > 0:
-        document["expires_at"] = published_at + timedelta(seconds=retention_seconds)
-    return document
 
 
 def _chunks(iterator: Iterable[dict[str, Any]], batch_size: int):
@@ -284,41 +70,23 @@ def _bundle_documents(
 
 
 def ensure_bundle_indexes(collection: Any, retention_seconds: int) -> None:
-    """Maintain the TTL index and the trend selection index on the collection.
-
-    The selection index serves the Module 4C and Module 4D lookups that find
-    the newest finalized window for a source namespace. Without it those
-    lookups scan every published window.
-    """
+    """Maintain the TTL index and the trend selection index on the collection."""
     existing = collection.index_information()
     selection = existing.get(TREND_SELECTION_INDEX_NAME)
-    correct_selection = bool(
-        selection
-        and list(selection.get("key", [])) == [("source_namespace", 1), ("window_end", -1)]
-    )
-    if selection and not correct_selection:
+    if selection and list(selection.get("key", [])) != [("source_namespace", 1), ("window_end", -1)]:
         collection.drop_index(TREND_SELECTION_INDEX_NAME)
-        selection = None
-    if not correct_selection:
-        collection.create_index(
-            [("source_namespace", 1), ("window_end", -1)],
-            name=TREND_SELECTION_INDEX_NAME,
-        )
     ttl_index = existing.get(TTL_INDEX_NAME)
-    correct_ttl_index = bool(
+    correct_ttl = bool(
         ttl_index
         and list(ttl_index.get("key", [])) == [("expires_at", 1)]
         and ttl_index.get("expireAfterSeconds") == 0
     )
-    if ttl_index and (retention_seconds == 0 or not correct_ttl_index):
+    if ttl_index and (retention_seconds == 0 or not correct_ttl):
         collection.drop_index(TTL_INDEX_NAME)
-        ttl_index = None
-    if retention_seconds > 0 and not correct_ttl_index:
-        collection.create_index(
-            [("expires_at", 1)],
-            expireAfterSeconds=0,
-            name=TTL_INDEX_NAME,
-        )
+    specs = [([("source_namespace", 1), ("window_end", -1)], {"name": TREND_SELECTION_INDEX_NAME})]
+    if retention_seconds > 0:
+        specs.append(([("expires_at", 1)], {"expireAfterSeconds": 0, "name": TTL_INDEX_NAME}))
+    ensure_indexes(collection, specs)
 
 
 def _existing_for_chunk(collection: Any, documents: list[dict[str, Any]]) -> dict[str, Any]:
@@ -326,11 +94,8 @@ def _existing_for_chunk(collection: Any, documents: list[dict[str, Any]]) -> dic
     cursor = collection.find({"_id": {"$in": identities}})
     existing = {}
     for row in cursor:
-        if isinstance(row, Mapping):
-            row = dict(row)
-        else:
-            row = row.asDict(recursive=True) if hasattr(row, "asDict") else dict(row)
-        existing[row.get("_id")] = row
+        mapping = dict(record_mapping(row, "stored_trend_bundle"))
+        existing[mapping.get("_id")] = mapping
     return existing
 
 
@@ -357,24 +122,20 @@ def _existing_metadata_error(expected: dict[str, Any], stored: Any) -> str | Non
 
     for field in ("window_start", "window_end"):
         try:
-            actual, _actual_iso = canonical_window_datetime(stored.get(field), field)
+            actual, _ = canonical_window_datetime(stored.get(field), field)
         except (TypeError, ValueError, OverflowError):
             return f"stored bundle {field} is not a valid BSON-compatible timestamp"
         if actual != expected[field]:
             return f"stored bundle {field} does not match the expected publication"
 
     try:
-        published_at, _published_iso = _canonical_datetime(
-            stored.get("published_at"), "published_at", allow_naive_utc=True
-        )
+        published_at, _ = _canonical_datetime(stored.get("published_at"), "published_at", allow_naive_utc=True)
     except (TypeError, ValueError, OverflowError):
         return "stored bundle published_at is not a valid BSON timestamp"
 
     if "expires_at" in stored:
         try:
-            expires_at, _expires_iso = _canonical_datetime(
-                stored["expires_at"], "expires_at", allow_naive_utc=True
-            )
+            expires_at, _ = _canonical_datetime(stored["expires_at"], "expires_at", allow_naive_utc=True)
         except (TypeError, ValueError, OverflowError):
             return "stored bundle expires_at is not a valid BSON timestamp"
         if expires_at <= published_at:
@@ -382,25 +143,31 @@ def _existing_metadata_error(expected: dict[str, Any], stored: Any) -> str | Non
     return None
 
 
-def _validate_existing(
+def _check_chunk_integrity(
     collection: Any,
     documents: list[dict[str, Any]],
     counters: _Counters,
     started: float,
-) -> int:
+    *,
+    require_present: bool = False,
+    partial_accounted: int = 0,
+    missing_message: str = "duplicate-key recovery found missing bundle identity/identities",
+    error_message: str = "failed to check existing trending bundle identities",
+) -> tuple[int, int]:
     try:
         existing = _existing_for_chunk(collection, documents)
     except Exception as exc:
         counters.rejected_publications += 1
-        raise TrendBundlePublicationError(
-            "failed to check existing trending bundle identities", counters.report(started)
-        ) from exc
+        raise TrendBundlePublicationError(error_message, counters.report(started)) from exc
 
+    missing_count = 0
+    matching_count = 0
     conflicts = []
     corrupted = []
     for document in documents:
         prior = existing.get(document["_id"])
         if prior is None:
+            missing_count += 1
             continue
         if prior.get("content_sha256") != document["content_sha256"]:
             conflicts.append(document["_id"])
@@ -408,6 +175,9 @@ def _validate_existing(
         metadata_error = _existing_metadata_error(document, prior)
         if metadata_error:
             corrupted.append((document["_id"], metadata_error))
+            continue
+        matching_count += 1
+
     if conflicts:
         counters.rejected_publications += len(conflicts)
         raise TrendBundleConflictError(
@@ -420,7 +190,12 @@ def _validate_existing(
             f"stored trending bundle metadata is corrupted for {len(corrupted)} identity/identities",
             counters.report(started),
         )
-    return len(existing)
+    if require_present:
+        counters.identical_content_retries += max(0, matching_count - partial_accounted)
+        if missing_count:
+            counters.rejected_publications += 1
+            raise TrendBundlePublicationError(missing_message, counters.report(started))
+    return len(existing), matching_count
 
 
 def _duplicate_key_outcome(exc: Exception, documents: list[dict[str, Any]]):
@@ -429,12 +204,10 @@ def _duplicate_key_outcome(exc: Exception, documents: list[dict[str, Any]]):
 
     if isinstance(exc, BulkWriteError):
         details = exc.details
-        if not isinstance(details, Mapping):
+        if not isinstance(details, Mapping) or details.get("writeConcernErrors"):
             return None
         write_errors = details.get("writeErrors")
         if not isinstance(write_errors, list) or not write_errors:
-            return None
-        if details.get("writeConcernErrors"):
             return None
     elif isinstance(exc, DuplicateKeyError) and len(documents) == 1:
         details = getattr(exc, "details", None)
@@ -493,65 +266,6 @@ def _duplicate_key_outcome(exc: Exception, documents: list[dict[str, Any]]):
     return upserted_count, matched_count
 
 
-def _reconcile_duplicate_chunk(
-    collection: Any,
-    chunk: list[dict[str, Any]],
-    counters: _Counters,
-    started: float,
-    *,
-    partial_accounted: int = 0,
-) -> None:
-    missing_count = 0
-    matching_count = 0
-    conflicts = []
-    corrupted = []
-
-    try:
-        existing = _existing_for_chunk(collection, chunk)
-    except Exception as exc:
-        counters.rejected_publications += 1
-        raise TrendBundlePublicationError(
-            "failed to verify trending bundle identities after a duplicate-key write",
-            counters.report(started),
-        ) from exc
-
-    for document in chunk:
-        prior = existing.get(document["_id"])
-        if prior is None:
-            missing_count += 1
-            continue
-        if prior.get("content_sha256") != document["content_sha256"]:
-            conflicts.append(document["_id"])
-            continue
-        metadata_error = _existing_metadata_error(document, prior)
-        if metadata_error:
-            corrupted.append((document["_id"], metadata_error))
-            continue
-        matching_count += 1
-
-    if conflicts:
-        counters.rejected_publications += len(conflicts)
-        raise TrendBundleConflictError(
-            f"conflicting content already exists for {len(conflicts)} trending bundle identity/identities",
-            counters.report(started),
-        )
-    if corrupted:
-        counters.rejected_publications += len(corrupted)
-        raise TrendBundlePublicationError(
-            f"stored trending bundle metadata is corrupted for {len(corrupted)} identity/identities",
-            counters.report(started),
-        )
-    if missing_count:
-        counters.rejected_publications += 1
-        raise TrendBundlePublicationError(
-            f"duplicate-key recovery found {missing_count} missing expected trending bundle identity/identities",
-            counters.report(started),
-        )
-    # Count only pre-existing documents in this chunk not already counted by partial bulk results.
-    unaccounted_retries = max(0, matching_count - partial_accounted)
-    counters.identical_content_retries += unaccounted_retries
-
-
 def _upsert_chunk(
     collection: Any,
     documents: list[dict[str, Any]],
@@ -584,14 +298,16 @@ def _upsert_chunk(
                 counters.identical_content_retries += partial_matched
                 partial_accounted += partial_matched
 
-        duplicate_outcome = _duplicate_key_outcome(exc, documents)
-        if duplicate_outcome is not None:
-            _reconcile_duplicate_chunk(
+        if _duplicate_key_outcome(exc, documents) is not None:
+            _check_chunk_integrity(
                 collection,
                 documents,
-                counters=counters,
-                started=started,
+                counters,
+                started,
+                require_present=True,
                 partial_accounted=partial_accounted,
+                missing_message="duplicate-key recovery found missing expected trending bundle identity/identities",
+                error_message="failed to verify trending bundle identities after a duplicate-key write",
             )
             return
         counters.rejected_publications += 1
@@ -614,15 +330,9 @@ def write_trend_bundles(
     published_at: datetime | None = None,
     retention_seconds: int | None = None,
     batch_size: int = DEFAULT_WRITE_BATCH_SIZE,
+    ensure_indexes_on_write: bool = True,
 ) -> TrendBundleWriteReport:
-    """Validate and atomically publish one immutable document per finalized window.
-
-    ``source_namespace`` must be explicitly supplied by the caller and remain
-    stable across retries. The default ``source_scope`` is descriptive
-    ``unknown_or_mixed`` metadata; it is not evidence of prior-only input.
-    Positive retention is measured from processing-time ``published_at`` and
-    controls MongoDB TTL only. It does not establish event-time freshness.
-    """
+    """Validate and atomically publish one immutable document per finalized window."""
     from pyspark.sql import DataFrame, functions as F
     from pyspark.sql.types import TimestampType
 
@@ -660,9 +370,7 @@ def write_trend_bundles(
         if published_at is None:
             publication_time = datetime.now(timezone.utc)
         else:
-            publication_time, _ = _canonical_datetime(
-                published_at, "published_at", allow_naive_utc=False
-            )
+            publication_time, _ = _canonical_datetime(published_at, "published_at", allow_naive_utc=False)
 
         missing = sorted(set(REQUIRED_ROW_FIELDS).difference(batch_df.columns))
         if missing:
@@ -674,48 +382,80 @@ def write_trend_bundles(
         if spark_timezone.upper() not in {"UTC", "ETC/UTC", "GMT", "ETC/GMT", "Z"}:
             raise ValueError("Spark session timezone must be UTC for canonical window timestamps")
 
-        config_hash = _sha256(_config_payload(config, top_k))
+        config_hash = sha256_json(_config_payload(config, top_k))
     except (TypeError, ValueError) as exc:
         invalid(str(exc), exc)
 
     source = batch_df.select(*REQUIRED_ROW_FIELDS)
-    if source.limit(1).count() == 0:
-        return counters.report(started)
     try:
-        for field in ("window_start", "window_end"):
-            has_submillisecond_value = source.where(
-                F.col(field).isNotNull()
-                & (F.pmod(F.unix_micros(F.col(field)), F.lit(1000)) != F.lit(0))
-            ).limit(1).count()
-            if has_submillisecond_value:
-                invalid(f"{field} must be aligned to BSON millisecond precision")
+        # Collapse emptiness + boundary checks + window-consistency checks into
+        # two compact Spark jobs instead of 7 sequential full-scan jobs.
+        expected_window_end = F.col("window_start") + F.expr(f"INTERVAL {config.window_long}")
+        row_checks = next(
+            iter(
+                source.agg(
+                    F.count(F.lit(1)).alias("row_count"),
+                    F.sum(
+                        F.when(
+                            F.col("window_start").isNotNull()
+                            & (F.pmod(F.unix_micros(F.col("window_start")), F.lit(1000)) != F.lit(0)),
+                            1,
+                        ).otherwise(0)
+                    ).alias("bad_start_ms"),
+                    F.sum(
+                        F.when(
+                            F.col("window_end").isNotNull()
+                            & (F.pmod(F.unix_micros(F.col("window_end")), F.lit(1000)) != F.lit(0)),
+                            1,
+                        ).otherwise(0)
+                    ).alias("bad_end_ms"),
+                    F.sum(
+                        F.when(
+                            F.col("window_start").isNotNull()
+                            & F.col("window_end").isNotNull()
+                            & (F.col("window_end") <= F.col("window_start")),
+                            1,
+                        ).otherwise(0)
+                    ).alias("backwards"),
+                    F.sum(
+                        F.when(
+                            F.col("window_start").isNotNull()
+                            & F.col("window_end").isNotNull()
+                            & (F.col("window_end") != expected_window_end),
+                            1,
+                        ).otherwise(0)
+                    ).alias("duration_mismatch"),
+                ).toLocalIterator()
+            ),
+            None,
+        )
+        if not row_checks or int(row_checks["row_count"] or 0) == 0:
+            return counters.report(started)
+        if int(row_checks["bad_start_ms"] or 0) > 0:
+            invalid("window_start must be aligned to BSON millisecond precision")
+        if int(row_checks["bad_end_ms"] or 0) > 0:
+            invalid("window_end must be aligned to BSON millisecond precision")
+        if int(row_checks["backwards"] or 0) > 0:
+            invalid("window_end must be later than window_start")
+        if int(row_checks["duration_mismatch"] or 0) > 0:
+            invalid("window_start and window_end do not match configured window_long")
 
-        window_summary = source.groupBy("window_end").agg(
-            F.count(F.lit(1)).alias("_rows"),
-            F.countDistinct("window_start").alias("_starts"),
-        ).agg(
-            F.max("_rows").alias("max_rows"),
-            F.max("_starts").alias("max_starts"),
-        ).first()
+        window_summary = next(
+            iter(
+                source.groupBy("window_end").agg(
+                    F.count(F.lit(1)).alias("_rows"),
+                    F.countDistinct("window_start").alias("_starts"),
+                ).agg(
+                    F.max("_rows").alias("max_rows"),
+                    F.max("_starts").alias("max_starts"),
+                ).toLocalIterator()
+            ),
+            None,
+        )
         if window_summary and int(window_summary["max_rows"] or 0) > top_k:
             invalid(f"input contains a finalized window larger than configured Top-{top_k}")
         if window_summary and int(window_summary["max_starts"] or 0) > 1:
             invalid("one window_end is associated with multiple window_start values")
-        backwards = source.where(
-            F.col("window_start").isNotNull()
-            & F.col("window_end").isNotNull()
-            & (F.col("window_end") <= F.col("window_start"))
-        ).limit(1).count()
-        if backwards:
-            invalid("window_end must be later than window_start")
-        expected_window_end = F.col("window_start") + F.expr(f"INTERVAL {config.window_long}")
-        duration_mismatch = source.where(
-            F.col("window_start").isNotNull()
-            & F.col("window_end").isNotNull()
-            & (F.col("window_end") != expected_window_end)
-        ).limit(1).count()
-        if duration_mismatch:
-            invalid("window_start and window_end do not match configured window_long")
     except TrendBundleValidationError:
         raise
     except Exception as exc:
@@ -747,12 +487,15 @@ def write_trend_bundles(
         )
 
     try:
-        # Complete validation and conflict checks happen before the first write.
+        single_chunk: list[dict[str, Any]] | None = None
+        chunk_count = 0
         try:
             for chunk in _chunks(make_documents(), batch_size):
+                chunk_count += 1
+                single_chunk = chunk if chunk_count == 1 else None
                 counters.windows_processed += len(chunk)
                 counters.trend_rows_represented += sum(doc["row_count"] for doc in chunk)
-                _validate_existing(collection, chunk, counters, started)
+                _check_chunk_integrity(collection, chunk, counters, started)
         except (TrendBundleConflictError, TrendBundlePublicationError):
             raise
         except Exception as exc:
@@ -764,23 +507,20 @@ def write_trend_bundles(
         if counters.windows_processed == 0:
             return counters.report(started)
 
-        try:
-            ensure_bundle_indexes(collection, retention)
-        except Exception as exc:
-            counters.rejected_publications += 1
-            raise TrendBundlePublicationError(
-                "failed to configure the trending bundle TTL index", counters.report(started)
-            ) from exc
+        if ensure_indexes_on_write:
+            try:
+                ensure_bundle_indexes(collection, retention)
+            except Exception as exc:
+                counters.rejected_publications += 1
+                raise TrendBundlePublicationError(
+                    "failed to configure the trending bundle TTL index", counters.report(started)
+                ) from exc
 
-        # Re-iterate the persisted grouped DataFrame. Each chunk is bounded and
-        # every operation is an atomic insert-only upsert of one whole document.
-        for chunk in _chunks(make_documents(), batch_size):
-            _upsert_chunk(
-                collection,
-                chunk,
-                counters,
-                started,
-            )
+        if single_chunk is not None:
+            _upsert_chunk(collection, single_chunk, counters, started)
+        else:
+            for chunk in _chunks(make_documents(), batch_size):
+                _upsert_chunk(collection, chunk, counters, started)
         return counters.report(started)
     finally:
         grouped.unpersist()

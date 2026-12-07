@@ -68,8 +68,6 @@ def make_events_dataframe(spark, rows=None):
     )
     return spark.createDataFrame(rows_with_time, schema=schema)
 from src.module3.trending import (
-    _window_agg,
-    build_trending,
     build_window_counts,
     rank_trending_batch,
     select_top_k,
@@ -214,20 +212,6 @@ def test_domain_validation_labels_poison_reasons(spark_session):
     } <= reasons
 
 
-def test_window_short_aggregation_counts(spark_session):
-    """30 minute windows at 5 minute slide: assert expected counts on fixture rows."""
-    events = make_events_dataframe(spark_session)
-    short = _window_agg(events, "30 minutes", "5 minutes", "purchase_count_short")
-    start = datetime(2024, 1, 1, 0, 0)
-    end = datetime(2024, 1, 1, 0, 30)
-    matching = {
-        row.product_id: row.purchase_count_short
-        for row in short.collect()
-        if row.window_start == start and row.window_end == end
-    }
-    assert matching == {1: 2, 2: 1, 3: 2}
-
-
 def test_fixture_does_not_mutate_global_schema(spark_session):
     original_names = KAFKA_EVENT_SCHEMA.fieldNames()
     make_events_dataframe(spark_session)
@@ -258,10 +242,15 @@ def test_duplicate_event_id_contributes_once(spark_session):
     ).collect()
 
 
+def _build_trending(events, cfg: Config):
+    """Compose window counting, ranking, and top-k selection for fixture tests."""
+    return select_top_k(rank_trending_batch(build_window_counts(events, cfg), cfg), cfg)
+
+
 def test_trend_score_normalization_bounded(spark_session):
     """Normalized scores lie in [0, 1] across the fixture."""
     events = make_events_dataframe(spark_session)
-    trend = build_trending(events, Config.environment(shuffle_partitions=2))
+    trend = _build_trending(events, Config.environment(shuffle_partitions=2))
     rows = trend.collect()
     assert rows, "Trending produced no rows; fixture should yield at least one window"
     for r in rows:
@@ -272,7 +261,7 @@ def test_trend_score_normalization_bounded(spark_session):
 def test_trend_rank_unique_within_window(spark_session):
     """Top rank 1 exists per window_end; ranks 1..N distinct within each window."""
     events = make_events_dataframe(spark_session)
-    trend = build_trending(events, Config.environment(shuffle_partitions=2))
+    trend = _build_trending(events, Config.environment(shuffle_partitions=2))
     by_window = {}
     for r in trend.collect():
         by_window.setdefault(r.window_end, []).append(r.trend_rank)
@@ -443,6 +432,9 @@ def test_mongo_upsert_is_idempotent_for_top_k(spark_session, monkeypatch):
 
         def __getitem__(self, _name):
             return Database()
+
+        def close(self):
+            return None
 
     import pymongo
 

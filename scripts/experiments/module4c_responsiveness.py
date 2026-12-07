@@ -22,6 +22,11 @@ from typing import Any, Sequence
 from pymongo import MongoClient
 from pymongo.uri_parser import parse_uri
 
+from src.common.runtime import (
+    redact_sensitive_text as redact_secrets,
+    sha256_json,
+    strict_canonical_json as canonical_json,
+)
 from src.module3.config import Config as Module3Config
 from src.module3.trend_bundle import BUNDLE_COLLECTION_NAME, write_trend_bundles
 from src.module3.trending import rank_trending_batch, select_top_k
@@ -45,33 +50,7 @@ ORACLE_PRODUCT_IDS = (1, 2, 3)
 OUTPUT_TOP_K = 20
 MONGODB_HOST = ("c8a-mongo", 27017)
 RESERVED_DATABASES = frozenset({"admin", "config", "instacart", "local"})
-_URI_SECRET_PATTERN = re.compile(
-    r"mongodb(?:\+srv)?://[^\s\"'<>]+", re.IGNORECASE
-)
-_KEY_SECRET_PATTERN = re.compile(
-    r"(?i)\b(password|passwd|pwd|token|secret)(\s*[:=]\s*)([^\s,;&]+)"
-)
 _SAFE_DB_PATTERN = re.compile(r"i3_c8a_[a-z0-9_]{8,100}\Z")
-
-
-def canonical_json(value: Any) -> str:
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    )
-
-
-def sha256_json(value: Any) -> str:
-    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
-
-
-def redact_secrets(value: str) -> str:
-    """Remove MongoDB URIs and common inline credentials from recorded output."""
-    value = _URI_SECRET_PATTERN.sub("mongodb://<redacted>", value)
-    return _KEY_SECRET_PATTERN.sub(r"\1\2<redacted>", value)
 
 
 def validate_mongodb_target(uri: str) -> None:
@@ -126,8 +105,12 @@ def build_cli_command(
         mongodb_uri,
         "--mongo-database",
         database_name,
-        "--lambda-weight",
+        "--alpha",
         format(lambda_weight, ".17g"),
+        "--beta",
+        "0",
+        "--gamma",
+        format(1.0 - lambda_weight, ".17g"),
     ]
 
 

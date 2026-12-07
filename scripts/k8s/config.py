@@ -1,4 +1,4 @@
-"""Centralized configuration and operational timeout management for Kubernetes runners."""
+"""Centralized configuration and operational timeout loader for Kubernetes runners."""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ from src.common.runtime import config_section, env_float, env_int, finite_number
 
 PIPELINE_CONFIG_DEFAULT = Path(__file__).resolve().parents[2] / "config" / "pipeline.yaml"
 
+
 def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
-    """Load and validate the operational config before starting a pipeline stage."""
+    """Load and validate operational pipeline settings from config/pipeline.yaml."""
     selected = path if path is not None else os.environ.get("IT4931_PIPELINE_CONFIG", PIPELINE_CONFIG_DEFAULT)
     loaded = read_yaml_mapping(Path(selected))
     timeouts = config_section(loaded, "timeouts")
@@ -28,14 +29,23 @@ def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
     }
     required = (
         (result["synthesis"], "synthesis", "scenario scatter_weeks seed limit_users limit_events"),
-        (config_section(loaded, "models", "als"), "models.als", "rank max_iter reg_param alpha strength_col recommendation_k pilot_users max_trials"),
-        (config_section(loaded, "models", "graph"), "models.graph", "backend min_edge_weight"),
-        (config_section(loaded, "models", "reorder"), "models.reorder", "half_life_orders"),
-        (result["streaming"], "streaming", "fixture_rate full_rate fixture_duration_seconds full_duration_seconds mongo_top_k full_max_offsets_per_trigger"),
+        (
+            config_section(loaded, "models", "als"),
+            "models.als",
+            "rank max_iter reg_param alpha strength_col recommendation_k pilot_users max_trials",
+        ),
+        (config_section(loaded, "models", "graph"), "models.graph", "min_edge_weight reset_probability max_iter"),
+        (config_section(loaded, "models", "reorder"), "models.reorder", "half_life_orders blend_weight"),
+        (
+            result["streaming"],
+            "streaming",
+            "window_short window_long slide watermark trigger_interval "
+            "fixture_rate full_rate fixture_duration_seconds full_duration_seconds mongo_top_k full_max_offsets_per_trigger",
+        ),
         (result["execution"], "execution", "resume_policy"),
         (result["pipeline_steps"], "timeouts.steps", "input module1 module2 module4 replay_fixture replay_full hybrid"),
         (result["acceptance"], "timeouts.acceptance", "checkpoint_recovery_duration command_timeout"),
-        (result["infrastructure"], "timeouts.infrastructure", "image_tag_timeout rollout_timeout pod_ready_timeout"),
+        (result["infrastructure"], "timeouts.infrastructure", "rollout_timeout pod_ready_timeout"),
         (result["capacity_reserve"], "resources.capacity_reserve", "cpu_cores memory_gib free_disk_gib"),
     )
     missing = [f"{section}.{key}" for values, section, keys in required for key in keys.split() if key not in values]
@@ -61,20 +71,16 @@ def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
 
 
 def get_step_timeout(step: str, mode: str = "fixture") -> int:
-    """Return a positive deadline, with an explicit environment override first."""
     variable = f"IT4931_STEP_TIMEOUT_{step.upper()}"
     override = env_int(variable, None)
     if override is not None:
         return positive_int(override, variable)
     steps = load_timeouts_config()["pipeline_steps"]
-    key = step
-    if step == "replay":
-        key = "replay_full" if mode == "full" else "replay_fixture"
+    key = ("replay_full" if mode == "full" else "replay_fixture") if step == "replay" else step
     return steps[key]
 
 
 def get_checkpoint_recovery_duration() -> int:
-    """Return the positive streaming probe duration for checkpoint recovery."""
     variable = "IT4931_CHECKPOINT_RECOVERY_DURATION"
     override = env_int(variable, None)
     if override is not None:
@@ -82,8 +88,15 @@ def get_checkpoint_recovery_duration() -> int:
     return load_timeouts_config()["acceptance"]["checkpoint_recovery_duration"]
 
 
+def get_acceptance_command_timeout() -> int:
+    variable = "IT4931_ACCEPTANCE_COMMAND_TIMEOUT"
+    override = env_int(variable, None)
+    if override is not None:
+        return positive_int(override, variable)
+    return load_timeouts_config()["acceptance"]["command_timeout"]
+
+
 def get_infrastructure_timeout(name: str) -> int:
-    """Return an infrastructure deadline; malformed overrides are errors."""
     variable = f"IT4931_{name.upper()}"
     override = env_int(variable, None)
     if override is not None:
@@ -92,7 +105,6 @@ def get_infrastructure_timeout(name: str) -> int:
 
 
 def get_capacity_reserve() -> dict[str, int | float]:
-    """Return host reserves without ignoring invalid environment overrides."""
     reserve = dict(load_timeouts_config()["capacity_reserve"])
     for field, variable, parse in (
         ("cpu_cores", "IT4931_CAPACITY_RESERVE_CPU_CORES", env_int),
@@ -107,20 +119,16 @@ def get_capacity_reserve() -> dict[str, int | float]:
 
 
 def get_synthesis_config() -> dict[str, Any]:
-    """Return the synthesis declarations consumed by the bounded runner."""
     return load_timeouts_config()["synthesis"]
 
 
 def get_models_config() -> dict[str, Any]:
-    """Return model declarations; consumers select their supported fields."""
     return load_timeouts_config()["models"]
 
 
 def get_streaming_config() -> dict[str, Any]:
-    """Return declarations; replay consumes rate, duration and Mongo Top-K."""
     return load_timeouts_config()["streaming"]
 
 
 def get_execution_config() -> dict[str, Any]:
-    """Return execution declarations; resume policy is the active consumer."""
     return load_timeouts_config()["execution"]

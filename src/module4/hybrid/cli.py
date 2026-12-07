@@ -10,9 +10,13 @@ import re
 import sys
 from typing import Sequence
 
-from pymongo import MongoClient
-
-from src.common.runtime import MONGODB_URI_PATTERN, SensitiveArgumentParser, redact_sensitive_text, redact_sensitive_values
+from src.common.mongo import mongo_client
+from src.common.runtime import (
+    SensitiveArgumentParser,
+    aware_utc_millisecond,
+    redact_sensitive_values,
+    safe_error_text,
+)
 from src.module4.config import Config as Module4Config
 
 from .config import HybridRankingConfig
@@ -38,28 +42,18 @@ def _parse_as_of_event_time(value: str) -> datetime:
     normalized = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
     try:
         parsed = datetime.fromisoformat(normalized)
+        return aware_utc_millisecond(parsed, "as_of_event_time")
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("as-of event time must be an ISO-8601 timestamp") from exc
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise argparse.ArgumentTypeError("as-of event time must include a timezone offset")
-    try:
-        parsed = parsed.astimezone(timezone.utc)
-    except (OverflowError, ValueError) as exc:
-        raise argparse.ArgumentTypeError("as-of event time must be a valid UTC instant") from exc
-    if parsed.microsecond % 1000:
-        raise argparse.ArgumentTypeError(
-            "as-of event time must be aligned to BSON millisecond precision"
-        )
-    return parsed
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
-def _parse_lambda_weight(value: str) -> float:
+def _parse_unit_weight(value: str) -> float:
     try:
         parsed = float(value)
     except ValueError as exc:
-        raise argparse.ArgumentTypeError("lambda weight must be a finite number between 0 and 1") from exc
+        raise argparse.ArgumentTypeError("weight must be a finite number between 0 and 1") from exc
     if not math.isfinite(parsed) or not 0.0 <= parsed <= 1.0:
-        raise argparse.ArgumentTypeError("lambda weight must be a finite number between 0 and 1")
+        raise argparse.ArgumentTypeError("weight must be a finite number between 0 and 1")
     return parsed
 
 
@@ -85,7 +79,10 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--as-of-event-time", required=True, type=_parse_as_of_event_time)
     serve.add_argument("--mongodb-uri", required=True)
     serve.add_argument("--mongo-database", required=True)
-    serve.add_argument("--lambda-weight", type=_parse_lambda_weight, default=0.7)
+    serve.add_argument("--alpha", type=_parse_unit_weight, default=None)
+    serve.add_argument("--beta", type=_parse_unit_weight, default=None)
+    serve.add_argument("--gamma", type=_parse_unit_weight, default=None)
+    serve.add_argument("--output-top-k", type=int, default=None)
     serve.add_argument("--max-event-age-seconds", type=_parse_max_event_age_seconds)
     return parser
 
@@ -98,9 +95,7 @@ def _iso_utc(value: datetime | None) -> str | None:
 
 def _success_document(result: HybridServingResult) -> dict[str, object]:
     fallback_reason = (
-        result.reason
-        if result.mode in {"als_fallback_trend_unavailable", "no_candidates"}
-        else None
+        result.reason if result.mode in {"als_fallback_trend_unavailable", "no_candidates"} else None
     )
     return {
         "status": result.publication_status,
@@ -121,54 +116,35 @@ def _success_document(result: HybridServingResult) -> dict[str, object]:
     }
 
 
-def _sanitize_error(error: BaseException) -> str:
-    messages = []
-    current: BaseException | None = error
-    seen: set[int] = set()
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
-        message = str(current) or "operation failed"
-        message = MONGODB_URI_PATTERN.sub("mongodb://<redacted>", message)
-        message = redact_sensitive_text(message)
-        messages.append(f"{type(current).__name__}: {message}")
-        current = current.__cause__ or current.__context__
-    return " <- caused by ".join(messages)
-
-
 def _serve_user(arguments: argparse.Namespace) -> int:
-    client = None
-    output = None
-    exit_code = 0
     try:
-        config = Module4Config(
-            mongodb_uri=arguments.mongodb_uri,
-            mongo_database=arguments.mongo_database,
+        config = Module4Config(mongodb_uri=arguments.mongodb_uri, mongo_database=arguments.mongo_database)
+        ranking_config = HybridRankingConfig.from_pipeline_config(
+            alpha=arguments.alpha,
+            beta=arguments.beta,
+            gamma=arguments.gamma,
+            output_top_k=arguments.output_top_k,
         )
-        ranking_config = HybridRankingConfig(lambda_weight=arguments.lambda_weight)
-        client = MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000)
-        result = serve_hybrid_user(
-            config,
-            user_id=arguments.user_id,
-            source_namespace=arguments.source_namespace,
-            as_of_event_time=arguments.as_of_event_time,
-            ranking_config=ranking_config,
-            max_event_age=arguments.max_event_age_seconds,
-            client=client,
+        with mongo_client(config.mongodb_uri) as client:
+            result = serve_hybrid_user(
+                config,
+                user_id=arguments.user_id,
+                source_namespace=arguments.source_namespace,
+                as_of_event_time=arguments.as_of_event_time,
+                ranking_config=ranking_config,
+                max_event_age=arguments.max_event_age_seconds,
+                client=client,
+            )
+        output = json.dumps(
+            redact_sensitive_values(_success_document(result)),
+            separators=(",", ":"),
+            ensure_ascii=False,
         )
-        output = json.dumps(redact_sensitive_values(_success_document(result)), separators=(",", ":"), ensure_ascii=False)
     except Exception as exc:
-        print(f"module4c serve-user failed: {_sanitize_error(exc)}", file=sys.stderr)
-        exit_code = 1
-    finally:
-        if client is not None:
-            try:
-                client.close()
-            except Exception as exc:
-                exit_code = 1
-                print(f"module4c client close failed: {_sanitize_error(exc)}", file=sys.stderr)
-    if exit_code == 0:
-        print(output)
-    return exit_code
+        print(f"module4c serve-user failed: {safe_error_text(exc)}", file=sys.stderr)
+        return 1
+    print(output)
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

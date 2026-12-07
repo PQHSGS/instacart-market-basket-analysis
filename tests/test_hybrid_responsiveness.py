@@ -8,6 +8,8 @@ import math
 
 import pytest
 
+pytest.importorskip("pyspark")
+
 from scripts.experiments.module4c_responsiveness import (
     BASE_END,
     CHANGED_END,
@@ -84,7 +86,7 @@ def _identity(content_token: str, trend_scores: dict[int, float]):
         content_sha256=content_sha,
         trend_recommendations=trend_rows,
     )
-    config = HybridRankingConfig(lambda_weight=0.5)
+    config = HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5)
     ranking = rank_hybrid_recommendations(
         USER_ID,
         captured.als_recommendations,
@@ -192,7 +194,8 @@ def test_credential_redaction_covers_mongodb_uri_and_inline_secret():
     )
     assert "topsecret" not in redacted
     assert "othersecret" not in redacted
-    assert "mongodb://<redacted>" in redacted
+    assert "fixture" not in redacted
+    assert "mongodb://***@c8a-mongo:27017?<redacted>" in redacted
     assert "password=<redacted>" in redacted
 
 

@@ -35,8 +35,12 @@ class StreamingMetricsResponse(StrictResponse):
 
 class RankingConfigResponse(StrictResponse):
     algorithm_version: StrictStr
-    lambda_requested: FiniteFloat | None
-    lambda_effective: FiniteFloat | None
+    alpha_requested: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    beta_requested: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    gamma_requested: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    alpha_effective: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    beta_effective: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    gamma_effective: FiniteFloat | None = Field(default=None, ge=0, le=1)
     als_top_n: StrictInt = Field(ge=1, le=20)
     trend_top_m: StrictInt = Field(ge=1, le=20)
     output_top_k: StrictInt = Field(ge=1, le=20)
@@ -52,7 +56,9 @@ class RecommendationItem(StrictResponse):
     from_trend: StrictBool
     als_score: FiniteFloat | None
     trend_score: FiniteFloat | None
+    pagerank_score: FiniteFloat | None = Field(default=None, ge=0)
     normalized_als_score: FiniteFloat = Field(ge=0, le=1)
+    normalized_pagerank_score: FiniteFloat = Field(default=0.0, ge=0, le=1)
     normalized_trend_score: FiniteFloat = Field(ge=0, le=1)
     final_score: FiniteFloat = Field(ge=0, le=1)
 

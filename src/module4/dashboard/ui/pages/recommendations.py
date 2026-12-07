@@ -42,6 +42,7 @@ def comparison_rows(als_payload: dict[str, Any] | None, hybrid_payload: dict[str
             "Product": row["product_name"] or f"Product {row['product_id']}",
             "ALS rank": row["als_rank"],
             "ALS score": row["als_score"],
+            "PageRank": None,
             "Trend score": None,
             "Final rank": None,
             "Final score": None,
@@ -54,6 +55,7 @@ def comparison_rows(als_payload: dict[str, Any] | None, hybrid_payload: dict[str
                 "Product": row["product_name"],
                 "ALS rank": None,
                 "ALS score": None,
+                "PageRank": None,
                 "Trend score": None,
                 "Final rank": None,
                 "Final score": None,
@@ -61,6 +63,8 @@ def comparison_rows(als_payload: dict[str, Any] | None, hybrid_payload: dict[str
         )
         if row.get("product_name"):
             item["Product"] = row["product_name"]
+        if row.get("pagerank_score") is not None:
+            item["PageRank"] = row["pagerank_score"]
         if row.get("from_trend") is True and row.get("trend_score") is not None:
             item["Trend score"] = row["trend_score"]
         item["Final rank"] = row["rank"]
@@ -174,8 +178,8 @@ def render_recommendations(st: Any, client: Any, *, refresh_requested: bool = Fa
         metrics[1].metric("Recommendation count", hybrid_payload["recommendation_count"])
         metrics[2].metric("Mode", hybrid_payload["mode"])
         metrics[3].metric(
-            "Lambda requested / effective",
-            f"{config['lambda_requested']} / {config['lambda_effective']}",
+            "Effective weights (α / β / γ)",
+            f"{config['alpha_effective']:.2f} / {config['beta_effective']:.2f} / {config['gamma_effective']:.2f}",
         )
         if hybrid_payload["reason"]:
             st.info(f"Serving reason: {hybrid_payload['reason']}")

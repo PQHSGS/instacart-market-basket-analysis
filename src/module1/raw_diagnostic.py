@@ -13,6 +13,9 @@ import platform
 import re
 from typing import Any, BinaryIO, Iterator
 
+from ..common.runtime import file_sha256
+from .config import ORDER_HOUR_INTEGER as _ORDER_HOUR_INTEGER, RAW_COLUMNS
+
 
 _EXPECTED_SOURCE_URL = (
     "https://www.kaggle.com/api/v1/datasets/download/"
@@ -20,17 +23,8 @@ _EXPECTED_SOURCE_URL = (
 )
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _SAFE_VERSION = re.compile(r"[A-Za-z0-9.+!_-]{1,64}\Z")
-_ORDER_HOUR_INTEGER = re.compile(r"[0-9]{1,2}\Z")
 _ORDER_HOUR = "order_hour_of_day"
-_ORDER_COLUMNS = (
-    "order_id",
-    "user_id",
-    "eval_set",
-    "order_number",
-    "order_dow",
-    _ORDER_HOUR,
-    "days_since_prior_order",
-)
+_ORDER_COLUMNS = RAW_COLUMNS["orders"]
 _ORDER_HOUR_MIN = 0
 _ORDER_HOUR_MAX = 23
 _CHUNK_ROWS = 4096
@@ -111,14 +105,6 @@ def _package_version(distribution: str) -> str:
     return found if _SAFE_VERSION.fullmatch(found) else "unavailable"
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as source:
-        for block in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _read_receipt(raw_dir: Path) -> tuple[dict[str, Any], str]:
     receipt_path = raw_dir / "source-receipt.json"
     try:
@@ -157,7 +143,7 @@ def _source_metadata(raw_dir: Path, orders_path: Path) -> list[str]:
     actual_sha: str | None
     actual_sha_error: str | None
     try:
-        actual_sha = _sha256(orders_path)
+        actual_sha = file_sha256(orders_path)
         actual_sha_error = None
     except OSError as exc:
         actual_sha = None

@@ -20,6 +20,7 @@ from src.module4.dashboard.config import ApiConfig
 
 
 TEST_URI_ENV = "D1B_MONGODB_TEST_URI"
+pytestmark = pytest.mark.integration
 ALLOWED_HOST = ("d1b-mongo", 27017)
 FORBIDDEN_DATABASES = {"admin", "config", "instacart", "local"}
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -28,7 +29,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def _guarded_test_uri() -> str:
     uri = os.environ.get(TEST_URI_ENV)
     if not uri:
-        pytest.fail(f"{TEST_URI_ENV} is required; run the isolated D1B MongoDB test harness")
+        pytest.skip(f"{TEST_URI_ENV} is not set; live MongoDB tests require the isolated D1B service")
     try:
         parsed = parse_uri(uri)
     except Exception:

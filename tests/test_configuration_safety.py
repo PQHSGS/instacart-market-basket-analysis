@@ -13,7 +13,7 @@ from src.module4.config import Config as ModelConfig
 from src.module4.als import ALSParams
 from src.module4.hybrid.config import HybridRankingConfig
 from src.module4 import tuning
-from src.module4.cli import _trial_grid
+from src.module4.tuning import _trial_grid
 
 
 @pytest.mark.parametrize("config", [BatchConfig(), StreamConfig(), ModelConfig()])
@@ -136,6 +136,8 @@ def test_supported_streaming_combinations_remain_valid(options):
 def test_cli_rejects_bad_configuration_before_creating_run_directory(monkeypatch, module, arguments):
     import importlib
 
+    if module in {"module2", "module4"}:
+        pytest.importorskip("pyspark")
     cli = importlib.import_module(f"src.{module}.cli")
     mkdir = MagicMock(side_effect=AssertionError("configuration created a directory"))
     monkeypatch.setattr(Path, "mkdir", mkdir)
@@ -187,6 +189,7 @@ def test_replay_configuration_is_checked_before_run_side_effects(monkeypatch, co
 
 
 def test_zero_duration_still_means_unbounded_stream_run(tmp_path, monkeypatch):
+    pytest.importorskip("pyspark")
     from src.module3 import cli, stream
 
     spark = MagicMock()
@@ -233,6 +236,7 @@ def test_als_valid_yaml_keeps_selected_parameters_and_missing_file_defaults(tmp_
 
 
 def test_als_cli_checks_yaml_before_spark_or_output_creation(tmp_path, monkeypatch):
+    pytest.importorskip("pyspark")
     from src.module4 import cli
 
     (tmp_path / "config").mkdir()
@@ -286,25 +290,23 @@ def test_hybrid_explicit_missing_file_fails_and_default_resolves_repo_config(tmp
         HybridRankingConfig.from_pipeline_config(tmp_path / "missing.yaml")
 
 
-def test_hybrid_yaml_weights_do_not_redefine_lambda_or_activate_cli_scoring(tmp_path):
+def test_hybrid_yaml_loads_unified_three_way_weights(tmp_path):
     path = tmp_path / "pipeline.yaml"
     path.write_text("models:\n  hybrid:\n    alpha: 0.5\n    beta: 0.2\n    gamma: 0.3\n    output_top_k: 10\n")
     config = HybridRankingConfig.from_pipeline_config(path)
     assert (config.alpha, config.beta, config.gamma, config.output_top_k) == (0.5, 0.2, 0.3, 10)
-    assert config.lambda_weight == HybridRankingConfig().lambda_weight == 0.7
-    assert HybridRankingConfig().beta == 0.0
+    assert HybridRankingConfig() == HybridRankingConfig(alpha=0.5, beta=0.2, gamma=0.3, output_top_k=20)
 
 
-def test_yaml_intent_is_not_silently_activated_as_runtime_defaults():
+def test_stream_config_loads_streaming_defaults_from_pipeline_yaml():
     root = Path(__file__).resolve().parents[1]
     declared = yaml.safe_load((root / "config/pipeline.yaml").read_text())
-    actual = StreamConfig()
+    actual = StreamConfig.from_pipeline_config(root / "config/pipeline.yaml")
     assert (actual.window_short, actual.window_long, actual.slide, actual.trigger_interval) == (
         "30 minutes", "120 minutes", "5 minutes", "10 seconds",
     )
     assert (declared["streaming"]["window_short"], declared["streaming"]["window_long"],
             declared["streaming"]["slide"], declared["streaming"]["trigger_interval"]) == (
-        "5 minutes", "30 minutes", "1 minute", "2 seconds",
+        "30 minutes", "120 minutes", "5 minutes", "10 seconds",
     )
     assert ModelConfig().graph_top_products is None
-    assert declared["models"]["graph"]["top_products"] == 20

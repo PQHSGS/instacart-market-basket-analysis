@@ -14,20 +14,6 @@ from pyspark.sql import functions as F
 from .config import Config, _interval_microseconds
 
 
-def _window_agg(df: DataFrame, window_dur: str, slide: str, count_alias: str) -> DataFrame:
-    """Count events per product in event-time windows with the given slide."""
-    return (
-        df.groupBy(F.window("event_time", window_dur, slide).alias("w"), "product_id")
-        .agg(F.count(F.lit(1)).alias(count_alias))
-        .select(
-            F.col("w.start").alias("window_start"),
-            F.col("w.end").alias("window_end"),
-            "product_id",
-            count_alias,
-        )
-    )
-
-
 def _max_normalize(df: DataFrame, value_col: str, out_col: str) -> DataFrame:
     """Max-normalize a non-negative signal per window_end into [0, 1]."""
     normalization_window = Window.partitionBy("window_end")
@@ -144,11 +130,3 @@ def rank_trending_batch(counts_df: DataFrame, config: Config) -> DataFrame:
 def select_top_k(ranked_df: DataFrame, config: Config) -> DataFrame:
     """Apply the serving bound only after full-population normalization/ranking."""
     return ranked_df.where(F.col("trend_rank") <= config.mongo_top_k_per_window)
-
-
-def build_trending(events_df: DataFrame, config: Config) -> DataFrame:
-    """Static serving convenience; production ranks inside ``foreachBatch``."""
-    if events_df.isStreaming:
-        raise ValueError("Use build_window_counts for streaming DataFrames")
-    ranked = rank_trending_batch(build_window_counts(events_df, config), config)
-    return select_top_k(ranked, config)

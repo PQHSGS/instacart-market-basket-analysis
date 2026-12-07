@@ -49,6 +49,9 @@ class Module2ServingIndexTests(unittest.TestCase):
             def create_index(self, keys, **options):
                 events.append(("index", self.name, list(keys), options))
 
+            def index_information(self):
+                return {}
+
             def rename(self, name, dropTarget):
                 events.append(("rename", self.name, name, dropTarget))
 
@@ -62,15 +65,15 @@ class Module2ServingIndexTests(unittest.TestCase):
             def create_collection(self, name):
                 self.collections[name] = Collection(name)
 
+            def list_collection_names(self):
+                return list(self.collections)
+
         class Client:
             def __init__(self, *args, **kwargs):
                 self.database = Database()
 
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return None
+            def close(self):
+                pass
 
             def get_default_database(self, default):
                 return self.database
@@ -92,7 +95,7 @@ class Module2ServingIndexTests(unittest.TestCase):
             def toLocalIterator(self):
                 return iter(self.values)
 
-        spec = spec_from_file_location("module2_analytics_index_test", ROOT / "src/module2/analytics.py")
+        spec = spec_from_file_location("src.module2._analytics_index_test", ROOT / "src/module2/analytics.py")
         module = module_from_spec(spec)
         with patch.dict(sys.modules, {"pyspark": pyspark, "pyspark.sql": sql, "pymongo": pymongo}):
             assert spec.loader is not None

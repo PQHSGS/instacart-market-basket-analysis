@@ -32,6 +32,6 @@ def test_offline_ranking_matches_serving_membership_and_order(spark, weight, sco
             user, als_rows if user == 1 else [], TrendSnapshot(available=True, rows=tuple(trends)),
             {1: "Trend", 100: "ALS", 101: "Other"},
             VerifiedSourceContext(als_available=True, graph_available=True),
-            HybridRankingConfig(lambda_weight=weight),
+            HybridRankingConfig(alpha=weight, beta=0.0, gamma=1.0 - weight),
         )
         assert [row.product_id for row in actual if row.user_id == user] == [row.product_id for row in result.recommendations]

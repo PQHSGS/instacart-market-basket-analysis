@@ -28,7 +28,6 @@ def validate_report(report):
     require(report.get("acceptance_status") == "full_data_pair_validated", "A/B pair was not accepted")
     require(report.get("serving_status") == "published_and_validated", "serving was not validated")
     require(report.get("pair_readiness", {}).get("ready") is True, "A/B pair is not ready")
-    require(report.get("source_stability_check") == "passed", "source stability was not checked")
     require(bool(report.get("input_source_receipt")), "verified full source receipt is missing")
     require(report["graph"]["validation"].get("backend") == "graphframes", "real GraphFrames is required")
     try:

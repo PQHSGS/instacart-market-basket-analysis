@@ -190,7 +190,8 @@ def validate() -> dict[str, Any]:
         for api_row, stored_row in zip(recommendation["recommendations"], persisted, strict=True):
             for field in (
                 "product_id", "product_name", "rank", "from_als", "from_trend", "als_score",
-                "trend_score", "normalized_als_score", "normalized_trend_score", "final_score",
+                "trend_score", "pagerank_score", "normalized_als_score",
+                "normalized_pagerank_score", "normalized_trend_score", "final_score",
             ):
                 if api_row[field] != stored_row[field]:
                     raise RuntimeError(f"API recommendation field {field} differs from persisted Mongo row")

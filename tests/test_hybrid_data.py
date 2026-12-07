@@ -14,7 +14,6 @@ import pytest
 from src.module4.config import Config as Module4Config
 from src.module4.hybrid import (
     ReadinessContractError,
-    SourceLockError,
     SourceQueryError,
     SourceSnapshotError,
     TrendRecommendation,
@@ -169,17 +168,17 @@ def harness(monkeypatch):
     }
     database = FakeDatabase(collections)
     client = FakeClient(database)
-    calls = {"acquire": [], "release": []}
+    calls = {"connect": [], "close": []}
 
     @contextmanager
-    def fake_publication_lock(config, run_id, lease_minutes=180):
-        calls["acquire"].append((config, run_id, lease_minutes))
+    def fake_mongo_client(uri, **_kwargs):
+        calls["connect"].append(uri)
         try:
             yield client
         finally:
-            calls["release"].append(run_id)
+            calls["close"].append(uri)
 
-    monkeypatch.setattr(data, "publication_lock", fake_publication_lock)
+    monkeypatch.setattr(data, "mongo_client", fake_mongo_client)
     return Module4Config(), collections, calls
 
 
@@ -210,9 +209,7 @@ def test_captures_verified_pair_and_returns_ranker_compatible_data(harness):
     )
     assert result.user_id == 7
     assert len(result.recommendations) == 20
-    assert len(calls["acquire"]) == len(calls["release"]) == 1
-    assert calls["acquire"][0][1].startswith("module4c-read-")
-    assert calls["acquire"][0][2] == 180
+    assert len(calls["connect"]) == len(calls["close"]) == 1
     assert collections["module4_snapshot_readiness"].find_one_calls == [
         {"_id": "active"},
         {"_id": "active"},
@@ -242,7 +239,7 @@ def test_rejects_missing_or_inconsistent_readiness(harness, pointer, message):
 
     with pytest.raises(ReadinessContractError, match=message):
         capture(harness)
-    assert calls["release"] == [calls["acquire"][0][1]]
+    assert len(calls["close"]) == 1
 
 
 @pytest.mark.parametrize("field", ["run_id", "model_version", "graph_version"])
@@ -466,28 +463,28 @@ def test_rejects_nonpositive_requested_user_and_k_above_top20(harness):
         capture_verified_user_sources(replace(config, recommendation_k=21), 7)
 
 
-def test_publication_lock_acquisition_failure_is_explicit(monkeypatch):
+def test_mongo_connection_failure_is_explicit(monkeypatch):
     @contextmanager
-    def broken_lock(config, run_id, lease_minutes=180):
-        raise RuntimeError("writer owns the active publication lock")
+    def broken_client(_uri, **_kwargs):
+        raise RuntimeError("mongo unreachable")
         yield  # pragma: no cover
 
-    monkeypatch.setattr(data, "publication_lock", broken_lock)
-    with pytest.raises(SourceLockError, match="publication lock scope"):
+    monkeypatch.setattr(data, "mongo_client", broken_client)
+    with pytest.raises(SourceQueryError, match="failed during bounded Module 4 source capture"):
         capture_verified_user_sources(Module4Config(), 7)
 
 
-def test_lock_is_released_on_readiness_validation_exception(harness):
+def test_client_is_closed_on_readiness_validation_exception(harness):
     _, collections, calls = harness
     collections["module4_snapshot_readiness"].readiness_rows = [readiness(status="publishing")]
 
     with pytest.raises(ReadinessContractError):
         capture(harness)
-    assert len(calls["acquire"]) == 1
-    assert calls["release"] == [calls["acquire"][0][1]]
+    assert len(calls["connect"]) == 1
+    assert len(calls["close"]) == 1
 
 
-def test_revalidates_pointer_identity_before_releasing_lock(harness):
+def test_revalidates_pointer_identity_before_returning_capture(harness):
     _, collections, calls = harness
     collections["module4_snapshot_readiness"].readiness_rows = [
         readiness(),
@@ -496,7 +493,7 @@ def test_revalidates_pointer_identity_before_releasing_lock(harness):
 
     with pytest.raises(ReadinessContractError, match="changed during"):
         capture(harness)
-    assert calls["release"] == [calls["acquire"][0][1]]
+    assert len(calls["close"]) == 1
 
 
 def test_source_query_failure_is_explicit_and_does_not_look_like_cold_start(harness):

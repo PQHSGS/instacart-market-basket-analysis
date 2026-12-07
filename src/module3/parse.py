@@ -38,7 +38,11 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
         F.col("json_str").alias("raw_payload"),
         F.from_json(F.col("json_str"), KAFKA_EVENT_SCHEMA).alias("event"),
     ).select("raw_payload", "event.*")
-    parsed = parsed.withColumn("event_time", F.timestamp_millis(F.col("event_time_epoch_ms")))
+    bounded_epoch_ms = F.when(
+        F.col("event_time_epoch_ms").between(1, 253_402_300_799_999),
+        F.col("event_time_epoch_ms"),
+    )
+    parsed = parsed.withColumn("event_time", F.timestamp_millis(bounded_epoch_ms))
     parsed = parsed.withColumn(
         "_event_time_iso", F.expr("try_cast(event_time_iso as timestamp)")
     )

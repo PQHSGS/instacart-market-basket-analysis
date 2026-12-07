@@ -210,11 +210,6 @@ def save_redacted_json(path: Path, value) -> None:
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
-def repository_root() -> Path:
-    """Return the repository root."""
-    return REPOSITORY_ROOT
-
-
 def git_revision(fallback_env: str) -> dict:
     """Return the current commit and whether the tree is dirty.
 
@@ -244,14 +239,68 @@ def code_digest() -> str:
 
 
 def positive_int(value: Any, field: str, *, error: type[Exception] = ValueError, message: str | None = None) -> int:
-    """Require a strictly positive integer.
-
-    `error` lets a caller raise its own domain error while the check itself
-    stays in one place.
-    """
-    if type(value) is not int or value <= 0:
+    """Require a strictly positive integer (accepting BSON Int64 subclasses, rejecting bool)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         raise error(message or f"{field} must be a positive integer")
+    return int(value)
+
+
+def nonempty_str(
+    value: Any,
+    field: str,
+    *,
+    error: type[Exception] = ValueError,
+    message: str | None = None,
+    max_length: int | None = None,
+) -> str:
+    """Require a stripped, non-empty string without leading/trailing whitespace."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or (max_length is not None and len(value) > max_length)
+    ):
+        raise error(message or f"{field} must be a non-empty string")
     return value
+
+
+def unit_float(value: Any, field: str, *, error: type[Exception] = ValueError) -> float:
+    """Require a finite float in the inclusive [0.0, 1.0] interval."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise error(f"{field} must be a finite number between 0 and 1")
+    try:
+        number = float(value)
+    except (OverflowError, ValueError) as exc:
+        raise error(f"{field} must be a finite number between 0 and 1") from exc
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        raise error(f"{field} must be a finite number between 0 and 1")
+    return number
+
+
+def parse_utc_iso(
+    value: Any,
+    field: str,
+    *,
+    align_ms: bool = False,
+    require_utc_tz: bool = False,
+    error: type[Exception] = ValueError,
+) -> datetime:
+    """Parse an ISO-8601 string or aware datetime into canonical UTC."""
+    if isinstance(value, str):
+        normalized_text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+        try:
+            parsed = datetime.fromisoformat(normalized_text)
+        except ValueError as exc:
+            raise error(f"{field} must be a valid ISO-8601 timestamp") from exc
+    elif isinstance(value, datetime):
+        parsed = value
+    else:
+        raise error(f"{field} must be an ISO-8601 timestamp")
+    if align_ms:
+        return aware_utc_millisecond(parsed, field, error=error)
+    if require_utc_tz:
+        return aware_utc(parsed, field, error=error)
+    return stored_utc(parsed, field, error=error)
 
 
 def file_sha256(path: str | Path) -> str:
@@ -279,31 +328,42 @@ def stored_utc(value: Any, field: str, *, error: type[Exception] = ValueError, m
         raise error(f"{field} must be a valid UTC instant") from exc
 
 
-def aware_utc_millisecond(value: Any, field: str, *, error: type[Exception] = ValueError) -> datetime:
-    """Return a timezone-aware datetime as UTC, aligned to BSON milliseconds."""
+def aware_utc(value: Any, field: str, *, error: type[Exception] = ValueError) -> datetime:
+    """Return a timezone-aware datetime normalized to UTC."""
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise error(f"{field} must be a timezone-aware datetime")
     try:
-        normalized = value.astimezone(timezone.utc)
+        return value.astimezone(timezone.utc)
     except (OverflowError, ValueError) as exc:
         raise error(f"{field} must be a valid UTC instant") from exc
+
+
+def aware_utc_millisecond(value: Any, field: str, *, error: type[Exception] = ValueError) -> datetime:
+    """Return a timezone-aware datetime as UTC, aligned to BSON milliseconds."""
+    normalized = aware_utc(value, field, error=error)
     if normalized.microsecond % 1000:
         raise error(f"{field} must be aligned to BSON millisecond precision")
     return normalized
 
 
-def finite_number(value: Any, field: str, *, minimum: float | None = None) -> float:
+def finite_number(
+    value: Any,
+    field: str,
+    *,
+    minimum: float | None = None,
+    error: type[Exception] = ValueError,
+) -> float:
     """Require a finite number, optionally within a lower bound."""
     if isinstance(value, bool) or not isinstance(value, Real):
-        raise ValueError(f"{field} must be a finite number")
+        raise error(f"{field} must be a finite number")
     try:
         number = float(value)
     except (OverflowError, ValueError) as exc:
-        raise ValueError(f"{field} must be a finite number") from exc
+        raise error(f"{field} must be a finite number") from exc
     if not math.isfinite(number):
-        raise ValueError(f"{field} must be a finite number")
+        raise error(f"{field} must be a finite number")
     if minimum is not None and number < minimum:
-        raise ValueError(f"{field} is outside its allowed range")
+        raise error(f"{field} is outside its allowed range")
     return number
 
 
@@ -339,6 +399,27 @@ def sha256_hex(payload: bytes | str) -> str:
     """Return the hex SHA-256 digest of bytes or text."""
     data = payload.encode("utf-8") if isinstance(payload, str) else payload
     return hashlib.sha256(data).hexdigest()
+
+
+def sha256_json(value: Any) -> str:
+    """Return the SHA-256 hex digest of strict canonical JSON."""
+    return sha256_hex(strict_canonical_json(value))
+
+
+def env_report_metadata(commit_env: str, *, config_payload: Any = None) -> dict[str, Any]:
+    """Return shared provenance metadata for module run reports."""
+    import platform
+
+    payload: dict[str, Any] = {
+        **git_revision(commit_env),
+        "source_code_sha256": code_digest(),
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+    }
+    if config_payload is not None:
+        payload["config"] = config_payload
+    return payload
 
 
 def require_columns(columns: Sequence[str], expected: frozenset[str], field: str) -> None:

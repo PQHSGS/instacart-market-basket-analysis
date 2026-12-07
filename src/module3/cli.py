@@ -11,20 +11,23 @@ Subcommands:
 """
 
 from dataclasses import asdict
-from datetime import datetime, timezone
-import json
 from pathlib import Path
-import platform
 
-from ..common.runtime import SensitiveArgumentParser, finite_number, positive_int, redact_sensitive_text, redact_sensitive_values, redact_uri, safe_error_text
-from ..common.runtime import new_run_id, validate_run_id
-from ..common.runtime import code_digest, git_revision
+from ..common.runtime import (
+    SensitiveArgumentParser,
+    env_report_metadata,
+    finite_number,
+    new_run_id,
+    positive_int,
+    redact_sensitive_text,
+    redact_uri,
+    safe_error_text,
+    save_redacted_json,
+    validate_run_id,
+)
+from ..common.spark import spark_conf_summary, stop_spark_safely
 from .config import Config, MIN_BENCHMARK_SECONDS, session
 from .kafka_utils import validate_kafka, validate_mongo
-
-
-def save(path, value):
-    path.write_text(json.dumps(redact_sensitive_values(value), indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
 
 
 def main(argv=None):
@@ -42,16 +45,16 @@ def main(argv=None):
     )
     parser.add_argument("--root", default=None)
     parser.add_argument("--master", default=None)
-    parser.add_argument("--shuffle-partitions", type=int, default=8)
-    parser.add_argument("--repetitions", type=int, default=3)
-    parser.add_argument("--warmups", type=int, default=1)
+    parser.add_argument("--shuffle-partitions", type=int, default=None)
+    parser.add_argument("--repetitions", type=int, default=None)
+    parser.add_argument("--warmups", type=int, default=None)
     parser.add_argument("--output", type=Path, default=Path("results/module3"))
     parser.add_argument("--run-id", help="Stable caller-supplied evidence identity for an isolated orchestration run")
 
     # Kafka
     parser.add_argument("--bootstrap-servers", default=None)
-    parser.add_argument("--topic", default=Config.topic)
-    parser.add_argument("--starting-offsets", default=Config.starting_offsets)
+    parser.add_argument("--topic", default=None)
+    parser.add_argument("--starting-offsets", default=None)
     data_loss = parser.add_mutually_exclusive_group()
     data_loss.add_argument(
         "--fail-on-data-loss",
@@ -68,18 +71,18 @@ def main(argv=None):
     parser.set_defaults(fail_on_data_loss=None)
 
     # Windows / watermark / weights
-    parser.add_argument("--window-short", default=Config.window_short)
-    parser.add_argument("--window-long", default=Config.window_long)
-    parser.add_argument("--slide", default=Config.slide)
-    parser.add_argument("--watermark", default=Config.watermark)
-    parser.add_argument("--weight-short", type=float, default=Config.weight_short)
-    parser.add_argument("--weight-long", type=float, default=Config.weight_long)
-    parser.add_argument("--trigger-interval", default=Config.trigger_interval)
+    parser.add_argument("--window-short", default=None)
+    parser.add_argument("--window-long", default=None)
+    parser.add_argument("--slide", default=None)
+    parser.add_argument("--watermark", default=None)
+    parser.add_argument("--weight-short", type=float, default=None)
+    parser.add_argument("--weight-long", type=float, default=None)
+    parser.add_argument("--trigger-interval", default=None)
 
     # Mongo
     parser.add_argument("--mongodb-uri", default=None)
-    parser.add_argument("--mongo-database", default=Config.mongo_database)
-    parser.add_argument("--mongo-collection", default=Config.mongo_collection)
+    parser.add_argument("--mongo-database", default=None)
+    parser.add_argument("--mongo-collection", default=None)
     parser.add_argument(
         "--mongo-top-k-per-window",
         type=int,
@@ -205,17 +208,10 @@ def main(argv=None):
     report = {
         "run_id": run_id,
         "status": "running",
-        "environment": {
-            **git_revision("MODULE3_COMMIT"),
-            "source_code_sha256": code_digest(),
-            "config": {
-                **asdict(config),
-                "mongodb_uri": redact_uri(config.mongodb_uri),
-            },
-            "python": platform.python_version(),
-            "platform": platform.platform(),
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        },
+        "environment": env_report_metadata(
+            "MODULE3_COMMIT",
+            config_payload={**asdict(config), "mongodb_uri": redact_uri(config.mongodb_uri)},
+        ),
     }
 
     spark = None
@@ -238,11 +234,7 @@ def main(argv=None):
             report["environment"].update(
                 spark=spark.version,
                 java=spark._jvm.java.lang.System.getProperty("java.version"),
-                spark_conf={
-                    k: v
-                    for k, v in spark.sparkContext.getConf().getAll()
-                    if k.startswith(("spark.sql.", "spark.executor.", "spark.driver.memory", "spark.cores.", "spark.master"))
-                },
+                spark_conf=spark_conf_summary(spark),
             )
 
         if args.command == "run":
@@ -267,6 +259,7 @@ def main(argv=None):
                 run_id,
                 duration_seconds=args.duration_seconds,
                 checkpoint_id=args.checkpoint_id,
+                checkpoint_root=args.checkpoint_root,
             )
 
         if args.command in ("all", "benchmark-throughput"):
@@ -298,17 +291,14 @@ def main(argv=None):
         report.update(status="failed", error=safe_error_text(exc))
         print(f"[FAILED] {report['error']}", flush=True)
     finally:
-        if spark is not None:
-            try:
-                spark.stop()
-            except Exception as exc:
-                exit_code = 1
-                error = safe_error_text(exc)
-                report.setdefault("cleanup_errors", []).append(f"Spark stop: {error}")
-                if report["status"] != "failed":
-                    report.update(status="failed", error=error)
-                print(f"[FAILED] Spark stop: {error}", flush=True)
-        save(output / "summary.json", report)
+        stop_error = stop_spark_safely(spark)
+        if stop_error:
+            exit_code = 1
+            report.setdefault("cleanup_errors", []).append(f"Spark stop: {stop_error}")
+            if report["status"] != "failed":
+                report.update(status="failed", error=stop_error)
+            print(f"[FAILED] Spark stop: {stop_error}", flush=True)
+        save_redacted_json(output / "summary.json", report)
     print(redact_sensitive_text(f"[ARTIFACTS] {output.resolve()}"), flush=True)
     return exit_code
 

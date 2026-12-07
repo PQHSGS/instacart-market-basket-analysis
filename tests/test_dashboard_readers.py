@@ -301,7 +301,7 @@ def test_ready_empty_snapshot_is_successful_and_does_not_fabricate_rows():
     assert result["recommendations"] == []
     assert result["reason"]
     assert result["generated_at"] is None
-    assert result["ranking_config"]["lambda_requested"] is None
+    assert result["ranking_config"]["alpha_requested"] == 0.55
 
 
 def test_missing_pointer_is_not_found_without_active_pointer_lookup():
@@ -410,7 +410,7 @@ def test_modality_nullability_and_nonfinite_score_are_validated():
 
 def test_rows_must_share_ranking_parameters_and_publisher_generation_time():
     _, pointer, rows, _ = make_snapshot()
-    rows[1]["lambda_requested"] = 0.9
+    rows[1]["alpha_requested"] = 0.9
     with pytest.raises(InvalidSnapshot):
         read_hybrid_snapshot(Database(pointer, rows), 71)
 

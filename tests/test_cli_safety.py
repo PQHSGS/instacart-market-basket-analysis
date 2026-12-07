@@ -13,13 +13,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
+pytest.importorskip("pyspark")
+
 from scripts import compose_runner
+from src.common import runtime
 from src.common.runtime import redact_arguments, redact_sensitive_text, redact_uri, save_redacted_json
 from src.module2 import cli as module2
 from src.module3 import cli as module3
 from src.module3 import kafka_utils
 from src.module4 import cli as module4
 from src.module4 import tuning
+from src.module4.als import ALSParams
 from src.module4.sink_mongo import update_pair_readiness
 
 
@@ -150,8 +154,8 @@ def test_structured_evidence_redaction_preserves_values_and_does_not_mutate_inpu
 
 
 def install_module3(monkeypatch):
-    monkeypatch.setattr(module3, "git_revision", lambda *_: {"commit": "fixture", "dirty": False})
-    monkeypatch.setattr(module3, "code_digest", lambda: "fixture-digest")
+    monkeypatch.setattr(runtime, "git_revision", lambda *_: {"commit": "fixture", "dirty": False})
+    monkeypatch.setattr(runtime, "code_digest", lambda: "fixture-digest")
     monkeypatch.setattr(module3, "validate_kafka", lambda _: {"ok": True})
     monkeypatch.setattr(module3, "validate_mongo", lambda _: {"ok": True})
 
@@ -193,7 +197,7 @@ def test_mongo_validation_error_is_safe_and_client_is_closed(monkeypatch):
 
 
 def install_module4(monkeypatch):
-    monkeypatch.setattr(module4, "git_revision", lambda *_args, **_kwargs: {"commit": "fixture", "dirty": False})
+    monkeypatch.setattr(runtime, "git_revision", lambda *_args, **_kwargs: {"commit": "fixture", "dirty": False})
     monkeypatch.setattr(module4, "source_digest", lambda: "fixture-digest")
     monkeypatch.setattr(module4, "_runtime_metadata", lambda _: {})
     monkeypatch.setattr(module4, "read_inputs", lambda *_: {})
@@ -267,15 +271,17 @@ def test_module4_malformed_uri_redaction_does_not_raise():
 @pytest.mark.parametrize("phase", ["pilot", "full", "baseline"])
 def test_als_tuning_failure_evidence_is_sanitized(tmp_path, monkeypatch, phase):
     frame = MagicMock()
-    for method in ("persist", "cache", "select", "distinct", "join"):
+    for method in ("persist", "cache", "select", "distinct", "join", "where"):
         getattr(frame, method).return_value = frame
     frame.count.return_value = 1
     monkeypatch.setattr(tuning, "build_prior_interactions", lambda _: frame)
     monkeypatch.setattr(tuning, "_sample_users", lambda *_: frame)
+    monkeypatch.setattr(tuning, "_training_frame", lambda *_: frame)
+    monkeypatch.setattr(tuning, "popularity_products", lambda *_: frame)
     monkeypatch.setattr(tuning, "global_popularity", lambda *_: frame)
     monkeypatch.setattr(tuning, "personal_frequency", lambda *_: frame)
     monkeypatch.setattr(tuning, "_metric_summary", lambda *_: {})
-    monkeypatch.setattr(tuning, "_trial_grid", lambda _: [module4.ALSParams()])
+    monkeypatch.setattr(tuning, "_trial_grid", lambda _: [ALSParams()])
     monkeypatch.setattr(tuning, "recommend_top_k", lambda *_: frame)
     model = MagicMock()
     model.userFactors.count.return_value = model.itemFactors.count.return_value = 1
@@ -419,8 +425,9 @@ def test_stream_sink_callback_sanitizes_errors_before_spark_can_log_them(tmp_pat
     assert "connection refused" in formatted
 
 
-def test_module4_log_output_uses_shared_redaction(capsys):
-    module4._log(ERROR)
-    captured = capsys.readouterr()
-    assert "connection refused" in captured.out
-    assert_safe(captured.out + captured.err)
+def test_module4_log_output_uses_shared_redaction():
+    safe_error = module4.safe_error_text(RuntimeError(ERROR))
+    safe_text = module4.redact_sensitive_text(ERROR)
+    assert "connection refused" in safe_error
+    assert "connection refused" in safe_text
+    assert_safe(safe_error + "\n" + safe_text)

@@ -25,20 +25,11 @@ from src.module2.analytics import analyze
 from src.module2.config import Config as BatchConfig
 from src.module2.data import read_tables, validate
 from src.module2.fixtures import create_fixture
+from src.common.spark import hdfs_sha256, hdfs_write_json
 from src.module4.config import Config, session
-from src.module4.data import hdfs_sha256, read_inputs, validate_inputs, validate_source_receipts
+from src.module4.data import read_inputs, validate_inputs, validate_source_receipts
 from src.module4.graph import pagerank
 from src.module4.sink_mongo import validate_snapshot
-
-def _write_json_hdfs(spark, path: str, value: dict):
-    jvm = spark._jvm
-    location = jvm.org.apache.hadoop.fs.Path(path)
-    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-    stream = fs.create(location, False)
-    try:
-        stream.write(bytearray(json.dumps(value, sort_keys=True).encode("utf-8")))
-    finally:
-        stream.close()
 
 
 def _fixture_frames(spark):
@@ -105,9 +96,9 @@ def _prepare_fixture(spark, root: str):
         source_name = "products" if name == "products" else name
         sources[source_name] = {
             "rows": frame.count(),
-            "sha256": hdfs_sha256(spark, fs, parquet_files[0]),
+            "sha256": hdfs_sha256(spark, parquet_files[0].toString()),
         }
-    _write_json_hdfs(spark, f"{root}/curated/_sources.json", sources)
+    hdfs_write_json(spark, f"{root}/curated/_sources.json", sources)
     return sources
 
 
@@ -256,7 +247,7 @@ def run_runtime() -> int:
 
         vertices = spark.createDataFrame([(1,), (2,), (3,)], "id int")
         edges = spark.createDataFrame([(1, 2), (2, 1)], "src int, dst int")
-        ranks = pagerank(vertices, edges, backend="graphframes")
+        ranks = pagerank(vertices, edges)
         rank_rows = ranks.collect()
         if {row.id for row in rank_rows} != {1, 2, 3}:
             raise RuntimeError("GraphFrames PageRank lost an isolated catalog vertex")

@@ -5,7 +5,7 @@
 import pytest
 
 pyspark = pytest.importorskip("pyspark")
-from src.module4.als import ALSParams, fit_model, load_model, recommend_top_k, recommend_with_fallback, save_model
+from src.module4.als import ALSParams, fit_model, load_model, recommend_top_k, save_model
 from src.module4.config import Config, session
 from src.module4.data import build_prior_interactions, validate_inputs
 from src.module4.evaluation import evaluate_at_k, personal_frequency, ranking_metrics, recency_weighted_reorder
@@ -59,6 +59,8 @@ def test_validation_and_internal_split_are_leakage_safe(tables):
     assert split["summary"]["eligible_users"] == 1
     assert split["summary"]["order_sets_disjoint"] is True
     assert split["validation_truth"].collect()[0].ground_truth == [1, 3]
+    for key in ("training", "validation", "validation_truth"):
+        split[key].unpersist(blocking=False)
 
 
 def test_ranking_metrics_use_k_denominator_and_tie_break(spark):
@@ -91,6 +93,8 @@ def test_internal_holdout_preserves_exact_baskets_and_releases_owned_cache(spark
     assert {row.user_id: row.ground_truth for row in split["validation_truth"].collect()} == {
         1: [2, 3], 3: [5],
     }
+    for key in ("training", "validation", "validation_truth"):
+        split[key].unpersist(blocking=False)
     assert spark.sparkContext._jsc.getPersistentRDDs().size() == cache_before
     with pytest.raises(ValueError, match="official train order leaked"):
         make_internal_holdout(prior, spark.createDataFrame([(30,)], "order_id int"))
@@ -207,8 +211,6 @@ def test_metrics_reject_duplicate_predictions(spark, duplicate):
 
 
 def test_als_save_reload_seed_repeatability_and_cold_user_fallback(spark, tables, tmp_path):
-    from pyspark.sql import functions as F
-
     prior = tables["prior"].join(tables["orders"], "order_id")
     interactions = build_prior_interactions(prior)
     params = ALSParams(rank=2, max_iter=2)
@@ -231,8 +233,6 @@ def test_als_save_reload_seed_repeatability_and_cold_user_fallback(spark, tables
     ]
     assert [r.als_score for r in actual] == pytest.approx([r.als_score for r in expected], abs=1e-6)
     assert [(r.user_id, r.product_id) for r in replay] == [(r.user_id, r.product_id) for r in expected]
-    fallback = recommend_with_fallback(restored, users, interactions, 2)
-    assert fallback.where(F.col("user_id") == 99).count() == 2
     personal = personal_frequency(interactions, users, 3)
     assert personal.groupBy("user_id", "product_id").count().where("count > 1").count() == 0
     assert personal.where("user_id = 99").count() == 3

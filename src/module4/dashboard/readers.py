@@ -46,6 +46,12 @@ _POINTER_FIELDS = {
     "trend_content_sha256",
     "as_of_event_time",
     "algorithm_version",
+    "alpha_requested",
+    "beta_requested",
+    "gamma_requested",
+    "alpha_effective",
+    "beta_effective",
+    "gamma_effective",
     "mode",
     "reason",
     "input_content_sha256",
@@ -66,14 +72,20 @@ _ROW_FIELDS = {
     "product_name",
     "als_score",
     "trend_score",
+    "pagerank_score",
     "normalized_als_score",
+    "normalized_pagerank_score",
     "normalized_trend_score",
     "final_score",
     "rank",
     "from_als",
     "from_trend",
-    "lambda_requested",
-    "lambda_effective",
+    "alpha_requested",
+    "beta_requested",
+    "gamma_requested",
+    "alpha_effective",
+    "beta_effective",
+    "gamma_effective",
     "mode",
     "reason",
     "source_run_id",
@@ -227,6 +239,18 @@ def _validated_pointer(document: Any, user_id: int) -> _ValidatedPointer:
     for field in ("als_top_n", "trend_top_m", "output_top_k"):
         if type(document.get(field)) is not int or not 1 <= document[field] <= MAX_RECOMMENDATIONS:
             raise SnapshotNotReady(f"per-user readiness pointer {field} is invalid")
+    for field in (
+        "alpha_requested",
+        "beta_requested",
+        "gamma_requested",
+        "alpha_effective",
+        "beta_effective",
+        "gamma_effective",
+    ):
+        try:
+            normalized[field] = _finite_number(document.get(field), field, minimum=0.0, maximum=1.0)
+        except InvalidSnapshot as exc:
+            raise SnapshotNotReady(f"per-user readiness pointer {field} is invalid") from exc
     if expected_rows > document["output_top_k"]:
         raise SnapshotNotReady("per-user readiness pointer expected_rows exceeds output_top_k")
     try:
@@ -289,6 +313,12 @@ def _validate_rows(
         "serving_version": document["serving_version"],
         "algorithm_version": document["algorithm_version"],
         "user_id": user_id,
+        "alpha_requested": document["alpha_requested"],
+        "beta_requested": document["beta_requested"],
+        "gamma_requested": document["gamma_requested"],
+        "alpha_effective": document["alpha_effective"],
+        "beta_effective": document["beta_effective"],
+        "gamma_effective": document["gamma_effective"],
         "mode": document["mode"],
         "reason": document["reason"],
         "source_run_id": document["source_run_id"],
@@ -308,8 +338,6 @@ def _validate_rows(
     trend_scopes: set[str | None] = set()
     trend_starts: set[datetime | None] = set()
     generated_times: set[datetime] = set()
-    requested_lambdas: set[float] = set()
-    effective_lambdas: set[float] = set()
 
     for row in rows:
         if not isinstance(row, Mapping) or set(row) != _ROW_FIELDS:
@@ -367,14 +395,23 @@ def _validate_rows(
         elif trend_score is not None or normalized_trend != 0.0:
             raise InvalidSnapshot("trend score fields violate modality nullability")
         _finite_number(row.get("final_score"), "final_score", minimum=0.0, maximum=1.0)
-        requested_lambda = _finite_number(
-            row.get("lambda_requested"), "lambda_requested", minimum=0.0, maximum=1.0
+        pagerank_score = row.get("pagerank_score")
+        if pagerank_score is not None:
+            _finite_number(pagerank_score, "pagerank_score", minimum=0.0)
+        normalized_pagerank = _finite_number(
+            row.get("normalized_pagerank_score"), "normalized_pagerank_score", minimum=0.0, maximum=1.0
         )
-        effective_lambda = _finite_number(
-            row.get("lambda_effective"), "lambda_effective", minimum=0.0, maximum=1.0
-        )
-        requested_lambdas.add(requested_lambda)
-        effective_lambdas.add(effective_lambda)
+        if pagerank_score is None and normalized_pagerank != 0.0:
+            raise InvalidSnapshot("normalized_pagerank_score must be zero when pagerank_score is null")
+        for weight_field in (
+            "alpha_requested",
+            "beta_requested",
+            "gamma_requested",
+            "alpha_effective",
+            "beta_effective",
+            "gamma_effective",
+        ):
+            _finite_number(row.get(weight_field), weight_field, minimum=0.0, maximum=1.0)
         for field in ("als_top_n", "trend_top_m", "output_top_k"):
             if type(row.get(field)) is not int or not 1 <= row[field] <= MAX_RECOMMENDATIONS:
                 raise InvalidSnapshot(f"stored recommendation {field} is invalid")
@@ -409,18 +446,14 @@ def _validate_rows(
         normalized["trend_score"] = float(trend_score) if trend_score is not None else None
         normalized["normalized_als_score"] = normalized_als
         normalized["normalized_trend_score"] = normalized_trend
+        normalized["pagerank_score"] = float(pagerank_score) if pagerank_score is not None else None
+        normalized["normalized_pagerank_score"] = normalized_pagerank
         normalized["final_score"] = float(row["final_score"])
         validated.append(normalized)
 
     if sorted(ranks) != list(range(1, expected + 1)):
         raise InvalidSnapshot("stored recommendation ranks are not contiguous from 1")
-    if (
-        len(trend_scopes) != 1
-        or len(trend_starts) != 1
-        or len(generated_times) != 1
-        or len(requested_lambdas) != 1
-        or len(effective_lambdas) != 1
-    ):
+    if len(trend_scopes) != 1 or len(trend_starts) != 1 or len(generated_times) != 1:
         raise InvalidSnapshot("stored recommendation provenance differs across rows")
     if next(iter(generated_times)) != document["updated_at"]:
         raise InvalidSnapshot("stored recommendation generated_at differs from pointer updated_at")
@@ -689,8 +722,12 @@ def read_hybrid_snapshot(database: Any, user_id: int, *, max_time_ms: int = 5_00
         },
         "ranking_config": {
             "algorithm_version": pointer["algorithm_version"],
-            "lambda_requested": result_rows[0]["lambda_requested"] if result_rows else None,
-            "lambda_effective": result_rows[0]["lambda_effective"] if result_rows else None,
+            "alpha_requested": pointer["alpha_requested"],
+            "beta_requested": pointer["beta_requested"],
+            "gamma_requested": pointer["gamma_requested"],
+            "alpha_effective": pointer["alpha_effective"],
+            "beta_effective": pointer["beta_effective"],
+            "gamma_effective": pointer["gamma_effective"],
             "als_top_n": pointer["als_top_n"],
             "trend_top_m": pointer["trend_top_m"],
             "output_top_k": pointer["output_top_k"],
@@ -709,7 +746,9 @@ def read_hybrid_snapshot(database: Any, user_id: int, *, max_time_ms: int = 5_00
                     "from_trend",
                     "als_score",
                     "trend_score",
+                    "pagerank_score",
                     "normalized_als_score",
+                    "normalized_pagerank_score",
                     "normalized_trend_score",
                     "final_score",
                 )
@@ -765,46 +804,6 @@ def _trend_selection_index_name(collection: Any) -> str:
     raise TrendSnapshotIndexUnavailable("the finalized trend selection index is not provisioned")
 
 
-class _TrendCursorAdapter:
-    """Close the cursor while passing C5's sort and limit through unchanged."""
-
-    def __init__(self, cursor: Any) -> None:
-        self._cursor = cursor
-
-    def sort(self, keys: list[tuple[str, int]]) -> _TrendCursorAdapter:
-        self._cursor.sort(keys)
-        return self
-
-    def limit(self, value: int) -> _TrendCursorAdapter:
-        self._cursor.limit(value)
-        return self
-
-    def __iter__(self):
-        try:
-            yield from self._cursor
-        finally:
-            _close_cursor(self._cursor)
-
-    def close(self) -> None:
-        _close_cursor(self._cursor)
-
-
-class _IndexedTrendCollectionAdapter:
-    """Add the verified supporting index hint without changing C5's logical query."""
-
-    name = BUNDLE_COLLECTION_NAME
-
-    def __init__(self, collection: Any, index_name: str, max_time_ms: int) -> None:
-        self._collection = collection
-        self._index_name = index_name
-        self._max_time_ms = max_time_ms
-
-    def find(self, query: Mapping[str, Any]) -> _TrendCursorAdapter:
-        cursor = self._collection.find(query, max_time_ms=self._max_time_ms)
-        cursor = cursor.hint(self._index_name)
-        return _TrendCursorAdapter(cursor)
-
-
 def read_trend_snapshot(
     database: Any,
     *,
@@ -823,10 +822,12 @@ def read_trend_snapshot(
         collection = database[TREND_BUNDLE_COLLECTION]
         index_name = _trend_selection_index_name(collection)
         return read_verified_trend_snapshot(
-            _IndexedTrendCollectionAdapter(collection, index_name, max_time_ms),
+            collection,
             source_namespace=source_namespace,
             as_of_event_time=as_of_event_time,
             max_event_age=age,
+            hint=index_name,
+            max_time_ms=max_time_ms,
         )
     except (
         TrendSnapshotRequestError,

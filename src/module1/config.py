@@ -7,11 +7,24 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import re
 
 from ..common.runtime import REPOSITORY_ROOT, config_section, read_yaml_mapping
 
 INT32_MAX = 2**31 - 1
 PARQUET_COMPRESSION = "zstd"
+ORDER_HOUR_INTEGER = re.compile(r"[0-9]{1,2}\Z")
+RAW_COLUMNS = {
+    "orders": (
+        "order_id", "user_id", "eval_set", "order_number", "order_dow",
+        "order_hour_of_day", "days_since_prior_order",
+    ),
+    "order_products__prior": ("order_id", "product_id", "add_to_cart_order", "reordered"),
+    "order_products__train": ("order_id", "product_id", "add_to_cart_order", "reordered"),
+    "products": ("product_id", "product_name", "aisle_id", "department_id"),
+    "aisles": ("aisle_id", "aisle"),
+    "departments": ("department_id", "department"),
+}
 
 
 def validate_cart_position_range(minimum: int, maximum: int) -> tuple[int, int]:
@@ -144,7 +157,11 @@ class SyntheticConfig:
             if scatter_window_weeks is not None
             else int(section["scatter_weeks"])
         )
-        resolved_time_mode = time_mode if time_mode is not None else str(section["time_mode"])
+        resolved_time_mode = (
+            time_mode
+            if time_mode is not None
+            else (str(section["time_mode"]) if scenario is None else None)
+        )
         delta_cfg = section.get("delta_sampler")
         config = cls.from_scenario(
             resolved_scenario,

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+import json
 from pathlib import Path
 from typing import Any
+
+from .runtime import safe_error_text
 
 
 
@@ -45,6 +49,7 @@ def build_session(
     total_cores: int | None = None,
     executor_memory: str | None = None,
     executor_cores: int | None = None,
+    driver_memory: str | None = None,
     controlled_benchmarks: bool = False,
 ):
     """Create a SparkSession that satisfies the project-wide invariants.
@@ -84,6 +89,8 @@ def build_session(
     builder = builder.config(
         "spark.executor.cores", str(executor_cores if executor_cores is not None else 2)
     )
+    if driver_memory is not None:
+        builder = builder.config("spark.driver.memory", driver_memory)
     builder = builder.config("spark.dynamicAllocation.enabled", "false")
     builder = builder.config("spark.eventLog.enabled", "true" if event_dir else "false")
     if event_dir:
@@ -106,3 +113,87 @@ def build_session(
     spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
     return spark
+
+
+def spark_conf_summary(spark: Any) -> dict[str, str]:
+    """Extract the non-sensitive Spark configuration fields recorded in run reports."""
+    prefixes = (
+        "spark.sql.",
+        "spark.executor.",
+        "spark.driver.memory",
+        "spark.cores.",
+        "spark.master",
+    )
+    return {
+        key: value
+        for key, value in spark.sparkContext.getConf().getAll()
+        if key.startswith(prefixes)
+    }
+
+
+def stop_spark_safely(spark: Any) -> str | None:
+    """Stop a SparkSession if present, returning a redacted error string on failure."""
+    if spark is None:
+        return None
+    try:
+        spark.stop()
+        return None
+    except Exception as exc:
+        return safe_error_text(exc)
+
+
+def hdfs_exists(spark: Any, path: str) -> bool:
+    """Return True when ``path`` exists on the active Spark Hadoop filesystem."""
+    location = spark._jvm.org.apache.hadoop.fs.Path(path)
+    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+    return bool(fs.exists(location))
+
+
+def hdfs_read_json(spark: Any, path: str) -> dict[str, Any]:
+    """Read a UTF-8 JSON object from HDFS or local filesystem via Hadoop FS."""
+    jvm = spark._jvm
+    location = jvm.org.apache.hadoop.fs.Path(path)
+    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+    stream = fs.open(location)
+    try:
+        payload = stream.readAllBytes()
+    finally:
+        stream.close()
+    data = json.loads(bytes(payload).decode("utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"Expected JSON object at {path}")
+    return data
+
+
+def hdfs_write_json(spark: Any, path: str, value: Mapping[str, Any], *, overwrite: bool = False) -> None:
+    """Write a canonical UTF-8 JSON mapping to HDFS or local filesystem via Hadoop FS."""
+    jvm = spark._jvm
+    location = jvm.org.apache.hadoop.fs.Path(path)
+    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+    if not overwrite and fs.exists(location):
+        raise FileExistsError(f"Refusing to overwrite JSON artifact: {path}")
+    stream = fs.create(location, overwrite)
+    try:
+        stream.write(bytearray(json.dumps(dict(value), sort_keys=True).encode("utf-8")))
+    finally:
+        stream.close()
+
+
+def hdfs_sha256(spark: Any, path: str) -> str:
+    """Compute the SHA-256 hex digest of an HDFS file inside the JVM without copying bytes to Python."""
+    jvm = spark._jvm
+    location = jvm.org.apache.hadoop.fs.Path(path)
+    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+    stream = fs.open(location)
+    try:
+        return str(jvm.org.apache.commons.codec.digest.DigestUtils.sha256Hex(stream))
+    finally:
+        stream.close()
+
+
+def hdfs_size_bytes(spark: Any, path: str) -> int:
+    """Return total byte length for a file or directory on HDFS."""
+    jvm = spark._jvm
+    location = jvm.org.apache.hadoop.fs.Path(path)
+    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+    return int(fs.getContentSummary(location).getLength())

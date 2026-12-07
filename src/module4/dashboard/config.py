@@ -63,9 +63,15 @@ class ApiConfig:
         ):
             if type(value) is not int or not 1 <= value <= 60_000:
                 raise ValueError(f"{name} must be an integer between 1 and 60000")
-        if not isinstance(self.application_root, (str, Path)) or not str(self.application_root).strip():
+        if isinstance(self.application_root, str):
+            if not self.application_root.strip():
+                raise ValueError("MODULE4D_APP_ROOT must be a configured application root")
+        elif not isinstance(self.application_root, Path):
             raise ValueError("MODULE4D_APP_ROOT must be a configured application root")
-        object.__setattr__(self, "application_root", Path(self.application_root).expanduser().resolve())
+
+    @property
+    def resolved_application_root(self) -> Path:
+        return Path(self.application_root).expanduser().resolve()
 
     @classmethod
     def from_environment(cls) -> ApiConfig:

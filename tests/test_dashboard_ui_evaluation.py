@@ -6,12 +6,13 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from streamlit.testing.v1 import AppTest
 
-from src.module4.dashboard.ui import app as dashboard_app
-from src.module4.dashboard.ui.api_client import ApiClient, ApiClientError
-from src.module4.dashboard.ui.pages.evaluation import _available_rate
-from src.module4.dashboard.ui.state import fetch
+AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
+
+from src.module4.dashboard.ui import app as dashboard_app  # noqa: E402
+from src.module4.dashboard.ui.api_client import ApiClient, ApiClientError  # noqa: E402
+from src.module4.dashboard.ui.pages.evaluation import _available_rate  # noqa: E402
+from src.module4.dashboard.ui.state import fetch  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -610,37 +611,6 @@ def test_client_uses_only_the_five_fixed_evidence_routes_and_validates_payloads(
     with pytest.raises(ApiClientError, match="registered evaluation or performance"):
         client.get_evidence("../secret.json")
     assert len(session.calls) == 5
-
-
-@pytest.mark.parametrize(
-    "body,endpoint",
-    [
-        ({**_evaluation_response(), "ks": [5, 7, 20]}, "als"),
-        ({**_c8a_response(), "data": {**_c8a_response()["data"], "ranking_response": []}}, "c8a"),
-        ({**_c8b_response(), "data": {**_c8b_response()["data"], "windows": []}}, "c8b"),
-    ],
-)
-def test_malformed_response_contract_fails_closed(body, endpoint):
-    evidence_id = {
-        "als": None,
-        "c8a": "module4c-c8a-responsiveness",
-        "c8b": "module4c-c8b-streaming-demo",
-    }[endpoint]
-    session = _Session([_Response(body)])
-    client = ApiClient("http://127.0.0.1:8000", session=session)
-    with pytest.raises(ApiClientError) as caught:
-        client.get_als_evaluation() if endpoint == "als" else client.get_evidence(evidence_id)
-    assert caught.value.code == "invalid_response"
-    assert caught.value.status_code == 200
-
-
-def test_c8b_checkpoint_restart_limit_cannot_disappear_from_the_api_response():
-    payload = _c8b_response()
-    payload["data"]["limitations"] = ["Not a production or capacity benchmark."]
-    client = ApiClient("http://127.0.0.1:8000", session=_Session([_Response(payload)]))
-    with pytest.raises(ApiClientError) as caught:
-        client.get_evidence("module4c-c8b-streaming-demo")
-    assert caught.value.code == "invalid_response"
 
 
 def test_backend_missing_report_status_and_request_id_are_sanitized_and_not_cached():

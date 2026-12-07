@@ -159,7 +159,7 @@ def test_valid_empty_hybrid_snapshot_is_http_200_with_reason():
     assert response.json()["recommendations"] == []
     assert response.json()["recommendation_count"] == 0
     assert response.json()["reason"]
-    assert response.json()["ranking_config"]["lambda_requested"] is None
+    assert response.json()["ranking_config"]["alpha_requested"] == 0.55
 
 
 @pytest.mark.parametrize(
@@ -355,9 +355,17 @@ def test_openapi_is_get_only_for_d1a_and_has_no_wildcard_cors():
         schema = client.get("/openapi.json").json()
         health = client.get("/health")
     assert set(schema["paths"]) == {
-        "/health", "/api/v1/recommendations/{user_id}",
-        "/api/v1/als/recommendations/{user_id}", "/api/v1/trends",
+        "/health",
+        "/api/v1/recommendations/{user_id}",
+        "/api/v1/als/recommendations/{user_id}",
+        "/api/v1/trends",
         "/api/v1/streaming/metrics",
+        "/api/v1/batch/products",
+        "/api/v1/batch/departments",
+        "/api/v1/analytics/orders-distribution",
+        "/api/v1/evaluation/als",
+        "/api/v1/evidence",
+        "/api/v1/evidence/{evidence_id}",
     }
     assert all(set(item) == {"get"} for item in schema["paths"].values())
     assert "Access-Control-Allow-Origin" not in health.headers

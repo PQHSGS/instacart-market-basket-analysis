@@ -145,7 +145,7 @@ guarantees are per window, not a transaction over every window in a microbatch.
 
 Historical notes report two-process checkpoint continuation for the legacy
 stream, but their original recovery report/logs are not included here. The
-retained [C8B receipt](../src/module4/dashboard/assets/c8b-receipt.json) records
+retained [C8B receipt](assets/c8b-receipt.json) records
 bounded event reconciliation and bundle/Hybrid publication; it explicitly did
 not exercise Spark checkpoint restart. It cannot replace the missing legacy
 recovery evidence or prove recovery during bundle publication on current source.

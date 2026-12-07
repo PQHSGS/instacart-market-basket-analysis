@@ -114,18 +114,15 @@ wiring; changing a value there does not necessarily change a standalone CLI.
 |---|---|
 | Module 1 and standalone Module 2/3/4 CLIs | Module-specific arguments and `Config` defaults; supported root, master and MongoDB settings also read environment variables. Explicit options take precedence for those settings. They do not load every pipeline YAML field. |
 | Module 4 ALS tuning | [`tuning.py`](src/module4/tuning.py) reads local `models.als` fit parameters for the first trial candidate. CLI arguments still control trial and pilot limits; YAML `max_trials` alone does not set the standalone CLI budget. |
-| Hybrid serving CLI | Uses `HybridRankingConfig(lambda_weight=...)`, default lambda 0.7 and graph weight zero. It does not call `from_pipeline_config()`. |
-| Kubernetes tasks | [`config.py`](scripts/k8s/config.py) loads operational settings and forwards selected synthesis, model and streaming values. Job manifests still own CPU/memory allocations; YAML window/trigger declarations are not forwarded. |
+| Hybrid serving CLI | Uses `HybridRankingConfig.from_pipeline_config()` from `config/pipeline.yaml` (default `alpha=0.5`, `beta=0.2`, `gamma=0.3`, `output_top_k=20`). Explicit `--alpha`, `--beta`, `--gamma`, and `--output-top-k` flags override YAML. |
+| Kubernetes tasks | [`config.py`](scripts/k8s/config.py) loads operational settings, synthesis/model/streaming parameters, and timeouts from `config/pipeline.yaml`. Job manifests own container CPU/memory allocations. |
 
-Standalone streaming defaults are 30-minute short counts within 120-minute
+Streaming defaults live in [`config/pipeline.yaml`](config/pipeline.yaml) (loaded by `Config.from_pipeline_config()`): 30-minute short counts within 120-minute
 windows, a five-minute slide, a ten-minute watermark, and a ten-second trigger.
 Results are finalized-window rankings, not an open-window leaderboard.
 
-The default Hybrid CLI blends normalized ALS and trend scores. Missing-source
-and cold-user rules determine the effective blend and candidate set. The pure
-ranker also supports an explicitly supplied three-way configuration with
-PageRank, but YAML weights do not activate that path in the serving CLI.
-See [Hybrid contracts](docs/module4-plan.md#module4c-spec).
+The default Hybrid CLI blends normalized ALS, PageRank, and Trend scores using `(alpha, beta, gamma)`. Missing-source
+and cold-user rules determine the effective blend and candidate set. See [Hybrid contracts](docs/module4-plan.md#module4c-spec).
 
 Kubernetes task-level receipt reuse follows `execution.resume_policy`;
 `enabled` and `strict` currently permit reuse, while `disabled` bypasses it.

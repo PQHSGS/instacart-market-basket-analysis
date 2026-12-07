@@ -1,16 +1,16 @@
 """Read and validate one immutable Module 3 trending-window bundle."""
 
 from __future__ import annotations
-from ...common.runtime import positive_int
 
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import math
-import re
 from numbers import Real
+import re
 from typing import Any
 
+from ...common.runtime import aware_utc, positive_int, stored_utc
 from src.module3.trend_bundle import (
     BUNDLE_COLLECTION_NAME,
     BUNDLE_SCHEMA_VERSION,
@@ -69,7 +69,7 @@ class TrendSnapshotReadResult:
 
     @property
     def trend_snapshot(self) -> TrendSnapshot:
-        """Return the existing C1-C2 input type without changing trend scores."""
+        """Return the C1-C2 input type without changing trend scores."""
         return TrendSnapshot(
             available=self.available,
             rows=self.trend_recommendations if self.available else (),
@@ -79,33 +79,10 @@ class TrendSnapshotReadResult:
         )
 
 
-def _required_aware_utc(value: Any, field: str) -> datetime:
-    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
-        raise TrendSnapshotRequestError(f"{field} must be a timezone-aware datetime")
-    try:
-        return value.astimezone(timezone.utc)
-    except (OverflowError, ValueError) as exc:
-        raise TrendSnapshotRequestError(f"{field} must be a valid timezone-aware datetime") from exc
-
-
-def _stored_bson_utc(value: Any, field: str) -> datetime:
-    if not isinstance(value, datetime):
-        raise TrendSnapshotIntegrityError(f"{field} must be a BSON datetime")
-    try:
-        if value.tzinfo is None or value.utcoffset() is None:
-            # PyMongo's default BSON decoder returns naive datetimes as UTC.
-            # Attach UTC directly; never route them through the host timezone.
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
-    except (OverflowError, ValueError) as exc:
-        raise TrendSnapshotIntegrityError(f"{field} is not a valid UTC instant") from exc
-
-
 def _validate_hash(value: Any, field: str) -> str:
     if not isinstance(value, str) or _SHA256_PATTERN.fullmatch(value) is None:
         raise TrendSnapshotIntegrityError(f"{field} must be a lowercase hexadecimal SHA-256 digest")
     return value
-
 
 
 def _validate_document(
@@ -122,22 +99,16 @@ def _validate_document(
         raise TrendSnapshotIntegrityError("bundle schema_version is unsupported")
 
     try:
-        source_namespace = validate_namespace(
-            document.get("source_namespace"), "source_namespace", maximum=256
-        )
-        source_scope = validate_namespace(
-            document.get("source_scope"), "source_scope", maximum=128
-        )
+        source_namespace = validate_namespace(document.get("source_namespace"), "source_namespace", maximum=256)
+        source_scope = validate_namespace(document.get("source_scope"), "source_scope", maximum=128)
     except (TypeError, ValueError) as exc:
         raise TrendSnapshotIntegrityError(str(exc)) from exc
     if source_namespace != requested_namespace:
         raise TrendSnapshotIntegrityError("selected bundle source_namespace does not match the request")
 
     try:
-        window_start, _start_iso = canonical_window_datetime(
-            document.get("window_start"), "window_start"
-        )
-        window_end, _end_iso = canonical_window_datetime(document.get("window_end"), "window_end")
+        window_start, _ = canonical_window_datetime(document.get("window_start"), "window_start")
+        window_end, _ = canonical_window_datetime(document.get("window_end"), "window_end")
     except (TypeError, ValueError, OverflowError) as exc:
         raise TrendSnapshotIntegrityError(f"bundle window timestamp is invalid: {exc}") from exc
     if window_start >= window_end:
@@ -166,9 +137,7 @@ def _validate_document(
         if not isinstance(item, Mapping):
             raise TrendSnapshotIntegrityError(f"items[{position - 1}] must be a document")
         if set(item) != _ITEM_FIELDS:
-            raise TrendSnapshotIntegrityError(
-                f"items[{position - 1}] must contain exactly the C4A item fields"
-            )
+            raise TrendSnapshotIntegrityError(f"items[{position - 1}] must contain exactly the C4A item fields")
 
         product_id = positive_int(item.get("product_id"), "product_id", error=TrendSnapshotIntegrityError)
         rank = positive_int(item.get("trend_rank"), "trend_rank", error=TrendSnapshotIntegrityError)
@@ -177,50 +146,37 @@ def _validate_document(
         product_ids.add(product_id)
         ranks.append(rank)
 
-        purchase_count_30m = item.get("purchase_count_30m")
-        purchase_count_120m = item.get("purchase_count_120m")
-        if type(purchase_count_30m) is not int or purchase_count_30m < 0:
+        c30 = item.get("purchase_count_30m")
+        c120 = item.get("purchase_count_120m")
+        if type(c30) is not int or c30 < 0:
             raise TrendSnapshotIntegrityError("purchase_count_30m must be a nonnegative integer")
-        if type(purchase_count_120m) is not int or purchase_count_120m < 0:
+        if type(c120) is not int or c120 < 0:
             raise TrendSnapshotIntegrityError("purchase_count_120m must be a nonnegative integer")
-        if purchase_count_30m > purchase_count_120m:
-            raise TrendSnapshotIntegrityError(
-                "purchase_count_30m cannot exceed purchase_count_120m"
-            )
+        if c30 > c120:
+            raise TrendSnapshotIntegrityError("purchase_count_30m cannot exceed purchase_count_120m")
 
         trend_score = item.get("trend_score")
         if type(trend_score) is not float or not isinstance(trend_score, Real):
             raise TrendSnapshotIntegrityError("trend_score must be a stored finite float")
         if not math.isfinite(trend_score) or not 0.0 <= trend_score <= 1.0:
             raise TrendSnapshotIntegrityError("trend_score must be finite and within [0, 1]")
-        recommendations.append(
-            TrendRecommendation(
-                product_id=product_id,
-                trend_score=trend_score,
-                trend_rank=rank,
-            )
-        )
+        recommendations.append(TrendRecommendation(product_id=product_id, trend_score=trend_score, trend_rank=rank))
 
     if ranks != list(range(1, len(items) + 1)):
         raise TrendSnapshotIntegrityError("items must be ordered by contiguous ranks starting at 1")
 
     config_hash = _validate_hash(document.get("config_hash"), "config_hash")
     content_sha256 = _validate_hash(document.get("content_sha256"), "content_sha256")
-    published_at = _stored_bson_utc(document.get("published_at"), "published_at")
+    published_at = stored_utc(document.get("published_at"), "published_at", error=TrendSnapshotIntegrityError)
     expires_at = None
     if "expires_at" in document:
-        expires_at = _stored_bson_utc(document["expires_at"], "expires_at")
+        expires_at = stored_utc(document["expires_at"], "expires_at", error=TrendSnapshotIntegrityError)
         if expires_at <= published_at:
             raise TrendSnapshotIntegrityError("expires_at must be later than published_at")
 
     try:
         rebuilt = build_document(
-            {
-                "window_start": window_start,
-                "window_end": window_end,
-                "items": items,
-                "_row_count": row_count,
-            },
+            {"window_start": window_start, "window_end": window_end, "items": items, "_row_count": row_count},
             source_namespace=source_namespace,
             source_scope=source_scope,
             top_k=top_k,
@@ -282,77 +238,67 @@ def read_verified_trend_snapshot(
     as_of_event_time: datetime,
     max_event_age: timedelta | None = None,
     processing_time_utc: datetime | None = None,
+    hint: str | None = None,
+    max_time_ms: int | None = None,
 ) -> TrendSnapshotReadResult:
-    """Read the newest complete C4A bundle eligible at an event-time instant.
-
-    The collection is supplied by the caller and is only queried. BSON's
-    millisecond date resolution is accounted for when encoding the as-of bound.
-    An optional ``max_event_age`` is an explicit event-time policy; it is
-    independent of processing-time TTL expiry.
-    """
+    """Read the newest complete C4A bundle eligible at an event-time instant."""
     try:
         namespace = validate_namespace(source_namespace, "source_namespace", maximum=256)
     except (TypeError, ValueError) as exc:
         raise TrendSnapshotRequestError(str(exc)) from exc
 
-    collection_name = getattr(collection, "name", None)
+    try:
+        collection_name = collection.name
+    except AttributeError:
+        collection_name = None
     if collection_name is not None and collection_name != BUNDLE_COLLECTION_NAME:
         raise TrendSnapshotRequestError(f"collection must be {BUNDLE_COLLECTION_NAME!r}")
-    if not callable(getattr(collection, "find", None)):
+    try:
+        find_op = collection.find
+    except AttributeError as exc:
+        raise TrendSnapshotRequestError("collection must provide a find operation") from exc
+    if not callable(find_op):
         raise TrendSnapshotRequestError("collection must provide a find operation")
 
-    event_time = _required_aware_utc(as_of_event_time, "as_of_event_time")
-    if max_event_age is not None and (
-        not isinstance(max_event_age, timedelta) or max_event_age < timedelta(0)
-    ):
+    event_time = aware_utc(as_of_event_time, "as_of_event_time", error=TrendSnapshotRequestError)
+    if max_event_age is not None and (not isinstance(max_event_age, timedelta) or max_event_age < timedelta(0)):
         raise TrendSnapshotRequestError("max_event_age must be a nonnegative timedelta or None")
-    if processing_time_utc is None:
-        processing_time = datetime.now(timezone.utc)
-    else:
-        processing_time = _required_aware_utc(processing_time_utc, "processing_time_utc")
+    processing_time = (
+        datetime.now(timezone.utc)
+        if processing_time_utc is None
+        else aware_utc(processing_time_utc, "processing_time_utc", error=TrendSnapshotRequestError)
+    )
 
-    # C4A windows are millisecond-aligned. Flooring the as-of query bound to a
-    # BSON millisecond includes every eligible stored instant while excluding
-    # the next millisecond; the exact Python boundary is checked after reading.
     query_cutoff = event_time.replace(microsecond=(event_time.microsecond // 1000) * 1000)
-    query = {
-        "source_namespace": namespace,
-        "window_end": {"$lte": query_cutoff},
-    }
+    query = {"source_namespace": namespace, "window_end": {"$lte": query_cutoff}}
+    cursor = None
     try:
-        cursor = collection.find(query).sort([("window_end", -1)]).limit(1)
+        cursor = collection.find(query, max_time_ms=max_time_ms) if max_time_ms is not None else collection.find(query)
+        if hint is not None:
+            cursor = cursor.hint(hint)
+        cursor = cursor.sort([("window_end", -1)]).limit(1)
         document = next(iter(cursor), None)
     except Exception as exc:
         raise TrendSnapshotQueryError("failed to read the latest atomic trend bundle") from exc
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
 
     if document is None:
-        return _unavailable_result(
-            status="missing",
-            reason="no_matching_snapshot",
-            source_namespace=namespace,
-        )
+        return _unavailable_result(status="missing", reason="no_matching_snapshot", source_namespace=namespace)
 
-    metadata = _validate_document(
-        document,
-        requested_namespace=namespace,
-        as_of_event_time=event_time,
-    )
-
+    metadata = _validate_document(document, requested_namespace=namespace, as_of_event_time=event_time)
     expires_at = metadata["expires_at"]
     if expires_at is not None and expires_at <= processing_time:
         return _unavailable_result(
-            status="expired",
-            reason="snapshot_expired",
-            source_namespace=namespace,
-            metadata=metadata,
+            status="expired", reason="snapshot_expired", source_namespace=namespace, metadata=metadata
         )
-
     if max_event_age is not None and event_time - metadata["window_end"] > max_event_age:
         return _unavailable_result(
-            status="stale",
-            reason="snapshot_event_time_stale",
-            source_namespace=namespace,
-            metadata=metadata,
+            status="stale", reason="snapshot_event_time_stale", source_namespace=namespace, metadata=metadata
         )
 
     return TrendSnapshotReadResult(

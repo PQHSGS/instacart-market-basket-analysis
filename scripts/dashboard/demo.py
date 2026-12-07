@@ -115,7 +115,8 @@ def create_environment_file(path: Path) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as output:
         output.writelines(f"{key}={value}\n" for key, value in values.items())
-    path.chmod(0o600)
+    if os.name != "nt":
+        path.chmod(0o600)
 
 
 def stop_demo(run_id: str, env_file: Path | None = None) -> None:

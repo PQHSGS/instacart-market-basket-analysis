@@ -38,14 +38,14 @@ RUN python3 -m pip check \
     && python3 -c "import pymongo; assert pymongo.version == '4.11.3', pymongo.version"
 
 COPY pyproject.toml /workspace/pyproject.toml
+COPY config/pipeline.yaml /workspace/config/pipeline.yaml
+COPY docs/assets/ /workspace/docs/assets/
 COPY src/ /workspace/src/
 COPY tests/ /workspace/tests/
 COPY scripts/dashboard/__init__.py /workspace/scripts/dashboard/__init__.py
 COPY scripts/dashboard/api_validation.py /workspace/scripts/dashboard/api_validation.py
 COPY scripts/dashboard/demo_fixture.py /workspace/scripts/dashboard/demo_fixture.py
 COPY scripts/dashboard/demo_validate.py /workspace/scripts/dashboard/demo_validate.py
-COPY scripts/experiments/module4c_responsiveness.py /workspace/scripts/experiments/module4c_responsiveness.py
-COPY scripts/experiments/module4c_streaming_demo.py /workspace/scripts/experiments/module4c_streaming_demo.py
 ENV PYTHONPATH=/workspace
 
 # The image is exercised with explicit test commands by the validation script.
@@ -78,6 +78,7 @@ RUN python /tmp/write-python-environment.py
 COPY src/__init__.py ./src/__init__.py
 COPY src/module4/__init__.py ./src/module4/__init__.py
 COPY src/module4/dashboard/__init__.py ./src/module4/dashboard/__init__.py
+COPY src/module4/dashboard/schemas.py ./src/module4/dashboard/schemas.py
 COPY src/module4/dashboard/ui ./src/module4/dashboard/ui
 COPY src/module3/__init__.py src/module3/metrics.py ./src/module3/
 
@@ -128,11 +129,14 @@ COPY src/common/ /workspace/src/common/
 COPY src/module3/__init__.py /workspace/src/module3/__init__.py
 COPY src/module3/config.py /workspace/src/module3/config.py
 COPY src/module3/trend_bundle.py /workspace/src/module3/trend_bundle.py
+COPY src/module3/trend_bundle_schema.py /workspace/src/module3/trend_bundle_schema.py
 COPY src/module3/metrics.py /workspace/src/module3/metrics.py
 COPY src/module4/ /workspace/src/module4/
 
 # These files are part of the established Module 4 provenance digest. Keep
 # their paths and bytes intact even though the API does not execute the CLIs.
+COPY config/pipeline.yaml /workspace/config/pipeline.yaml
+COPY docs/assets/ /workspace/docs/assets/
 COPY scripts/module4.py /workspace/scripts/module4.py
 COPY scripts/module4_smoke.py /workspace/scripts/module4_smoke.py
 COPY Dockerfile /workspace/Dockerfile
@@ -171,6 +175,7 @@ COPY pyproject.toml /workspace/pyproject.toml
 COPY Dockerfile /workspace/Dockerfile
 COPY compose.yaml /workspace/compose.yaml
 COPY config/pipeline.yaml /workspace/config/pipeline.yaml
+COPY docs/assets/ /workspace/docs/assets/
 ENV IT4931_PIPELINE_CONFIG=/workspace/config/pipeline.yaml
 COPY requirements.txt requirements-dev.txt /workspace/
 COPY scripts/k8s/write_python_environment.py /tmp/write-python-environment.py

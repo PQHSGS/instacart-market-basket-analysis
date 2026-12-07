@@ -11,9 +11,15 @@ import os
 from pathlib import Path
 import re
 
-# Re-exported so `from .config import parse_bool` keeps working for callers
-# that treat the Module 3 configuration module as the owner of the flag.
-from ..common.runtime import env_int, finite_number, parse_bool, positive_int
+from ..common.runtime import (
+    REPOSITORY_ROOT,
+    config_section,
+    env_int,
+    finite_number,
+    parse_bool,
+    positive_int,
+    read_yaml_mapping,
+)
 
 DEFAULT_TOPIC = "instacart-purchase-events"
 DEFAULT_MONGO_TOP_K = 20
@@ -103,9 +109,6 @@ class Config:
     mongo_collection: str = "realtime_trending"
     mongo_top_k_per_window: int = DEFAULT_MONGO_TOP_K
     ttl_seconds: int = DEFAULT_TTL_SECONDS
-    checkpoint_dir: str = "checkpoint"
-    # Kept in the public config/report schema. Actual checkpoint paths are
-    # owned by run_stream(checkpoint_root=...) and ensure_checkpoint().
 
     # Optional immutable finalized-window bundle publication.
     publish_trend_bundles: bool = False
@@ -178,6 +181,20 @@ class Config:
                     "mongo_top_k_per_window must be an integer between 1 and "
                     f"{MAX_TREND_BUNDLE_TOP_K} when trend bundle publication is enabled"
                 )
+
+    @classmethod
+    def from_pipeline_config(cls, path: Path | None = None, **overrides) -> "Config":
+        """Load streaming window and trigger defaults from config/pipeline.yaml."""
+        yaml_path = path if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
+        section = config_section(read_yaml_mapping(yaml_path), "streaming")
+        yaml_values: dict[str, object] = {}
+        for key in ("window_short", "window_long", "slide", "watermark", "trigger_interval"):
+            if key in section:
+                yaml_values[key] = str(section[key])
+        if "mongo_top_k" in section:
+            yaml_values["mongo_top_k_per_window"] = int(section["mongo_top_k"])
+        yaml_values.update(overrides)
+        return cls.environment(**yaml_values)
 
     @classmethod
     def environment(cls, **overrides) -> "Config":

@@ -45,18 +45,14 @@ is not a successful hosted or live run of the current source.
 
 The full `docs/evidence/` archive is absent from this checkout. The runbooks identify missing historical records explicitly; no archive has
 been recreated. The application retains five bounded artifacts with their original
-provenance in [`src/module4/dashboard/assets/`](../src/module4/dashboard/assets/):
+provenance in [`docs/assets/`](assets/):
 
 | Artifact | Recorded scope |
 |---|---|
-| [Batch analytics](../src/module4/dashboard/assets/analytics.json) | Historical product, department and order aggregates. |
-| [Batch benchmark receipt](../src/module4/dashboard/assets/current-hardening-2026-10-03.json) | Historical single-host data, generation and performance scope. |
-| [ALS evaluation](../src/module4/dashboard/assets/evaluation.json) | Official-train cohorts and baseline comparisons. |
-| [Hybrid responsiveness receipt](../src/module4/dashboard/assets/c8a-receipt.json) | Controlled synthetic ranking response; no accuracy result. |
-| [Streaming demonstration receipt](../src/module4/dashboard/assets/c8b-receipt.json) | Bounded event/bundle reconciliation, with recovery and cleanup limitations. |
+| [Batch analytics](assets/analytics.json) | Historical product, department and order aggregates. |
+| [Batch benchmark receipt](assets/current-hardening-2026-10-03.json) | Historical single-host data, generation and performance scope. |
+| [ALS evaluation](assets/evaluation.json) | Official-train cohorts and baseline comparisons. |
+| [Hybrid responsiveness receipt](assets/c8a-receipt.json) | Controlled synthetic ranking response; no accuracy result. |
+| [Streaming demonstration receipt](assets/c8b-receipt.json) | Bounded event/bundle reconciliation, with recovery and cleanup limitations. |
 
-The [historical style regression comparison](style-regression-validation.md)
-preserves a **NOT FULLY VERIFIED** assessment, unexplained browser assertions,
-and uncertainty about earlier persistent-volume effects. Its raw local
-artifacts are not included here. Neither that narrative nor the five curated
-artifacts replaces fresh end-to-end acceptance evidence.
+These five curated historical artifacts do not replace fresh end-to-end acceptance evidence.

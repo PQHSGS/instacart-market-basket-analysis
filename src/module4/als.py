@@ -22,13 +22,11 @@ class ALSParams:
         finite_number(self.alpha, "alpha")
         if self.reg_param < 0 or self.alpha <= 0:
             raise ValueError("reg_param must be non-negative and alpha positive")
-        if self.strength_col in {"raw", "log"}:
-            object.__setattr__(self, "strength_col", f"strength_{self.strength_col}")
         if self.strength_col not in {"strength_raw", "strength_log"}:
-            raise ValueError("strength_col must be raw/log or strength_raw/strength_log")
+            raise ValueError("strength_col must be strength_raw or strength_log")
 
 
-def _training_frame(interactions, strength_col: str):
+def _training_frame(interactions, strength_col: str, *, check_duplicates: bool = True):
     from pyspark.sql import functions as F
 
     required = {"user_id", "product_id", strength_col}
@@ -65,7 +63,7 @@ def _training_frame(interactions, strength_col: str):
     ).limit(1).count():
         raise ValueError("ALS interactions contain null, non-positive or invalid values")
     frame = frame.drop("_user_value", "_product_value", "_strength_value")
-    if frame.groupBy("user_id", "product_id").count().where("count > 1").limit(1).count():
+    if check_duplicates and frame.groupBy("user_id", "product_id").count().where("count > 1").limit(1).count():
         raise ValueError("ALS interactions must contain one row per user/product")
     return frame
 
@@ -93,16 +91,32 @@ def build_estimator(params: ALSParams, seed: int = 42, blocks: int = 4):
     )
 
 
-def fit_model(interactions, params: ALSParams | None = None, seed: int = 42, blocks: int = 4):
+def fit_model(
+    interactions,
+    params: ALSParams | None = None,
+    seed: int = 42,
+    blocks: int = 4,
+    *,
+    validate_interactions: bool = True,
+):
     """Fit ALS from aggregated prior interactions only."""
     params = params or ALSParams()
     from pyspark import StorageLevel
+    from pyspark.sql import functions as F
 
+    if validate_interactions:
+        prepared = _training_frame(interactions, params.strength_col)
+    else:
+        prepared = interactions.select(
+            F.col("user_id").cast("int").alias("user_id"),
+            F.col("product_id").cast("int").alias("product_id"),
+            F.col(params.strength_col).cast("float").alias("rating"),
+        )
     training = (
-        _training_frame(interactions, params.strength_col)
+        prepared
         .repartition(blocks, "user_id")
         .sortWithinPartitions("user_id", "product_id")
-        .persist(StorageLevel.MEMORY_AND_DISK)
+        .persist(StorageLevel.DISK_ONLY)
     )
     try:
         training.count()
@@ -179,7 +193,7 @@ def recommend_top_k(model, users, k: int = 20):
         )
 
     def fetch(user_frame, count):
-        return (
+        raw = (
             model.recommendForUserSubset(user_frame, count)
             .select("user_id", F.explode("recommendations").alias("recommendation"))
             .select(
@@ -188,6 +202,12 @@ def recommend_top_k(model, users, k: int = 20):
                 # Spark 3.5.5 exposes the nested ALS score as `rating`.
                 F.col("recommendation.rating").cast("double").alias("als_score"),
             )
+        )
+        return raw.where(
+            F.col("product_id").isNotNull()
+            & F.col("als_score").isNotNull()
+            & ~F.isnan("als_score")
+            & (F.abs("als_score") != float("inf"))
         )
 
 
@@ -224,7 +244,7 @@ def _materialize_top_k(fetch, requested, available_items, k, retain):
             F.count("*").alias("_candidate_count"), F.min("als_score").alias("_last_score")
         )
         ambiguous = (
-            boundary.join(F.broadcast(last), "user_id")
+            boundary.join(last, "user_id")
             .where(
                 (F.col("_candidate_count") >= limit)
                 & (F.col("_last_score") == F.col("_boundary_score"))
@@ -234,7 +254,7 @@ def _materialize_top_k(fetch, requested, available_items, k, retain):
         if not [r.user_id for r in ambiguous.take(1)]:
             candidates = ranked.drop("_candidate_rank")
             break
-        stable = candidates.join(F.broadcast(ambiguous), "user_id", "left_anti")
+        stable = candidates.join(ambiguous, "user_id", "left_anti")
         limit = min(available_items, limit * 2)
         candidates = retain(stable.unionByName(fetch(ambiguous, limit)))
         candidates.count()
@@ -242,12 +262,7 @@ def _materialize_top_k(fetch, requested, available_items, k, retain):
     ranking = Window.partitionBy("user_id").orderBy(
         F.desc("als_score"), F.asc("product_id")
     )
-    result = candidates.where(
-        F.col("product_id").isNotNull()
-        & F.col("als_score").isNotNull()
-        & ~F.isnan("als_score")
-        & (F.abs("als_score") != float("inf"))
-    ).withColumn("als_rank", F.row_number().over(ranking)).select(
+    result = candidates.withColumn("als_rank", F.row_number().over(ranking)).select(
         "user_id", "product_id", "als_score", "als_rank"
     ).where(F.col("als_rank") <= k).persist(StorageLevel.DISK_ONLY)
     try:
@@ -256,36 +271,6 @@ def _materialize_top_k(fetch, requested, available_items, k, retain):
     except BaseException:
         result.unpersist(blocking=False)
         raise
-
-
-def recommend_with_fallback(model, users, interactions, k: int = 20):
-    """Recommend for every requested user, filling unknown users globally.
-
-    Official publication intentionally uses :func:`recommend_top_k` for warm
-    users only.  This helper is used solely for the all-test-user evaluation
-    cohort and makes that fallback explicit in the report.
-    """
-    from pyspark.sql import functions as F
-
-    warm = recommend_top_k(model, users, k)
-
-    requested = users.select("user_id").distinct()
-    missing = requested.join(F.broadcast(warm.select("user_id").distinct()), "user_id", "left_anti")
-    if not [r.user_id for r in missing.take(1)]:
-        return warm
-    from .evaluation import global_popularity
-
-    from pyspark import StorageLevel
-
-    result = warm.unionByName(global_popularity(interactions, missing, k)).persist(StorageLevel.DISK_ONLY)
-    try:
-        result.count()
-        return result
-    except BaseException:
-        result.unpersist(blocking=False)
-        raise
-    finally:
-        warm.unpersist(blocking=False)
 
 
 def save_model(model, path: str) -> None:

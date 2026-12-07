@@ -68,6 +68,8 @@ def _run_shell(step, environment):
 
 @pytest.mark.parametrize("failure", ["none", "ui", "fixture", "browser", "down"])
 def test_browser_workflow_cleanup_owns_resources_and_preserves_failures(tmp_path, failure):
+    if os.name == "nt":
+        pytest.skip("GitHub Actions bash harness requires POSIX symlinks and bash")
     job = _workflow("ci.yml")["jobs"]["module4d-demo-browser"]
     steps = job["steps"]
     prepare = next(step for step in steps if step.get("id") == "demo")
@@ -164,8 +166,9 @@ def test_workflow_shell_syntax_and_read_only_permissions():
             assert all(dependency in jobs for dependency in needs)
             for step in job["steps"]:
                 if "run" in step:
+                    script = step["run"].replace("\r", "").encode("utf-8")
                     result = subprocess.run(
-                        ["bash", "-n"], input=step["run"], text=True, capture_output=True,
+                        ["bash", "-n"], input=script, capture_output=True,
                         timeout=10,
                     )
-                    assert result.returncode == 0, (path.name, step.get("name"), result.stderr)
+                    assert result.returncode == 0, (path.name, step.get("name"), result.stderr.decode("utf-8", errors="replace"))

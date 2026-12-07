@@ -636,7 +636,7 @@ symlinks and unsafe/nested managed locations.
 |---|---|
 | Objective | Check local admission and review every planned effect before execution. |
 | Prerequisites | P4.1, current P0.3 capacity/WSL evidence, executable presence and clean source. |
-| Command/reference | Run the canonical fixture preflight/plan below; source contract: [demo coordinator](../scripts/k8s/demo.py), `preflight_report`, `_plan_document`, and parser. |
+| Command/reference | Run the canonical fixture plan below; source contract: [Kubernetes orchestrator](../scripts/k8s/orchestrator.py). |
 | Expected observation | Preflight `runtime_execution_ready=true`, blocker null, B3 reserve passed, required executables true, clean source, valid static lock. Plan shows intended identity, capacity, input scope, six ordered steps, timeouts and disabled resume. |
 | Decision | PASS for local readiness and reviewed plan only; FAIL for inconsistent identity/configuration; BLOCKED before execution if readiness is false, output is incomplete or a prerequisite is missing. |
 | Evidence | Complete preflight/plan JSON, exit codes, WSL measurement and planned effects. |
@@ -645,9 +645,8 @@ symlinks and unsafe/nested managed locations.
 | Side effects | READ_ONLY local inspection; input hashing may be RESOURCE_INTENSIVE in full mode; LOCAL_WRITE if outputs are saved. |
 
 ```bash
-python3 -m scripts.k8s.demo preflight --mode fixture
-python3 -m scripts.k8s.demo plan --mode fixture \
-  --run-id "$FIXTURE_RUN_ID"
+python3 -m scripts.k8s.orchestrator plan --mode fixture \
+  --run-id "$FIXTURE_RUN_ID" --output "$FIXTURE_OUTPUT"
 ```
 
 Preflight reports `checks.required_executables_present`,
@@ -671,7 +670,7 @@ prerequisites through their owning phases as well.
 | Side effects | SERVICE_MUTATION, DATA_MUTATION, LOCAL_WRITE, RESOURCE_INTENSIVE. Creates/retains a fresh profile, storage, images, Secrets/accounts/indexes, services and workloads. |
 
 ```bash
-python3 -m scripts.k8s.demo run --mode fixture \
+python3 -m scripts.k8s.orchestrator run --mode fixture \
   --run-id "$FIXTURE_RUN_ID" --output "$FIXTURE_OUTPUT" \
   --execute
 ```
@@ -686,7 +685,7 @@ generated events. A fixture runtime pass does not establish full-data behavior.
 |---|---|
 | Objective | Verify the actual acceptance scope and all required runtime observations. |
 | Prerequisites | A saved session and B2/B3/B4 artifacts from P4.3. |
-| Command/reference | Inspect the session's bound artifact paths and [acceptance scenario contract](../scripts/k8s/acceptance.py); run P4.6 offline verification and complete Phase 3 worksheets. |
+| Command/reference | Inspect the session's bound artifact paths and [acceptance contract](../scripts/k8s/acceptance_task.py); run offline verification and complete Phase 3 worksheets. |
 | Expected observation | Run/profile/context/cluster/namespace UIDs, lock and receipt hashes reconcile; all required B4 checks have `status=passed` and evidence hashes; API/UI/network/storage and source outputs agree. |
 | Decision | PASS for complete matching fixture evidence; FAIL for failed/mismatched checks or hashes; BLOCKED for missing receipts, artifacts or source identity. |
 | Evidence | `demo-session.json`, `version-lock.json`, B2/B3 ownership receipts, B4 receipt/result/log, scenario hashes and explicit omissions. |
@@ -756,10 +755,8 @@ model/serving versions and namespace with UI observations.
 | Side effects | READ_ONLY for local verify/inventory; LOCAL_WRITE when saving reports or collecting diagnostics. Authorized live failure collection reads cluster state/logs and writes sanitized local evidence. |
 
 ```bash
-python3 -m scripts.k8s.demo verify \
-  --run-id "$FIXTURE_RUN_ID" --output "$FIXTURE_OUTPUT"
-python3 -m scripts.k8s.demo collect \
-  --run-id "$FIXTURE_RUN_ID" --output "$FIXTURE_OUTPUT"
+python3 -m scripts.k8s.orchestrator acceptance --mode fixture \
+  --run-id "$FIXTURE_RUN_ID" --pipeline-dir "$FIXTURE_OUTPUT/pipeline" --execute
 ```
 
 **Phase evidence/exit gate:** fixture session, complete matching B4 scope and
@@ -782,7 +779,7 @@ authorization for full workloads. No fixture identity or runtime lock is reused.
 |---|---|
 | Objective | Prepare compliant full input without removing the original source receipt. |
 | Prerequisites | Reviewed original CSVs and receipt, adequate copy/storage capacity, private evidence root and a new target path. |
-| Command/reference | For absent source, use the authorized [fetch/validation procedure](docker.md#module-1-ingestion-generation-staging-and-kafka-replay), then the copy block below. Cross-check [fetcher](../scripts/fetch_instacart.py) and [six-file inspector](../scripts/k8s/data_receipts.py). |
+| Command/reference | For absent source, use the authorized [fetch/validation procedure](docker.md#module-1-ingestion-generation-staging-and-kafka-replay), then the copy block below. Cross-check [fetcher](../scripts/fetch_instacart.py) and [pipeline task](../scripts/k8s/pipeline_task.py). |
 | Expected observation | Exactly six ordinary non-symlink CSV files in `FULL_INPUT_DIR`; original receipt retained separately; fresh rows/hashes agree with approved full-source provenance and total raw bytes are at most 4 GiB. |
 | Decision | PASS for verified full release input; FAIL for changed hashes/counts/headers or source contradictions; BLOCKED for absent provenance, extra sidecars, incomplete copy, or over-cap input. |
 | Evidence | Original receipt/archive identity, copied-file hashes, fresh preflight source receipt with per-file rows/bytes/SHA-256 and manifest digest. |
@@ -836,22 +833,20 @@ its domain/key/relationship checks.
 ```bash
 FULL_RUN_ID="$(python3 -c 'import uuid; print(uuid.uuid4().hex[:12])')"
 FULL_OUTPUT="$EVIDENCE_ROOT/k8s-full-$FULL_RUN_ID"
-python3 -m scripts.k8s.demo preflight --mode full \
-  --input-dir "$FULL_INPUT_DIR"
-python3 -m scripts.k8s.demo plan --mode full --run-id "$FULL_RUN_ID" \
-  --input-dir "$FULL_INPUT_DIR"
+python3 -m scripts.k8s.orchestrator plan --mode full --run-id "$FULL_RUN_ID" \
+  --output "$FULL_OUTPUT"
 ```
 
 Inspect readiness, blockers, source receipt, plan and fresh paths as in P4.1/P4.2.
 Only after those gates and explicit authorization:
 
 ```bash
-python3 -m scripts.k8s.demo run --mode full --run-id "$FULL_RUN_ID" \
-  --input-dir "$FULL_INPUT_DIR" --output "$FULL_OUTPUT" \
+python3 -m scripts.k8s.orchestrator run --mode full --run-id "$FULL_RUN_ID" \
+  --output "$FULL_OUTPUT" \
   --execute
 ```
 
-The current full replay retains the entire generated feed at 1,000 events/s
+The current full replay retains the entire generated feed at 4,000 events/s
 with an 18-hour ceiling; it is not a short smoke test. These are configured
 bounds, not a measured throughput guarantee. Budget the host and PVC space
 described in the runbook, including all retained failed attempts.
@@ -862,7 +857,7 @@ described in the runbook, including all retained failed attempts.
 |---|---|
 | Objective | Reconcile real-source input through final serving outputs. |
 | Prerequisites | P5.2 run artifacts plus original full-source provenance. |
-| Command/reference | Apply P3.1–P3.7 to full scope, inspect [B4 contract](../scripts/k8s/acceptance.py), and follow [A/B full-data checks](docker.md#module-4a4b-operation-and-full-data-acceptance) only if separately needed. |
+| Command/reference | Apply P3.1–P3.7 to full scope, inspect [B4 contract](../scripts/k8s/acceptance_task.py), and follow [A/B full-data checks](docker.md#module-4a4b-operation-and-full-data-acceptance) only if separately needed. |
 | Expected observation | Source hashes/rows → curated relationships/HDFS → generated events → attempted/acknowledged/consumed counts and terminal partition offsets → Spark/model/graph/Hybrid outputs → API/UI source versions reconcile. |
 | Decision | PASS for complete fresh lineage; FAIL for unequal identities/counts or leakage; BLOCKED for missing source/output/readback evidence. |
 | Evidence | Source/curated receipts, event and producer totals, offsets, Spark summaries, ALS split/model/evaluation, graph coverage/versions, Hybrid publication and API/UI provenance. |
@@ -918,10 +913,8 @@ acceptance matrix rather than quietly promoting or dropping it.
 | Side effects | READ_ONLY local verification/inventory; LOCAL_WRITE for the final report. |
 
 ```bash
-python3 -m scripts.k8s.demo verify \
-  --run-id "$FULL_RUN_ID" --output "$FULL_OUTPUT"
-python3 -m scripts.k8s.demo collect \
-  --run-id "$FULL_RUN_ID" --output "$FULL_OUTPUT"
+python3 -m scripts.k8s.orchestrator acceptance --mode full \
+  --run-id "$FULL_RUN_ID" --pipeline-dir "$FULL_OUTPUT/pipeline" --execute
 ```
 
 **Phase evidence/exit gate:** verified full release lineage, full-data runtime
@@ -1009,9 +1002,8 @@ write an honest report.
 
 ```bash
 read -r -p 'Exact reviewed run ID: ' RUN_ID
-read -r -p 'Exact reviewed absolute output path: ' RUN_OUTPUT
-python3 -m scripts.k8s.demo teardown \
-  --run-id "$RUN_ID" --output "$RUN_OUTPUT"
+python3 -m scripts.k8s.orchestrator teardown \
+  --run-id "$RUN_ID" --execute
 ```
 
 After review and separate authorization, the canonical execution adds
@@ -1124,7 +1116,7 @@ not authorize execution; the owning step's prerequisites and decision apply.
 | Checkpoint/query/offset inconsistency | STOP/FAIL; retain checkpoint, schema/config/query IDs, topic/cluster and terminal offsets; no deletion or data-loss bypass. | P3.3; [checkpoint contract](module3-contracts.md#checkpoints-retries-and-failure-boundaries). |
 | Missing required receipt/hash/evidence | BLOCKED; distinguish unavailable from not executed, locate originals, never manufacture a receipt. | P4.4/P6.1. |
 | Required artifacts still on PVC/HDFS | BLOCKED for destructive teardown until approved export/retention review; host inventory is not backup. | P6.1/P6.5 inventory and paths. |
-| Teardown UID/ownership/storage mismatch | STOP/FAIL; retain resources and diagnostic evidence; no name-only or global deletion. | P6.5; [teardown implementation](../scripts/k8s/teardown.py). |
+| Teardown UID/ownership/storage mismatch | STOP/FAIL; retain resources and diagnostic evidence; no name-only or global deletion. | P6.5; [cluster operations](../scripts/k8s/cluster.py). |
 | Runtime PASS but separate experiment missing | Keep runtime scope's result; leave experiment/overall requirement BLOCKED or NOT RUN and assign an owner. | P5.6/P6.2 matrix. |
 
 <a id="traceability"></a>
@@ -1198,11 +1190,9 @@ original full-data acceptance shell script. Missing logs, manifests and source
 receipts have not been recreated or replaced with current instructions.
 
 [Available evidence](README.md#historical-evidence-available-here) lists the five
-curated application artifacts. They retain historical analytics, benchmark,
+curated application artifacts in `docs/assets/`. They retain historical analytics, benchmark,
 ALS/baseline and synthetic Hybrid observations, including negative findings.
-They are bounded summaries rather than the full experiment archive. The
-[historical style comparison](style-regression-validation.md) separately
-retains a NOT FULLY VERIFIED result and unavailable-artifact limitations.
+They are bounded summaries rather than the full experiment archive.
 
 For a new acceptance, apply Phases 1–6 above and record each selected fixture,
 live-service, full-data and experiment gate separately. Current source approval,

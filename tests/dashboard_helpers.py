@@ -76,7 +76,7 @@ def make_snapshot(
         model_version=MODEL_VERSION,
         graph_version=GRAPH_VERSION,
     )
-    ranking_config = HybridRankingConfig(lambda_weight=0.55)
+    ranking_config = HybridRankingConfig(alpha=0.55, beta=0.0, gamma=0.45)
     ranked = rank_hybrid_recommendations(
         user_id,
         captured.als_recommendations,

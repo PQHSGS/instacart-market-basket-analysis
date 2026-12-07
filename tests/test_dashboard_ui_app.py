@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from streamlit.testing.v1 import AppTest
+import pytest
 
-from src.module4.dashboard.ui.api_client import ApiClientError
-from src.module4.dashboard.ui.pages.recommendations import comparison_rows
-from src.module4.dashboard.ui.state import fetch
+AppTest = pytest.importorskip("streamlit.testing.v1").AppTest
+
+from src.module4.dashboard.ui.api_client import ApiClientError  # noqa: E402
+from src.module4.dashboard.ui.pages.recommendations import comparison_rows  # noqa: E402
+from src.module4.dashboard.ui.state import fetch  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,8 +45,12 @@ def _recommendation(user_id):
         },
         "ranking_config": {
             "algorithm_version": "hybrid-v1",
-            "lambda_requested": 0.5,
-            "lambda_effective": 0.5,
+            "alpha_requested": 0.5,
+            "beta_requested": 0.2,
+            "gamma_requested": 0.3,
+            "alpha_effective": 0.5,
+            "beta_effective": 0.2,
+            "gamma_effective": 0.3,
             "als_top_n": 20,
             "trend_top_m": 20,
             "output_top_k": 20,
@@ -415,7 +421,7 @@ def test_recommendation_page_shows_verified_als_hybrid_and_real_score_sources(mo
     assert metrics["Serving version"] == "hybrid-run-user-71"
     assert metrics["Recommendation count"] == "1"
     assert metrics["Mode"] == "hybrid"
-    assert metrics["Lambda requested / effective"] == "0.5 / 0.5"
+    assert metrics["Effective weights (α / β / γ)"] == "0.50 / 0.20 / 0.30"
     assert "ALS, trend, and final score comparison" in rendered
     assert "ALS score comes from user_recommendations" in rendered
     assert "stored Hybrid snapshot" in rendered

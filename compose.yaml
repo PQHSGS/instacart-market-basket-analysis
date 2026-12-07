@@ -182,7 +182,7 @@ services:
       MODULE4_ROOT: hdfs://namenode:8020/instacart
       MONGODB_URI: mongodb://mongodb:27017/instacart
       MODULE4_MONGO_TEST_URI: mongodb://mongodb:27017
-      PYSPARK_SUBMIT_ARGS: --driver-memory 1g --conf spark.ui.showConsoleProgress=false --conf spark.driver.host=module4 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
+      PYSPARK_SUBMIT_ARGS: --driver-memory 2g --conf spark.ui.showConsoleProgress=false --conf spark.driver.host=module4 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
     volumes:
       - .:/workspace
     depends_on:

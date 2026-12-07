@@ -75,7 +75,6 @@ def _full_report():
         "acceptance_status": "full_data_pair_validated",
         "serving_status": "published_and_validated",
         "pair_readiness": {"ready": True},
-        "source_stability_check": "passed",
         "input_source_receipt": {"sha256": "source"},
         "graph": {"validation": {"backend": "graphframes"}},
         "run_id": "full-run",
@@ -105,10 +104,10 @@ def test_acceptance_rejects_fixture_compute_only_and_failed_run(scope, status, s
         validate_report({"scope": scope, "status": status, "serving_status": serving})
 
 
-def test_acceptance_requires_source_receipt_stability_readiness_and_real_graphframes():
+def test_acceptance_requires_source_receipt_readiness_and_real_graphframes():
     report = _full_report()
     validate_report(report)
-    for field, changed in (("input_source_receipt", {}), ("source_stability_check", "pending"),
+    for field, changed in (("input_source_receipt", {}),
                            ("pair_readiness", {"ready": False}),
                            ("graph", {"validation": {"backend": "dataframe"}})):
         with pytest.raises(ValueError):

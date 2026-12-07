@@ -117,6 +117,14 @@ class FakeMongoClient:
         self.events = events if events is not None else []
         self.closed = False
 
+    def opened(self):
+        self.events.append("mongo-open")
+        return self
+
+    def close(self):
+        self.events.append("mongo-close")
+        self.closed = True
+
     def __enter__(self):
         self.events.append("mongo-enter")
         return self
@@ -157,7 +165,7 @@ def configured_pipeline(monkeypatch, top_k, events, row_report=None):
     monkeypatch.setattr(stream, "rank_trending_batch", lambda batch, _config: (events.append("rank"), ranked)[1])
     monkeypatch.setattr(stream, "select_top_k", lambda value, _config: (events.append("top-k"), top_k)[1])
 
-    def write_rows(batch, batch_id, _config):
+    def write_rows(batch, batch_id, _config, **_kwargs):
         events.append("rows")
         assert batch is top_k
         assert batch_id == 7
@@ -223,7 +231,7 @@ def _run_cli(tmp_path, monkeypatch, args):
     reports = []
     monkeypatch.setattr(cli, "validate_kafka", lambda _config: {"ok": True})
     monkeypatch.setattr(cli, "validate_mongo", lambda _config: {"ok": True})
-    monkeypatch.setattr(cli, "save", lambda _path, report: reports.append(report))
+    monkeypatch.setattr(cli, "save_redacted_json", lambda _path, report: reports.append(report))
     result = cli.main(["validate", "--output", str(tmp_path), *args])
     assert result == 0
     return reports[0]["environment"]["config"]
@@ -311,7 +319,7 @@ def test_enabled_publisher_runs_after_rows_and_passes_source_contract(monkeypatc
     configured_pipeline(monkeypatch, top_k, events)
     collection = FakeBundleCollection()
     client = FakeMongoClient(collection, events)
-    monkeypatch.setattr("pymongo.MongoClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr("pymongo.MongoClient", lambda *_args, **_kwargs: client.opened())
     seen = {}
 
     def write_bundles(batch, actual_collection, config, **kwargs):
@@ -334,7 +342,7 @@ def test_enabled_publisher_runs_after_rows_and_passes_source_contract(monkeypatc
 
     result = stream._publish_finalized_batch(object(), 7, config)
 
-    assert events == ["rank", "top-k", "rows", "mongo-enter", "bundles", "mongo-exit"]
+    assert events == ["rank", "top-k", "mongo-open", "rows", "bundles", "mongo-close"]
     assert client.closed is True
     assert seen["batch"] is top_k
     assert seen["collection"] is collection
@@ -343,6 +351,7 @@ def test_enabled_publisher_runs_after_rows_and_passes_source_contract(monkeypatc
         "source_namespace": "instacart:orders:main-v1",
         "source_scope": "unknown_or_mixed",
         "retention_seconds": 123,
+        "ensure_indexes_on_write": True,
     }
     assert result["rows"] == 2
     assert result["trend_bundles"]["collection"] == BUNDLE_COLLECTION_NAME
@@ -354,11 +363,14 @@ def test_enabled_publisher_runs_after_rows_and_passes_source_contract(monkeypatc
     assert result["trend_bundles"]["publication_duration_ms"] >= 0
 
 
-def test_row_failure_prevents_bundle_connection_and_success_log(tmp_path, monkeypatch):
+def test_row_failure_prevents_bundle_write_and_success_log(tmp_path, monkeypatch):
     events = []
     top_k = Mock()
     top_k.persist.return_value = top_k
     configured_pipeline(monkeypatch, top_k, events)
+    collection = FakeBundleCollection()
+    client = FakeMongoClient(collection, events)
+    monkeypatch.setattr("pymongo.MongoClient", lambda *_args, **_kwargs: client.opened())
 
     def fail_rows(*_args, **_kwargs):
         events.append("rows-failed")
@@ -366,9 +378,10 @@ def test_row_failure_prevents_bundle_connection_and_success_log(tmp_path, monkey
 
     monkeypatch.setattr(stream, "write_mongo", fail_rows)
     monkeypatch.setattr(
-        "pymongo.MongoClient",
+        stream,
+        "write_trend_bundles",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
-            AssertionError("bundle connection must follow successful row publication")
+            AssertionError("bundle write must follow successful row publication")
         ),
     )
     sink_log = tmp_path / "sink_batches.jsonl"
@@ -384,7 +397,9 @@ def test_row_failure_prevents_bundle_connection_and_success_log(tmp_path, monkey
             sink_log,
         )
 
-    assert events == ["rank", "top-k", "rows-failed"]
+    assert events == ["rank", "top-k", "mongo-open", "rows-failed", "mongo-close"]
+    assert client.closed is True
+    assert not collection.touched
     assert not sink_log.exists()
 
 
@@ -394,7 +409,7 @@ def test_bundle_failure_closes_client_propagates_and_does_not_log(tmp_path, monk
     top_k.persist.return_value = top_k
     configured_pipeline(monkeypatch, top_k, events)
     client = FakeMongoClient(FakeBundleCollection(), events)
-    monkeypatch.setattr("pymongo.MongoClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr("pymongo.MongoClient", lambda *_args, **_kwargs: client.opened())
 
     def fail_bundles(*_args, **_kwargs):
         events.append("bundles-failed")
@@ -414,7 +429,7 @@ def test_bundle_failure_closes_client_propagates_and_does_not_log(tmp_path, monk
             sink_log,
         )
 
-    assert events == ["rank", "top-k", "rows", "mongo-enter", "bundles-failed", "mongo-exit"]
+    assert events == ["rank", "top-k", "mongo-open", "rows", "bundles-failed", "mongo-close"]
     assert client.closed is True
     assert not sink_log.exists()
 
@@ -434,13 +449,13 @@ def test_actual_writer_retry_conflict_empty_and_bounded_driver_flow(
     events = []
     collection = FakeBundleCollection()
     client = FakeMongoClient(collection, events)
-    monkeypatch.setattr("pymongo.MongoClient", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr("pymongo.MongoClient", lambda *_args, **_kwargs: client.opened())
     row_inputs = []
     empty_frame = _window_frame(spark_session, empty=True)
     monkeypatch.setattr(stream, "rank_trending_batch", lambda batch, _config: batch)
     monkeypatch.setattr(stream, "select_top_k", lambda ranked, _config: ranked)
 
-    def write_rows(batch, batch_id, _config):
+    def write_rows(batch, batch_id, _config, **_kwargs):
         row_inputs.append(batch)
         is_empty = batch is empty_frame
         return {

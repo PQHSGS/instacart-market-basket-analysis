@@ -10,11 +10,16 @@ from dataclasses import asdict
 from pathlib import Path
 from threading import Event
 
+from ..common.mongo import mongo_client
 from ..common.runtime import safe_error_text
 from .config import Config
 from .parse import from_kafka
-from .sink_mongo import write_mongo
-from .trend_bundle import BUNDLE_COLLECTION_NAME, write_trend_bundles
+from .sink_mongo import ensure_indexes as ensure_sink_indexes, write_mongo
+from .trend_bundle import (
+    BUNDLE_COLLECTION_NAME,
+    ensure_bundle_indexes,
+    write_trend_bundles,
+)
 from .trending import build_window_counts, rank_trending_batch, select_top_k
 from .metrics import (
     build_snapshot,
@@ -31,23 +36,39 @@ from .progress_log import (
 CHECKPOINT_STATE_VERSION = "ingestion-latency-v1"
 
 
-def _publish_finalized_batch(batch_df, batch_id, config: Config) -> dict:
+def _publish_finalized_batch(
+    batch_df, batch_id, config: Config, *, ensure_indexes_on_write: bool = True
+) -> dict:
     """Publish finalized Top-K rows, then optional immutable window bundles."""
     ranked = rank_trending_batch(batch_df, config)
     top_k = select_top_k(ranked, config).persist()
     try:
-
-        # Keep the established row sink first. If it raises, bundles are not attempted.
-        result = write_mongo(top_k, batch_id, config)
-        result["sink_write_duration_ms"] = result.get("duration_ms")
-        timestamp_stats = result.pop(
-            "ingestion_timestamp_stats", {"count": 0, "sum": 0, "min": None, "max": None}
-        )
-        if config.publish_trend_bundles:
-            started = time.perf_counter()
-            from pymongo import MongoClient
-
-            with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
+        if not config.publish_trend_bundles:
+            result = write_mongo(
+                top_k,
+                batch_id,
+                config,
+                ensure_indexes_on_write=ensure_indexes_on_write,
+            )
+            result["sink_write_duration_ms"] = result.get("duration_ms")
+            timestamp_stats = result.pop(
+                "ingestion_timestamp_stats", {"count": 0, "sum": 0, "min": None, "max": None}
+            )
+        else:
+            with mongo_client(config.mongodb_uri) as client:
+                # Keep the established row sink first. If it raises, bundles are not attempted.
+                result = write_mongo(
+                    top_k,
+                    batch_id,
+                    config,
+                    client=client,
+                    ensure_indexes_on_write=ensure_indexes_on_write,
+                )
+                result["sink_write_duration_ms"] = result.get("duration_ms")
+                timestamp_stats = result.pop(
+                    "ingestion_timestamp_stats", {"count": 0, "sum": 0, "min": None, "max": None}
+                )
+                started = time.perf_counter()
                 collection = client[config.mongo_database][BUNDLE_COLLECTION_NAME]
                 bundle_report = write_trend_bundles(
                     top_k,
@@ -56,14 +77,15 @@ def _publish_finalized_batch(batch_df, batch_id, config: Config) -> dict:
                     source_namespace=config.trend_source_namespace,
                     source_scope=config.trend_source_scope,
                     retention_seconds=config.ttl_seconds,
+                    ensure_indexes_on_write=ensure_indexes_on_write,
                 )
-            result["trend_bundles"] = {
-                "collection": BUNDLE_COLLECTION_NAME,
-                "source_namespace": config.trend_source_namespace,
-                "source_scope": config.trend_source_scope,
-                **asdict(bundle_report),
-                "publication_duration_ms": round((time.perf_counter() - started) * 1000, 3),
-            }
+                result["trend_bundles"] = {
+                    "collection": BUNDLE_COLLECTION_NAME,
+                    "source_namespace": config.trend_source_namespace,
+                    "source_scope": config.trend_source_scope,
+                    **asdict(bundle_report),
+                    "publication_duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                }
         result["ingestion_to_output_latency"] = summarize_ingestion_to_output(
             timestamp_stats, time.time_ns() // 1_000_000
         )
@@ -72,9 +94,18 @@ def _publish_finalized_batch(batch_df, batch_id, config: Config) -> dict:
         top_k.unpersist()
 
 
-def _foreach_batch(batch_df, batch_id, config: Config, sink_log: Path) -> dict:
+def _foreach_batch(
+    batch_df,
+    batch_id,
+    config: Config,
+    sink_log: Path,
+    *,
+    ensure_indexes_on_write: bool = True,
+) -> dict:
     """Log only after every enabled publisher has completed successfully."""
-    result = _publish_finalized_batch(batch_df, batch_id, config)
+    result = _publish_finalized_batch(
+        batch_df, batch_id, config, ensure_indexes_on_write=ensure_indexes_on_write
+    )
     with sink_log.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(result, default=str, sort_keys=True) + "\n")
     return result
@@ -122,9 +153,21 @@ def run_stream(
         else None
     )
 
+    with mongo_client(config.mongodb_uri) as startup_client:
+        db = startup_client[config.mongo_database]
+        ensure_sink_indexes(db[config.mongo_collection], config.ttl_seconds)
+        if config.publish_trend_bundles:
+            ensure_bundle_indexes(db[BUNDLE_COLLECTION_NAME], config.ttl_seconds)
+
     def _foreach(batch_df, batch_id):
         try:
-            result = _foreach_batch(batch_df, batch_id, config, sink_log)
+            result = _foreach_batch(
+                batch_df,
+                batch_id,
+                config,
+                sink_log,
+                ensure_indexes_on_write=False,
+            )
         except Exception as exc:
             # Spark formats callback exceptions before the CLI can catch them.
             raise RuntimeError(safe_error_text(exc)) from None

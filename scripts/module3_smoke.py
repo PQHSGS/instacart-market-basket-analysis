@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import sys
 import argparse
 from datetime import datetime, timezone
 import json
@@ -73,6 +74,9 @@ def ensure_output(path: Path) -> None:
         return
     except PermissionError:
         pass
+    if os.name == "nt":
+        path.mkdir(parents=True, exist_ok=True)
+        return
     container_path = Path("/workspace") / path.relative_to(ROOT)
     command = (
         f"mkdir -p {shlex.quote(str(container_path))} && "
@@ -93,6 +97,8 @@ def archive_checkpoint(checkpoint: Path, archived: Path) -> None:
         return
     except PermissionError:
         pass
+    if os.name == "nt":
+        raise PermissionError(f"Cannot archive checkpoint on Windows host: {checkpoint}")
     checkpoint_container = Path("/workspace") / checkpoint.relative_to(ROOT)
     archived_container = Path("/workspace") / archived.relative_to(ROOT)
     command = (
@@ -317,12 +323,6 @@ with MongoClient('mongodb://mongodb:27017/instacart') as client:
     return 0
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-
-
-
 def _progress(path: Path) -> list[dict]:
     with path.open(encoding="utf-8") as stream:
         return [json.loads(line) for line in stream if line.strip()]
@@ -376,7 +376,7 @@ def run_recovery(args: argparse.Namespace) -> int:
     )
     first_run = run_command(
         [
-            "python3",
+            sys.executable,
             "scripts/module3.py",
             "run",
             "--topic",
@@ -400,7 +400,7 @@ def run_recovery(args: argparse.Namespace) -> int:
     )
     second_run = run_command(
         [
-            "python3",
+            sys.executable,
             "scripts/module3.py",
             "run",
             "--topic",

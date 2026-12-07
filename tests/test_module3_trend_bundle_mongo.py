@@ -12,7 +12,8 @@ import uuid
 import pytest
 from pymongo import MongoClient
 from pymongo.uri_parser import parse_uri
-from pyspark.sql.types import (
+pyspark = pytest.importorskip("pyspark")
+from pyspark.sql.types import (  # noqa: E402
     DoubleType,
     IntegerType,
     LongType,
@@ -21,8 +22,8 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
-from src.module3.config import Config, session
-from src.module3.trend_bundle import (
+from src.module3.config import Config, session  # noqa: E402
+from src.module3.trend_bundle import (  # noqa: E402
     BUNDLE_COLLECTION_NAME,
     TTL_INDEX_NAME,
     TrendBundleConflictError,

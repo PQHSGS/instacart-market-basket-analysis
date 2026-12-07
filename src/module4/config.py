@@ -30,6 +30,7 @@ class Config:
     executor_memory: str = "1g"
     executor_cores: int = 2
     total_cores: int = 2
+    driver_memory: str = "2g"
     als_blocks: int = 4
     mongodb_uri: str = "mongodb://localhost:27017/instacart"
     mongo_database: str = "instacart"
@@ -58,6 +59,8 @@ class Config:
                 raise ValueError("graph_top_products must be at least two")
         if not isinstance(self.executor_memory, str) or not re.fullmatch(r"[1-9][0-9]*[mgMG]", self.executor_memory):
             raise ValueError("executor_memory must be an explicit positive Spark memory size")
+        if not isinstance(self.driver_memory, str) or not re.fullmatch(r"[1-9][0-9]*[mgMG]", self.driver_memory):
+            raise ValueError("driver_memory must be an explicit positive Spark memory size")
         if not isinstance(self.mongodb_uri, str) or not self.mongodb_uri.strip() or "\x00" in self.mongodb_uri:
             raise ValueError("mongodb_uri must not be empty")
         if not self.mongo_database:
@@ -90,6 +93,7 @@ class Config:
             "root": os.environ.get("MODULE4_ROOT", cls.root),
             "master": os.environ.get("SPARK_MASTER", cls.master),
             "executor_memory": os.environ.get("MODULE4_EXECUTOR_MEMORY", cls.executor_memory),
+            "driver_memory": os.environ.get("MODULE4_DRIVER_MEMORY", cls.driver_memory),
             "mongodb_uri": os.environ.get("MONGODB_URI", cls.mongodb_uri),
             "mongo_database": os.environ.get("MODULE4_MONGO_DATABASE", cls.mongo_database),
             "mongo_recommendation_collection": cls.mongo_recommendation_collection,
@@ -120,7 +124,9 @@ def session(config: Config, event_dir: Path | None = None):
         config,
         event_dir,
         app_name="instacart-module4",
+        extra_config={"spark.sql.autoBroadcastJoinThreshold": "-1"},
         total_cores=config.total_cores,
         executor_memory=config.executor_memory,
         executor_cores=config.executor_cores,
+        driver_memory=config.driver_memory,
     )

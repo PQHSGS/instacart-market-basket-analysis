@@ -204,8 +204,10 @@ def _run_trial(
             f"Kafka offset delta {kafka_delta} != producer acked "
             f"{producer_receipt['acked_events']}"
         )
-    if progress["total_input_rows"] <= 0:
-        raise RuntimeError(f"Spark processed no input rows: {progress}")
+    if progress["total_input_rows"] < event_count:
+        raise RuntimeError(
+            f"Spark processed {progress['total_input_rows']} input rows < expected {event_count}: {progress}"
+        )
     return {
         "topic_before": before,
         "topic_after": after,

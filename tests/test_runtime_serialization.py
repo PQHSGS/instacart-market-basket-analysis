@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from src.common.runtime import canonical_json, strict_canonical_json
-from src.module4.hybrid.sink_mongo import HybridSnapshotContractError, _canonical_json
+from src.module4.hybrid.fingerprint import HybridSnapshotContractError, _canonical_json
 
 
 def test_strict_json_preserves_unicode_ordering_and_numeric_tokens():

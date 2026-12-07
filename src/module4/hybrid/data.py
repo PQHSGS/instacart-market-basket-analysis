@@ -1,18 +1,18 @@
-"""Bounded MongoDB capture of a verified Module 4A/4B source pair."""
+"""Bounded, lock-free optimistic MongoDB capture of Module 4A/4B source snapshots."""
 
 from __future__ import annotations
-from ...common.runtime import positive_int
 
 from collections.abc import Iterable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass
 import math
-import re
 from numbers import Real
+import re
 from typing import Any
-import uuid
 
+from src.common.mongo import mongo_client
+from src.common.runtime import positive_int
 from src.module4.config import Config as Module4Config
-from src.module4.sink_mongo import publication_lock
 
 from .config import ALSRecommendation, ProductMetadata, VerifiedSourceContext
 
@@ -59,12 +59,12 @@ class SourceQueryError(SourceCaptureError):
 
 
 class SourceLockError(SourceCaptureError):
-    """The accepted Module 4 publication lock could not be held safely."""
+    """An optimistic source capture consistency check failed."""
 
 
 @dataclass(frozen=True, slots=True)
 class CapturedUserSources:
-    """Detached data for one user, ready to pass into the C1-C2 ranker."""
+    """Detached per-user ALS/catalog view and global PageRank bounds."""
 
     user_id: int
     source_context: VerifiedSourceContext
@@ -74,6 +74,7 @@ class CapturedUserSources:
     run_id: str
     model_version: str
     graph_version: str
+    pagerank_bounds: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,16 +84,15 @@ class _SnapshotIdentity:
     graph_version: str
 
 
-
-def _finite_score(value: Any) -> float:
+def _finite_score(value: Any, label: str = "ALS als_score") -> float:
     if isinstance(value, bool) or not isinstance(value, Real):
-        raise SourceSnapshotError("ALS als_score must be a finite number")
+        raise SourceSnapshotError(f"{label} must be a finite number")
     try:
         score = float(value)
     except (OverflowError, ValueError) as exc:
-        raise SourceSnapshotError("ALS als_score must be a finite number") from exc
+        raise SourceSnapshotError(f"{label} must be a finite number") from exc
     if not math.isfinite(score):
-        raise SourceSnapshotError("ALS als_score must be a finite number")
+        raise SourceSnapshotError(f"{label} must be a finite number")
     return score
 
 
@@ -128,7 +128,6 @@ def readiness_identity(document: Any) -> _SnapshotIdentity:
         raise ReadinessContractError("active A/B readiness has an unexpected single-writer policy")
     if document.get("error"):
         raise ReadinessContractError("ready A/B readiness document contains an error")
-
     return _SnapshotIdentity(run_id, model_version, graph_version)
 
 
@@ -149,8 +148,7 @@ def _bounded_documents(
     source_name: str,
 ) -> list[Mapping[str, Any]]:
     try:
-        cursor = collection.find(query, projection).sort(sort).limit(limit)
-        documents = list(cursor)
+        documents = list(collection.find(query, projection).sort(sort).limit(limit))
     except Exception as exc:
         raise SourceQueryError(f"bounded {source_name} source query failed") from exc
     if any(not isinstance(document, Mapping) for document in documents):
@@ -164,11 +162,7 @@ def _read_als_recommendations(
     identity: _SnapshotIdentity,
     user_id: int,
 ) -> tuple[ALSRecommendation, ...]:
-    query = {
-        "model_version": identity.model_version,
-        "run_id": identity.run_id,
-        "user_id": user_id,
-    }
+    query = {"model_version": identity.model_version, "run_id": identity.run_id, "user_id": user_id}
     rows = _bounded_documents(
         database[config.mongo_recommendation_collection],
         query,
@@ -257,10 +251,10 @@ def _read_graph_catalog(
     identity: _SnapshotIdentity,
     als_product_ids: tuple[int, ...],
     prospective_trend_product_ids: tuple[int, ...],
-) -> tuple[tuple[ProductMetadata, ...], tuple[int, ...]]:
+) -> tuple[tuple[ProductMetadata, ...], tuple[int, ...], bool]:
     requested_ids = tuple(sorted(set(als_product_ids).union(prospective_trend_product_ids)))
     if not requested_ids:
-        return (), ()
+        return (), (), False
 
     query = {
         "graph_version": identity.graph_version,
@@ -297,9 +291,10 @@ def _read_graph_catalog(
         products[product_id] = product_name
         pr_val = row.get("pagerank")
         if pr_val is not None:
-            if isinstance(pr_val, bool) or not isinstance(pr_val, (int, float)) or not math.isfinite(pr_val) or pr_val < 0:
+            score = _finite_score(pr_val, f"graph product {product_id} pagerank")
+            if score < 0.0:
                 raise SourceSnapshotError(f"graph product {product_id} has an invalid pagerank")
-            pageranks[product_id] = float(pr_val)
+            pageranks[product_id] = score
 
     missing_als = tuple(sorted(set(als_product_ids).difference(products)))
     if missing_als:
@@ -312,21 +307,36 @@ def _read_graph_catalog(
         ProductMetadata(product_id, products[product_id], pageranks.get(product_id))
         for product_id in sorted(products)
     )
-    return catalog, missing_prospective
+    return catalog, missing_prospective, bool(pageranks)
+
+
+def _read_pagerank_bounds(
+    database: Any,
+    config: Module4Config,
+    identity: _SnapshotIdentity,
+) -> tuple[float, float] | None:
+    """Read global catalog PageRank min/max using idx_graph_pagerank in O(1)."""
+    collection = database[config.mongo_graph_collection]
+    query = {"graph_version": identity.graph_version, "run_id": identity.run_id, "pagerank": {"$ne": None}}
+    min_rows = _bounded_documents(collection, query, {"_id": 0, "pagerank": 1}, [("pagerank", 1)], 1, "graph/min_pagerank")
+    max_rows = _bounded_documents(collection, query, {"_id": 0, "pagerank": 1}, [("pagerank", -1)], 1, "graph/max_pagerank")
+    if not min_rows or not max_rows:
+        return None
+    min_pr = _finite_score(min_rows[0].get("pagerank"), "graph catalog min pagerank")
+    max_pr = _finite_score(max_rows[0].get("pagerank"), "graph catalog max pagerank")
+    if min_pr < 0.0 or max_pr < min_pr:
+        raise SourceSnapshotError("graph catalog PageRank bounds are invalid")
+    return (min_pr, max_pr)
 
 
 def capture_verified_user_sources(
     config: Module4Config,
     user_id: int,
     prospective_trend_product_ids: Iterable[int] = (),
+    *,
+    client: Any | None = None,
 ) -> CapturedUserSources:
-    """Capture a bounded user-specific ALS/catalog view from the active A/B pair.
-
-    The accepted publication lock covers readiness reads and the bounded
-    collection queries only. No trend rows are read, and no ranking work is
-    performed while holding the lock. ``config.recommendation_k`` must match
-    the accepted publication; the readiness pointer does not store that K.
-    """
+    """Capture one user's verified ALS/catalog view with optimistic active-pair bracketing."""
     requested_user_id = positive_int(user_id, "requested user_id", error=SourceSnapshotError)
     if (
         type(config.recommendation_k) is not int
@@ -335,20 +345,22 @@ def capture_verified_user_sources(
     ):
         raise ValueError("Module 4 recommendation_k must be an integer between 1 and 20")
     trend_ids = _prospective_ids(prospective_trend_product_ids)
-    operation_id = f"module4c-read-{uuid.uuid4().hex}"
 
     try:
-        with publication_lock(config, operation_id) as client:
-            database = client[config.mongo_database]
+        with (mongo_client(config.mongodb_uri) if client is None else nullcontext(client)) as active_client:
+            database = active_client[config.mongo_database]
             identity = _read_active_identity(database)
             recommendations = _read_als_recommendations(database, config, identity, requested_user_id)
             als_product_ids = tuple(row.product_id for row in recommendations)
-            product_catalog, missing_trend_ids = _read_graph_catalog(
+            product_catalog, missing_trend_ids, has_pageranks = _read_graph_catalog(
                 database,
                 config,
                 identity,
                 als_product_ids,
                 trend_ids,
+            )
+            pagerank_bounds = (
+                _read_pagerank_bounds(database, config, identity) if has_pageranks else None
             )
             confirmed_identity = _read_active_identity(database)
             if confirmed_identity != identity:
@@ -356,7 +368,7 @@ def capture_verified_user_sources(
     except SourceCaptureError:
         raise
     except Exception as exc:
-        raise SourceLockError("failed during the accepted Module 4 publication lock scope") from exc
+        raise SourceQueryError("failed during bounded Module 4 source capture") from exc
 
     return CapturedUserSources(
         user_id=requested_user_id,
@@ -367,4 +379,5 @@ def capture_verified_user_sources(
         run_id=identity.run_id,
         model_version=identity.model_version,
         graph_version=identity.graph_version,
+        pagerank_bounds=pagerank_bounds,
     )

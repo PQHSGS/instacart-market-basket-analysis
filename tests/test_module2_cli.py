@@ -55,7 +55,7 @@ def test_validate_records_revision_and_environment(tmp_path, monkeypatch, cli_ru
         runtime.subprocess, "check_output", Mock(side_effect=[commit + "\n", " M file\n" if dirty else ""])
     )
     revision = Mock(wraps=runtime.git_revision)
-    monkeypatch.setattr(cli, "git_revision", revision)
+    monkeypatch.setattr(runtime, "git_revision", revision)
 
     assert cli.main(["validate", "--output", str(tmp_path), "--run-id", "revision-test"]) == 0
 

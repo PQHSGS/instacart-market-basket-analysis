@@ -6,6 +6,8 @@ import re
 from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
+from ..common.mongo import ensure_indexes, mongo_client
+
 
 def rows(df: DataFrame, *sort: str | Column) -> list[dict]:
     """Collect a report DataFrame as dictionaries, optionally sorting it first."""
@@ -15,13 +17,15 @@ def rows(df: DataFrame, *sort: str | Column) -> list[dict]:
 
 
 def history(tables: dict[str, DataFrame]) -> DataFrame:
-    """Enrich prior purchases with order fields and broadcast product dimensions."""
-    order_cols = ["order_id", "user_id", "order_number", "order_dow", "order_hour_of_day",
-                  "days_since_prior_order"]
+    """Enrich prior purchases with only the compact numeric keys needed downstream."""
     return (
         tables["prior"]
-        .join(tables["orders"].where("eval_set = 'prior'").select(*order_cols), "order_id")
-        .join(F.broadcast(tables["products"]), "product_id")
+        .select("order_id", "product_id", "reordered")
+        .join(
+            tables["orders"].where("eval_set = 'prior'").select("order_id", "user_id", "order_hour_of_day"),
+            "order_id",
+        )
+        .join(F.broadcast(tables["products"].select("product_id", "department_id")), "product_id")
     )
 
 
@@ -32,7 +36,7 @@ def metrics(tables: dict[str, DataFrame]) -> tuple[DataFrame, DataFrame, DataFra
     """
     from pyspark import StorageLevel
 
-    enriched = history(tables).persist(StorageLevel.MEMORY_AND_DISK)
+    enriched = history(tables).persist(StorageLevel.DISK_ONLY)
     product = enriched.groupBy("product_id").agg(
         F.count("*").alias("purchase_count"),
         F.countDistinct("user_id").alias("unique_users"),
@@ -112,17 +116,23 @@ def analyze(
     Purchase metrics use prior facts; order distributions include all orders.
     The caller's validated table counts are included unchanged in the report.
     """
+    from pyspark import StorageLevel
+
     enriched, product, department, users = metrics(tables)
+    department_hour_pivot, department_hour_unpivot = department_hour_pivot_unpivot(enriched)
+    product = product.persist(StorageLevel.MEMORY_AND_DISK)
+    department = department.persist(StorageLevel.MEMORY_AND_DISK)
+    users = users.persist(StorageLevel.MEMORY_AND_DISK)
+    department_hour_unpivot = department_hour_unpivot.persist(StorageLevel.MEMORY_AND_DISK)
     try:
-        department_hour_pivot, department_hour_unpivot = department_hour_pivot_unpivot(enriched)
+        pivot_rows = rows(department_hour_pivot, "department_id")
         pivot_total = sum(
-            int(row[column])
-            for row in department_hour_pivot.collect()
-            for column in (str(hour) for hour in range(24))
+            int(row[str(hour)])
+            for row in pivot_rows
+            for hour in range(24)
         )
-        unpivot_total = int(
-            department_hour_unpivot.agg(F.sum("purchase_count").alias("total")).first().total
-        )
+        unpivot_rows = rows(department_hour_unpivot, "department_id", "order_hour_of_day")
+        unpivot_total = sum(int(row["purchase_count"]) for row in unpivot_rows)
         if pivot_total != unpivot_total:
             raise ValueError(
                 f"Department-hour pivot/unpivot total mismatch: {pivot_total} != {unpivot_total}"
@@ -160,13 +170,14 @@ def analyze(
                 .limit(20)
             ),
             "minimum_reorder_support": min_support,
-            "departments": rows(department.join(tables["departments"], "department_id"), "department_id"),
+            "departments": rows(
+                department.join(F.broadcast(tables["departments"]), "department_id"),
+                "department_id",
+            ),
             "orders_by_dow": rows(tables["orders"].groupBy("order_dow").count(), "order_dow"),
             "orders_by_hour": rows(tables["orders"].groupBy("order_hour_of_day").count(), "order_hour_of_day"),
-            "department_hour_pivot": rows(department_hour_pivot, "department_id"),
-            "department_hour_unpivot": rows(
-                department_hour_unpivot, "department_id", "order_hour_of_day"
-            ),
+            "department_hour_pivot": pivot_rows,
+            "department_hour_unpivot": unpivot_rows,
             "pivot_unpivot_validation": {
                 "pivot_total": pivot_total,
                 "unpivot_total": unpivot_total,
@@ -200,10 +211,8 @@ def publish_mongo(outputs: dict[str, DataFrame], uri: str, run_id: str) -> None:
     Cross-collection publication is not a transaction. Consumers can check run_id.
     Only Module 2 collections are replaced; unrelated collections are untouched.
     """
-    from pymongo import MongoClient
-
     timestamp = datetime.now(timezone.utc)
-    with MongoClient(uri, serverSelectionTimeoutMS=10000) as client:
+    with mongo_client(uri) as client:
         db = client.get_default_database(default="instacart")
         for name, key in (
             ("batch_product_metrics", "product_id"),
@@ -225,13 +234,18 @@ def publish_mongo(outputs: dict[str, DataFrame], uri: str, run_id: str) -> None:
                 if batch:
                     collection.insert_many(batch)
                 if key == "product_id":
-                    collection.create_index(
-                        [("purchase_count", -1), ("product_id", 1)],
-                        name="idx_batch_product_purchase_count_desc_product_id_asc",
-                    )
-                    collection.create_index(
-                        [("reorder_rate", -1), ("product_id", 1)],
-                        name="idx_batch_product_reorder_rate_desc_product_id_asc",
+                    ensure_indexes(
+                        collection,
+                        [
+                            (
+                                [("purchase_count", -1), ("product_id", 1)],
+                                {"name": "idx_batch_product_purchase_count_desc_product_id_asc"},
+                            ),
+                            (
+                                [("reorder_rate", -1), ("product_id", 1)],
+                                {"name": "idx_batch_product_reorder_rate_desc_product_id_asc"},
+                            ),
+                        ],
                     )
                 collection.rename(name, dropTarget=True)
             except Exception:

@@ -167,11 +167,7 @@ def progress_logger(
             batch_id = progress.get("batchId")
             if batch_id is None or (last_batch_id is not None and batch_id <= last_batch_id):
                 continue
-            if (
-                on_progress is not None
-                and last_batch_id is not None
-                and batch_id != last_batch_id + 1
-            ):
+            if last_batch_id is not None and batch_id != last_batch_id + 1:
                 raise RuntimeError("completed Spark batch progress was lost")
             record = _progress_record(progress)
             fh.write(json.dumps(record, default=str) + "\n")
