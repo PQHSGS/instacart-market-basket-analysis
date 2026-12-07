@@ -45,3 +45,10 @@
 ## 9. Communication & Pre-Push Verification Invariants
 - **Answer First on Diagnostic Inquiries**: When the user asks a question about errors, failures, or status (e.g., "what's the problem?"), immediately explain what is known. Do not silently chain background tasks, tool installations, or multi-step fixes across multiple turns without directly updating the user.
 - **Mandatory Pre-Push Lint Verification**: Never push commits to remote branches without running both the linter (`ruff check .`) and the relevant test suite locally. Zero tolerance for unverified syntax, unused imports, or undefined variable names reaching remote CI.
+
+## 10. High-Level Soundness & Big-Data First
+- **Validate the high-level approach before coding or tuning**: Before writing implementation or optimization code, verify that the chosen model, metric, or formula genuinely solves the domain goal (e.g., do not serve pure collaborative filtering alone where personal replenishment dominates, and do not label raw volume a "trend" instead of velocity/lift).
+- **Assume Big-Data scale across every data stage**: Loading, cleaning, feature engineering, train/test splitting, evaluation, and inference must avoid driver bottlenecks (no collecting full user/item tables to the driver), uncached multi-pass recomputation, or silent train/eval leakage.
+
+## 11. Clean-Slate State Hygiene
+- **Purge stale artifacts after behavioral changes**: When data generation, schemas, or models change, explicitly check and remove outdated generated data, caches, Docker volumes/temporary images, and WSL2/Ubuntu run directories so fresh runs never mix or fail on unowned legacy state.
