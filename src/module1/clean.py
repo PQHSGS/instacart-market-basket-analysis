@@ -9,7 +9,7 @@ Fixes applied:
   6. Unpurchased catalog products retained
 
 Usage:
-  python -m src.module1.clean [--data-dir data] [--output-dir data/clean] [--validate]
+  python -m src.module1.clean [--data-dir data] [--output-dir data/clean]
 """
 
 from __future__ import annotations
@@ -468,7 +468,6 @@ def main() -> int:
     parser.add_argument("--data-dir", default=str(default_data_dir))
     parser.add_argument("--raw-dir", default=None, help="six-file input directory; defaults to <data-dir>/raw")
     parser.add_argument("--output-dir", dest="output_dir", default=None)
-    parser.add_argument("--validate", action="store_true", help="Print data quality audit statistics")
     args = parser.parse_args()
 
     data_dir = Path(args.data_dir)
@@ -512,14 +511,13 @@ def main() -> int:
     print("\n[clean] outputs written to", output_dir)
     for name, count in row_counts.items():
         print(f"  {name}: {count:,}")
-    if args.validate:
-        print("\n[validate]")
-        print(f"  first-order NaN gaps -> 0            : {order_stats['first_order_nan_gap']:,}")
-        print(f"  cap-30 rows reconstructed [30,36]    : {order_stats['cap30_rows']:,}")
-        print(f"  reconstructed gap in [30,36]         : {order_stats['cap_recovered_range_ok']}")
-        print(f"  DOW mismatches after reconstruction  : {order_stats['dow_mismatch_after_recovery']}")
-        print(f"  \\xa0 product names cleaned           : {product_stats['nbsp_rows']}")
-        print(f"  eval_set counts                      : {order_stats['eval_set_counts']}")
+    print("\n[validate]")
+    print(f"  first-order NaN gaps -> 0            : {order_stats['first_order_nan_gap']:,}")
+    print(f"  cap-30 rows reconstructed [30,36]    : {order_stats['cap30_rows']:,}")
+    print(f"  reconstructed gap in [30,36]         : {order_stats['cap_recovered_range_ok']}")
+    print(f"  DOW mismatches after reconstruction  : {order_stats['dow_mismatch_after_recovery']}")
+    print(f"  \\xa0 product names cleaned           : {product_stats['nbsp_rows']}")
+    print(f"  eval_set counts                      : {order_stats['eval_set_counts']}")
     return 0
 
 

@@ -856,12 +856,11 @@ def run_graph(spark, tables, prior, config: Config, _run_id: str, graph_version:
         edges,
         config.graph_reset_probability,
         config.graph_max_iter,
-        backend=config.graph_backend,
     ).cache()
     validation = validate_metrics(raw_metrics, edges, vertices)
     validation.update(
         {
-            "backend": config.graph_backend,
+            "backend": "graphframes",
             "reset_probability": config.graph_reset_probability,
             "max_iter": config.graph_max_iter,
             "directed_edge_count": _validate_directed_edges(edges),
@@ -1024,7 +1023,6 @@ def build_parser():
     parser.add_argument("--graph-min-edge-weight", type=int)
     parser.add_argument("--graph-reset-probability", type=float)
     parser.add_argument("--graph-max-iter", type=int)
-    parser.add_argument("--graph-backend", choices=["graphframes"], default="graphframes")
     parser.add_argument("--graph-top-products", type=int)
     parser.add_argument("--executor-memory")
     parser.add_argument("--executor-cores", type=int)
@@ -1055,7 +1053,6 @@ def main(argv=None):
         "graph_min_edge_weight": args.graph_min_edge_weight,
         "graph_reset_probability": args.graph_reset_probability,
         "graph_max_iter": args.graph_max_iter,
-        "graph_backend": args.graph_backend,
         "graph_top_products": args.graph_top_products,
         "executor_memory": args.executor_memory,
         "executor_cores": args.executor_cores,

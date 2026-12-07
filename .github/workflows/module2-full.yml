@@ -41,8 +41,8 @@ jobs:
         run: python scripts/fetch_instacart.py
       - name: Regenerate corrected Module 1 handoff
         run: |
-          python -m src.module1.clean --validate
-          python -m src.module1.generate --scenario default --scatter-weeks 13 --batch-users 2000 --out-dir data/synthesized/scatter_3m
+          python -m src.module1.clean
+          python -m src.module1.generate --scenario default --scatter-weeks 13 --batch-users 2000 --output-dir data/synthesized/scatter_3m
       - name: Build pinned Spark runtime and run tests
         run: |
           docker compose build spark-master

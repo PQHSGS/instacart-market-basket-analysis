@@ -225,7 +225,7 @@ def step_module1() -> dict:
 
     env = dict(os.environ)
     _subprocess(
-        [sys.executable, "-m", "src.module1.clean", "--data-dir", str(work_root), "--raw-dir", str(INPUT_ROOT), "--output-dir", str(clean_dir), "--validate"],
+        [sys.executable, "-m", "src.module1.clean", "--data-dir", str(work_root), "--raw-dir", str(INPUT_ROOT), "--output-dir", str(clean_dir)],
         env=env, log_path=work_root / "clean.log", timeout=min(1800, step_timeout),
     )
     generate = [
@@ -370,7 +370,6 @@ def step_module4() -> dict:
     als_cfg = models_cfg["als"]
     graph_cfg = models_cfg["graph"]
 
-    graph_backend = graph_cfg["backend"]
     graph_weight = str(graph_cfg["min_edge_weight"])
     step_timeout = get_step_timeout("module4", values["PIPELINE_MODE"])
 
@@ -379,7 +378,7 @@ def step_module4() -> dict:
         "--master", "local[2]", "--output", str(output), "--run-id", f"k8s-{values['PIPELINE_RUN_ID']}",
         "--model-version", als_model_version(values['PIPELINE_RUN_ID']),
         "--graph-version", graph_version(values['PIPELINE_RUN_ID']),
-        "--graph-backend", graph_backend, "--graph-min-edge-weight", graph_weight,
+        "--graph-min-edge-weight", graph_weight,
         "--scope", "staged_fixture" if values["PIPELINE_MODE"] == "fixture" else "full_data",
     ]
     args += ["--pilot-users", str(als_cfg["pilot_users"]), "--max-trials", str(als_cfg["max_trials"])]

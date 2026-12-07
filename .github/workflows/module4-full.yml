@@ -23,7 +23,7 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python scripts/fetch_instacart.py
-          python -m src.module1.clean --validate
+          python -m src.module1.clean
           docker compose build spark-master spark-worker
           docker compose up -d --wait namenode datanode mongodb spark-master spark-worker
           docker compose exec -T namenode hdfs dfsadmin -safemode wait

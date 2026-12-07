@@ -171,7 +171,7 @@ class RawDiagnosticTests(unittest.TestCase):
             python() {
               case "$*" in
                 "scripts/fetch_instacart.py") return 0 ;;
-                "-m src.module1.clean --validate") return "$PREFLIGHT_STATUS" ;;
+                "-m src.module1.clean") return "$PREFLIGHT_STATUS" ;;
                 "-m src.module1.raw_diagnostic --raw-dir data/raw") printf 'diagnostic-ran\\n'; return "$DIAGNOSTIC_STATUS" ;;
                 *"src.module1.generate"*) printf 'generation-ran\\n'; return 0 ;;
                 *) return 90 ;;

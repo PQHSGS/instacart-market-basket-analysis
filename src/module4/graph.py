@@ -88,18 +88,14 @@ def pagerank(
     edges,
     reset_probability: float = 0.15,
     max_iter: int = 10,
-    backend: str = "graphframes",
 ):
-    """Run topology-only PageRank with an explicitly selected implementation."""
-
+    """Run topology-only GraphFrames PageRank."""
     if not 0.0 < reset_probability < 1.0:
         raise ValueError("reset_probability must be between 0 and 1")
     if max_iter < 1:
         raise ValueError("max_iter must be positive")
     vertex_frame = vertices.select("id").distinct()
     edge_frame = edges.select("src", "dst").distinct()
-    if backend != "graphframes":
-        raise ValueError(f"backend must be 'graphframes'; got {backend!r}")
     from graphframes import GraphFrame
 
     graph = GraphFrame(vertex_frame, edge_frame)
@@ -108,11 +104,11 @@ def pagerank(
     )
 
 
-def build_metrics(vertices, edges, reset_probability=0.15, max_iter=10, backend="graphframes"):
+def build_metrics(vertices, edges, reset_probability=0.15, max_iter=10):
     """Join graph topology metrics with PageRank for every graph vertex."""
     topology = weighted_degree(edges, vertices)
     ranks = pagerank(
-        vertices, directed_edges(edges), reset_probability, max_iter, backend
+        vertices, directed_edges(edges), reset_probability, max_iter
     ).withColumnRenamed("id", "product_id")
     return topology.join(ranks, "product_id", "left")
 

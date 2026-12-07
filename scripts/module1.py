@@ -25,39 +25,33 @@ def main() -> None:
         choices=["all", "clean", "generate", "stage"],
         help="Pipeline step to execute (default: all)",
     )
-    parser.add_argument("--scenario", default="default", help="Synthetic generation preset scenario")
-    parser.add_argument("--scatter-weeks", type=int, default=13, help="Scatter window in weeks (default: 13)")
+    parser.add_argument("--scenario", default=None, help="Synthetic generation preset scenario (defaults to config/pipeline.yaml)")
+    parser.add_argument("--scatter-weeks", type=int, default=None, help="Scatter window in weeks (defaults to config/pipeline.yaml)")
     parser.add_argument(
-        "--out-dir",
-        default="data/synthesized/scatter_3m",
-        help="Output directory for generated feed (default: data/synthesized/scatter_3m)",
+        "--output-dir",
+        default="data/synthesized/latest",
+        help="Output directory for generated feed (default: data/synthesized/latest)",
     )
     args = parser.parse_args()
 
     if args.step in ("all", "clean"):
-        run_step("clean", "--validate")
+        run_step("clean")
     if args.step in ("all", "generate"):
-        run_step(
-            "generate",
-            "--scenario",
-            args.scenario,
-            "--scatter-weeks",
-            str(args.scatter_weeks),
-            "--out-dir",
-            args.out_dir,
-        )
+        generate_args = ["--output-dir", args.output_dir]
+        if args.scenario is not None:
+            generate_args.extend(["--scenario", args.scenario])
+        if args.scatter_weeks is not None:
+            generate_args.extend(["--scatter-weeks", str(args.scatter_weeks)])
+        run_step("generate", *generate_args)
     if args.step in ("all", "stage"):
         root = Path(__file__).resolve().parents[1]
         print("==> [Module 1] Ensuring HDFS services (namenode, datanode) are running...", flush=True)
         subprocess.run(
-            ["docker", "compose", "up", "-d", "--remove-orphans", "namenode", "datanode"],
+            ["docker", "compose", "up", "-d", "namenode", "datanode"],
             cwd=root,
             check=True,
         )
-        # Stage the same feed selected for generation.  Without this argument,
-        # a custom --out-dir would be silently ignored and the default feed
-        # (scatter_3m) could be uploaded instead.
-        run_step("stage_hdfs", "--feed", args.out_dir)
+        run_step("stage_hdfs", "--feed", args.output_dir)
 
 
 if __name__ == "__main__":

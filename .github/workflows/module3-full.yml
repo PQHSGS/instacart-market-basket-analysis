@@ -50,7 +50,7 @@ jobs:
       - name: Regenerate bounded Module 1 feed
         run: |
           python scripts/fetch_instacart.py
-          if python -m src.module1.clean --validate; then
+          if python -m src.module1.clean; then
             :
           else
             validation_status=$?
@@ -58,7 +58,7 @@ jobs:
             exit "$validation_status"
           fi
           python -m src.module1.generate --scenario default --scatter-weeks 13 \
-            --limit-users 500 --batch-users 500 --out-dir data/synthesized/module3_dev
+            --limit-users 500 --batch-users 500 --output-dir data/synthesized/module3_dev
       - name: Build pinned Spark runtime and run repository fixtures
         run: |
           docker compose build spark-master

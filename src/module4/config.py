@@ -26,7 +26,6 @@ class Config:
     graph_min_edge_weight: int = 2
     graph_reset_probability: float = 0.15
     graph_max_iter: int = 10
-    graph_backend: str = "graphframes"
     graph_top_products: int | None = None
     executor_memory: str = "1g"
     executor_cores: int = 2
@@ -53,8 +52,6 @@ class Config:
         reset_probability = finite_number(self.graph_reset_probability, "graph_reset_probability")
         if not 0.0 < reset_probability < 1.0:
             raise ValueError("graph_reset_probability must be between 0 and 1")
-        if self.graph_backend != "graphframes":
-            raise ValueError("graph_backend must be graphframes")
         if self.graph_top_products is not None:
             positive_int(self.graph_top_products, "graph_top_products")
             if self.graph_top_products < 2:
@@ -92,7 +89,6 @@ class Config:
         values = {
             "root": os.environ.get("MODULE4_ROOT", cls.root),
             "master": os.environ.get("SPARK_MASTER", cls.master),
-            "graph_backend": os.environ.get("MODULE4_GRAPH_BACKEND", cls.graph_backend),
             "executor_memory": os.environ.get("MODULE4_EXECUTOR_MEMORY", cls.executor_memory),
             "mongodb_uri": os.environ.get("MONGODB_URI", cls.mongodb_uri),
             "mongo_database": os.environ.get("MODULE4_MONGO_DATABASE", cls.mongo_database),

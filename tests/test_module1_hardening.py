@@ -418,7 +418,7 @@ def test_raw_gap_six_file_cleaning_publishes_expected_values_and_schema(tmp_path
     raw_before = {path.name: path.read_bytes() for path in raw_dir.iterdir()}
     output = tmp_path / "clean"
     monkeypatch.setattr(
-        "sys.argv", ["clean", "--data-dir", str(data_dir), "--output-dir", str(output), "--validate"]
+        "sys.argv", ["clean", "--data-dir", str(data_dir), "--output-dir", str(output)]
     )
 
     assert raw_clean.main() == 0
