@@ -66,8 +66,6 @@ class HybridRankingConfig:
     @classmethod
     def from_pipeline_config(cls, path: Any = None) -> "HybridRankingConfig":
         cfg_path = Path(path) if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
-        if path is None and not cfg_path.exists():
-            return cls()
         hybrid_cfg = config_section(read_yaml_mapping(cfg_path), "models", "hybrid")
         if set(hybrid_cfg) - {"alpha", "beta", "gamma", "output_top_k", "window_minutes"}:
             raise ValueError("models.hybrid contains unsupported settings")

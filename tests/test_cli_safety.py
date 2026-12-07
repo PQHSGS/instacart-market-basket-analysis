@@ -193,7 +193,7 @@ def test_mongo_validation_error_is_safe_and_client_is_closed(monkeypatch):
 
 
 def install_module4(monkeypatch):
-    monkeypatch.setattr(module4, "revision", lambda: {"commit": "fixture", "dirty": False})
+    monkeypatch.setattr(module4, "git_revision", lambda *_args, **_kwargs: {"commit": "fixture", "dirty": False})
     monkeypatch.setattr(module4, "source_digest", lambda: "fixture-digest")
     monkeypatch.setattr(module4, "_runtime_metadata", lambda _: {})
     monkeypatch.setattr(module4, "read_inputs", lambda *_: {})

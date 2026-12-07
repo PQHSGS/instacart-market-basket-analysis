@@ -37,8 +37,7 @@ def _trial_grid(max_trials: int = 12) -> list[ALSParams]:
     if not 1 <= max_trials <= 12:
         raise ValueError("max_trials must be between 1 and 12")
     custom_params = None
-    local_cfg = Path("config/pipeline.yaml")
-    pipeline_cfg = local_cfg if local_cfg.exists() else REPOSITORY_ROOT / "config" / "pipeline.yaml"
+    pipeline_cfg = REPOSITORY_ROOT / "config" / "pipeline.yaml"
     if pipeline_cfg.exists():
         als_cfg = config_section(read_yaml_mapping(pipeline_cfg), "models", "als")
         if set(als_cfg) - {"rank", "max_iter", "reg_param", "alpha", "strength_col", "recommendation_k", "pilot_users", "max_trials"}:
@@ -106,6 +105,7 @@ def _run_trial(
     params: ALSParams,
     config: Config,
     *,
+    spark_context,
     phase: str,
     trial_id: int,
     input_interactions: int,
@@ -130,7 +130,6 @@ def _run_trial(
     total_started = time.perf_counter()
     model = None
     recommendations = None
-    spark_context = training_frame.sparkSession.sparkContext
     spark_context.setJobGroup(job_group, job_description, True)
     try:
         fit_started = time.perf_counter()
@@ -239,6 +238,7 @@ def tune_als(
         for trial_id, params in enumerate(trial_params, 1):
             trial = _run_trial(
                 pilot_training, users, pilot_truth, params, config,
+                spark_context=spark_context,
                 phase="pilot",
                 trial_id=trial_id,
                 input_interactions=state["pilot_training_interactions"],
@@ -275,6 +275,7 @@ def tune_als(
         for full_id, pilot_trial in enumerate(shortlist, 1):
             trial = _run_trial(
                 full_training, full_users, full_truth, ALSParams(**pilot_trial["params"]), config,
+                spark_context=spark_context,
                 phase="full_internal_validation",
                 trial_id=full_id,
                 pilot_trial_id=pilot_trial["trial_id"],

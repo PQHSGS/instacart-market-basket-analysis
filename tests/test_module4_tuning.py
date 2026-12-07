@@ -35,7 +35,7 @@ def test_trial_grid_preserves_order_parameters_and_prefixes(tmp_path, monkeypatc
 
 
 def test_yaml_trial_is_first_and_duplicate_candidates_are_removed(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/pipeline.yaml").write_text(
         "models:\n  als:\n    rank: 16\n    max_iter: 5\n    reg_param: 0.01\n    alpha: 10\n"

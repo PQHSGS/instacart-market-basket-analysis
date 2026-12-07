@@ -12,6 +12,7 @@ from src.module3.config import Config as StreamConfig
 from src.module4.config import Config as ModelConfig
 from src.module4.als import ALSParams
 from src.module4.hybrid.config import HybridRankingConfig
+from src.module4 import tuning
 from src.module4.cli import _trial_grid
 
 
@@ -204,7 +205,7 @@ def test_als_configuration_never_silently_discards_invalid_yaml(tmp_path, monkey
     directory = tmp_path / "config"
     directory.mkdir()
     (directory / "pipeline.yaml").write_text(text)
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     with pytest.raises(ValueError):
         _trial_grid(1)
 
@@ -219,7 +220,7 @@ def test_als_constructor_rejects_invalid_numeric_parameters(field, value):
 
 
 def test_als_valid_yaml_keeps_selected_parameters_and_missing_file_defaults(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     assert asdict(_trial_grid(1)[0]) == {
         "rank": 32, "max_iter": 10, "reg_param": 0.1, "alpha": 10.0, "strength_col": "strength_raw",
     }
@@ -236,7 +237,7 @@ def test_als_cli_checks_yaml_before_spark_or_output_creation(tmp_path, monkeypat
 
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "pipeline.yaml").write_text("models: [broken")
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     session = MagicMock(side_effect=AssertionError("invalid YAML started Spark"))
     monkeypatch.setattr(cli, "session", session)
     with pytest.raises(ValueError):
@@ -250,7 +251,7 @@ def test_unknown_model_settings_are_not_silently_discarded(tmp_path, monkeypatch
     (tmp_path / "config").mkdir()
     path = tmp_path / "config" / "pipeline.yaml"
     path.write_text(f"models:\n  {model}:\n    synthetic_unknown_option: 10\n")
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     with pytest.raises(ValueError, match="unsupported"):
         _trial_grid(1) if model == "als" else HybridRankingConfig.from_pipeline_config(path)
 
@@ -277,9 +278,10 @@ def test_hybrid_explicit_yaml_errors_are_not_converted_to_defaults(tmp_path, tex
         HybridRankingConfig.from_pipeline_config(path)
 
 
-def test_hybrid_explicit_missing_file_fails_and_optional_default_is_preserved(tmp_path, monkeypatch):
+def test_hybrid_explicit_missing_file_fails_and_default_resolves_repo_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert HybridRankingConfig.from_pipeline_config() == HybridRankingConfig()
+    loaded = HybridRankingConfig.from_pipeline_config()
+    assert (loaded.alpha, loaded.beta, loaded.gamma, loaded.output_top_k) == (0.5, 0.2, 0.3, 20)
     with pytest.raises(ValueError):
         HybridRankingConfig.from_pipeline_config(tmp_path / "missing.yaml")
 
