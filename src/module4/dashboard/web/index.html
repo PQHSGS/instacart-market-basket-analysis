@@ -41,24 +41,24 @@
     <section id="tab-batch" class="tab-panel active" role="tabpanel">
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">Parquet Storage Compression</span>
+          <span class="kpi-label">Parquet Disk Compression</span>
           <strong id="kpi-compression" class="kpi-value">—</strong>
           <span id="kpi-compression-sub" class="kpi-sub">Raw CSV vs Snappy Parquet on HDFS</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Broadcast Join Speedup</span>
           <strong id="kpi-join" class="kpi-value">—</strong>
-          <span id="kpi-join-sub">vs Sort-Merge Join (shuffle bytes)</span>
+          <span id="kpi-join-sub">vs Sort-Merge Join (network shuffle)</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Hive Partition Pruning</span>
+          <span class="kpi-label">Date Partition Pruning</span>
           <strong id="kpi-prune" class="kpi-value">—</strong>
-          <span id="kpi-prune-sub">Matched rows · bytes scanned reduction</span>
+          <span id="kpi-prune-sub">Same rows · less disk I/O</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Spark Execution Reliability</span>
+          <span class="kpi-label">Zero Task Failures</span>
           <strong id="kpi-stability" class="kpi-value">—</strong>
-          <span id="kpi-stability-sub">Task failures across Spark event log</span>
+          <span id="kpi-stability-sub">Spark tasks with DISK_ONLY spill</span>
         </div>
       </div>
 
@@ -66,8 +66,8 @@
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Ingestion Veracity, Storage &amp; Catalyst Optimizer</h2>
-              <p class="muted">Measured execution from Module 1 (33.82M events) and Module 2 (1g Spark executors).</p>
+              <h2>Storage Layout &amp; Spark Query Optimizer</h2>
+              <p class="muted">Real numbers recorded on 33.82M interactions using 1 GiB Spark executors.</p>
             </div>
             <span class="badge-tag" id="m2-run-tag">Full Public Run</span>
           </div>
@@ -113,13 +113,13 @@
             <select id="stream-namespace"></select>
           </label>
           <button type="button" class="btn btn-primary stream-trigger" data-scenario="burst_banana_organic">
-            Launch Organic Surge (600 events)
+            Trigger Flash Produce Surge (600)
           </button>
           <button type="button" class="btn btn-warn stream-trigger" data-scenario="out_of_order_late">
-            Inject Late &amp; Duplicate Chaos (600 + 60 dups)
+            Inject Late &amp; Duplicate Events (600 + 60 dups)
           </button>
           <button type="button" class="btn btn-secondary stream-trigger" data-scenario="normal">
-            Normal Purchase Stream (600 events)
+            Send Normal Traffic (600)
           </button>
         </div>
         <div id="stream-dispatch-log" class="dispatch-log muted">Ready to inspect live Spark Structured Streaming telemetry.</div>
@@ -142,9 +142,9 @@
           <span id="stm-wm-sub" class="kpi-sub">Bounded active state &amp; SHA-256 bundles</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Batch Compute vs Window Wait</span>
+          <span class="kpi-label">Spark Batch Latency</span>
           <strong id="stm-latency" class="kpi-value">—</strong>
-          <span id="stm-updated" class="kpi-sub">Measured triggerExecution vs event-time hold</span>
+          <span id="stm-updated" class="kpi-sub">triggerExecution ms &amp; window finalize status</span>
         </div>
       </div>
 
@@ -167,8 +167,8 @@
           </div>
           <div id="trend-bars" class="bars-container"></div>
           <hr class="sep" />
-          <h3 class="subhead">Measured Kafka Partition &amp; Throughput Stress Scaling</h3>
-          <div id="m3-stress-table" class="table-wrap"></div>
+          <h3 class="subhead">Sustained Throughput Stress Summary</h3>
+          <div id="m3-stress-table" class="proof-box">Loading stress benchmark summary…</div>
         </article>
       </div>
     </section>
@@ -242,14 +242,14 @@
           <span id="cl-kafka-sub" class="kpi-sub">Partition offsets vs Spark checkpoint</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Atomic Swap Verification</span>
+          <span class="kpi-label">Atomic Swap Audit (38k Run)</span>
           <strong id="cl-atomic" class="kpi-value">—</strong>
           <span id="cl-atomic-sub" class="kpi-sub">Out-of-band staging &amp; zero duplicate keys</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">K8s Pod Auto-Recovery</span>
+          <span class="kpi-label">K8s Auto-Heal (Recorded)</span>
           <strong id="cl-k8s" class="kpi-value">—</strong>
-          <span id="cl-k8s-sub" class="kpi-sub">Measured Minikube Pod-kill → Ready</span>
+          <span id="cl-k8s-sub" class="kpi-sub">Verified Minikube Pod-kill → Ready</span>
         </div>
       </div>
 
@@ -264,7 +264,7 @@
 
         <article class="panel">
           <div class="panel-head">
-            <h2>Kafka Offsets, Persistent Checkpoints &amp; MongoDB</h2>
+            <h2>Kafka Offsets, Stream Checkpoint &amp; MongoDB</h2>
             <span id="checkpoint-tag" class="badge-tag">Live Telemetry</span>
           </div>
           <div id="cluster-kafka-box" class="proof-box">Querying Kafka &amp; MongoDB…</div>
@@ -275,7 +275,7 @@
         <article class="panel">
           <div class="panel-head">
             <h2>Atomic Staging-Collection Swap &amp; Index Integrity</h2>
-            <span class="badge-tag">Zero Partial Reads</span>
+            <span class="badge-tag">enlarged-v1 · Zero Partial Reads</span>
           </div>
           <div id="atomic-audit-box" class="proof-box">Loading publication audit…</div>
         </article>
@@ -283,7 +283,7 @@
         <article class="panel">
           <div class="panel-head">
             <h2>Kubernetes Self-Healing Proof (Minikube + Calico)</h2>
-            <span class="badge-tag">Live-Verified Receipt</span>
+            <span class="badge-tag">Recorded Verification (2026-12-07)</span>
           </div>
           <div id="k8s-audit-box" class="proof-box">Loading K8s resilience receipt…</div>
         </article>

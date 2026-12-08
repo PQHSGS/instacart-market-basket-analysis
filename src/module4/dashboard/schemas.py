@@ -346,6 +346,7 @@ class HybridServeResponse(StrictResponse):
     query_latency_ms: FiniteFloat = Field(default=0.0, ge=0)
     index_used: StrictStr = "IXSCAN uq_model_user_rank"
     session_cart_ids: list[StrictInt] = Field(default_factory=list)
+    session_cart_names: list[StrictStr] = Field(default_factory=list)
     weights: dict[str, FiniteFloat]
     items: list[HybridServeItem]
     observed_at: datetime

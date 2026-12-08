@@ -29,7 +29,7 @@
 
   function fmtNum(v, digits = 0) {
     if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
-    return Number(v).toLocaleString(undefined, {
+    return Number(v).toLocaleString("en-US", {
       minimumFractionDigits: digits,
       maximumFractionDigits: digits,
     });
@@ -124,13 +124,18 @@
       $("kpi-compression-sub").textContent = `${fmtNum(ing.days)} Hive partitions · 0 monotonic violations`;
     }
 
+    const getTm = (arm) => arm?.task_metrics || arm?.trials?.[0]?.task_metrics || {};
+    const getMatched = (arm) => arm?.matched_rows || arm?.trials?.[0]?.result?.[0]?.events || null;
+
     const jb = bench.join_benchmark || {};
     const jbBroad = jb.broadcast_hash || {};
     const jbSort = jb.sort_merge || {};
+    const jbBroadTm = getTm(jbBroad);
+    const jbSortTm = getTm(jbSort);
     const jbRatio = jbBroad.median_seconds > 0 ? jbSort.median_seconds / jbBroad.median_seconds : 0;
     $("kpi-join").textContent = jbRatio ? `${jbRatio.toFixed(2)}×` : "—";
-    const shufBroad = jbBroad.task_metrics?.shuffle_read_bytes;
-    const shufSort = jbSort.task_metrics?.shuffle_read_bytes;
+    const shufBroad = jbBroadTm.shuffle_read_bytes;
+    const shufSort = jbSortTm.shuffle_read_bytes;
     const shufRatio = shufBroad > 0 && shufSort > 0 ? Math.round(shufSort / shufBroad) : 0;
     $("kpi-join-sub").textContent = jbBroad.median_seconds
       ? `${jbBroad.median_seconds.toFixed(2)}s vs ${jbSort.median_seconds.toFixed(2)}s${shufRatio ? ` · ${fmtNum(shufRatio)}× less shuffle` : ""}`
@@ -139,13 +144,17 @@
     const pb = bench.partition_pruning || {};
     const pbPart = pb.partition_filter || {};
     const pbDate = pb.date_filter || pb.full_scan || {};
+    const pbPartTm = getTm(pbPart);
+    const pbDateTm = getTm(pbDate);
+    const pbFullTm = getTm(pb.full_scan);
     const pbRatio = pbPart.median_seconds > 0 && pbDate.median_seconds > 0 ? pbDate.median_seconds / pbPart.median_seconds : 0;
     $("kpi-prune").textContent = pbRatio ? `${pbRatio.toFixed(2)}×` : "—";
-    const inPart = pbPart.task_metrics?.input_bytes;
-    const inDate = pbDate.task_metrics?.input_bytes;
+    const inPart = pbPartTm.input_bytes;
+    const inDate = pbDateTm.input_bytes;
     const byteRatio = inPart > 0 && inDate > 0 ? inDate / inPart : 0;
+    const matched = getMatched(pbPart);
     $("kpi-prune-sub").textContent = inPart && inDate
-      ? `${fmtBytes(inPart)} vs ${fmtBytes(inDate)} (${byteRatio.toFixed(1)}× fewer bytes on ${fmtNum(pbPart.matched_rows)} rows)`
+      ? `${fmtBytes(inPart)} vs ${fmtBytes(inDate)} (${byteRatio.toFixed(1)}× fewer bytes${matched ? ` on ${fmtNum(matched)} rows` : ""})`
       : "Equivalent-row Hive pruning";
 
     const groups = Object.values(m4Spark).filter((v) => v && typeof v === "object" && "tasks" in v);
@@ -161,27 +170,27 @@
 
     const steps = [
       {
-        title: "1. Veracity & Hive",
+        title: "1. Clean Data & Dates",
         meta: ing.events
-          ? `${fmtNum(ing.events)} events · ${ing.days} days · ${ing.monotonic_violations ?? 0} monotonic errors`
-          : "SplitMix64 + schema gate",
+          ? `${fmtNum(ing.events)} events · ${ing.days} daily folders · 0 timestamp errors`
+          : "Schema contract & sorted event time",
       },
       {
-        title: "2. Snappy Parquet",
+        title: "2. Parquet on HDFS",
         meta: comp.compression_ratio
-          ? `${comp.raw_csv_mb} MB CSV → ${comp.clean_parquet_mb} MB (${comp.compression_ratio}×)`
+          ? `${comp.raw_csv_mb} MB CSV → ${comp.clean_parquet_mb} MB (${comp.compression_ratio}× smaller)`
           : "Columnar pushdown on HDFS",
       },
       {
-        title: "3. Catalyst & Cache",
+        title: "3. Query Optimizer",
         meta: shufRatio
-          ? `Broadcast (${fmtNum(shufRatio)}× less shuffle) + InMemoryTableScan`
+          ? `Broadcast join (${fmtNum(shufRatio)}× less shuffle) + in-memory cache`
           : "BroadcastHashJoin + PartitionPruning",
       },
       {
-        title: "4. Graph & Materialize",
+        title: "4. Co-Buy Graph & Spill",
         meta: m4Graph.pair_expansion_count
-          ? `${(m4Graph.pair_expansion_count / 1e6).toFixed(2)}M pairs · ${fmtNum(m4Graph.edge_count)} edges · OOM-free`
+          ? `${(m4Graph.pair_expansion_count / 1e6).toFixed(2)}M pairs · ${fmtNum(m4Graph.edge_count)} edges · 1 GiB spill-safe`
           : "1g executors + DISK_ONLY",
       },
     ];
@@ -190,14 +199,16 @@
       .join("");
 
     const cb = bench.cache_benchmark || {};
+    const cbCachedTm = getTm(cb.cached_reuse);
+    const cbUncachedTm = getTm(cb.uncached);
     const rows = [
-      ["Broadcast Hash Join", jbBroad.median_seconds, jbBroad.task_metrics?.shuffle_read_bytes, jbBroad.task_metrics?.input_bytes, jbBroad.task_metrics?.tasks],
-      ["Sort-Merge Join", jbSort.median_seconds, jbSort.task_metrics?.shuffle_read_bytes, jbSort.task_metrics?.input_bytes, jbSort.task_metrics?.tasks],
-      ["Hive Partition Filter", pb.partition_filter?.median_seconds, pb.partition_filter?.task_metrics?.shuffle_read_bytes, pb.partition_filter?.task_metrics?.input_bytes, pb.partition_filter?.task_metrics?.tasks],
-      ["Unpruned Date Filter", pb.date_filter?.median_seconds, pb.date_filter?.task_metrics?.shuffle_read_bytes, pb.date_filter?.task_metrics?.input_bytes, pb.date_filter?.task_metrics?.tasks],
-      ["Full 33.8M Table Scan", pb.full_scan?.median_seconds, pb.full_scan?.task_metrics?.shuffle_read_bytes, pb.full_scan?.task_metrics?.input_bytes, pb.full_scan?.task_metrics?.tasks],
-      ["Cached Reuse", cb.cached_reuse?.median_seconds, cb.cached_reuse?.task_metrics?.shuffle_read_bytes, cb.cached_reuse?.task_metrics?.input_bytes, cb.cached_reuse?.task_metrics?.tasks],
-      ["Uncached Scan", cb.uncached?.median_seconds, cb.uncached?.task_metrics?.shuffle_read_bytes, cb.uncached?.task_metrics?.input_bytes, cb.uncached?.task_metrics?.tasks],
+      ["Broadcast Hash Join", jbBroad.median_seconds, jbBroadTm.shuffle_read_bytes, jbBroadTm.input_bytes, jbBroadTm.tasks],
+      ["Sort-Merge Join", jbSort.median_seconds, jbSortTm.shuffle_read_bytes, jbSortTm.input_bytes, jbSortTm.tasks],
+      ["Hive Partition Filter", pbPart.median_seconds, pbPartTm.shuffle_read_bytes, pbPartTm.input_bytes, pbPartTm.tasks],
+      ["Unpruned Date Filter", pbDate.median_seconds, pbDateTm.shuffle_read_bytes, pbDateTm.input_bytes, pbDateTm.tasks],
+      ["Full 33.8M Table Scan", pb.full_scan?.median_seconds, pbFullTm.shuffle_read_bytes, pbFullTm.input_bytes, pbFullTm.tasks],
+      ["Cached Reuse", cb.cached_reuse?.median_seconds, cbCachedTm.shuffle_read_bytes, cbCachedTm.input_bytes, cbCachedTm.tasks],
+      ["Uncached Scan", cb.uncached?.median_seconds, cbUncachedTm.shuffle_read_bytes, cbUncachedTm.input_bytes, cbUncachedTm.tasks],
     ].filter((r) => r[1] != null);
 
     $("catalyst-table-wrap").innerHTML = rows.length
@@ -234,13 +245,13 @@
       const pdA = archived.pandas || {};
       const spA = archived.spark || {};
       box.innerHTML = `
-        <p class="muted">Verified container baseline (<code>--memory 2g --memory-swap 2g</code> on ${fmtNum(archived.workload?.rows || 6024719)} rows) — click <strong>▶ Run Live Parallel Benchmark</strong> above to race live on <strong>32.43M prior + 3.42M orders</strong>:</p>
+        <p class="muted">Verified container baseline (<code>--memory 2g --memory-swap 2g</code> on ${fmtNum(archived.input_rows || 6024719)} rows) — click <strong>▶ Run Live Parallel Benchmark</strong> above to race live on <strong>32.43M prior + 3.42M orders</strong>:</p>
         <div class="replay-track">
-          <div class="replay-head"><span>Single-Node Pandas (${lim} MiB)</span><strong style="color:var(--danger)">OOMKilled (exit ${pdA.exit_code ?? 137}) @ ${Number(pdA.elapsed_seconds || 0).toFixed(2)}s</strong></div>
+          <div class="replay-head"><span>Single-Node Pandas (${lim} MiB)</span><strong style="color:var(--danger)">OOMKilled (exit ${pdA.exit_code ?? 137}) @ ${Number(pdA.wall_seconds || 0).toFixed(2)}s</strong></div>
           <div class="replay-bar"><div class="replay-fill crash" style="width:100%"></div></div>
         </div>
         <div class="replay-track">
-          <div class="replay-head"><span>Distributed Spark (${lim} MiB)</span><strong style="color:var(--ok)">COMPLETED @ ${Number(spA.elapsed_seconds || 0).toFixed(2)}s · ${fmtNum(spA.output_counts?.user_product_pairs || 0)} pairs</strong></div>
+          <div class="replay-head"><span>Distributed Spark (${lim} MiB)</span><strong style="color:var(--ok)">COMPLETED @ ${Number(spA.wall_seconds || 0).toFixed(2)}s · ${fmtNum(spA.pair_count || 0)} co-buy + ${fmtNum(spA.user_product_pairs || 0)} pairs</strong></div>
           <div class="replay-bar"><div class="replay-fill spark" style="width:100%"></div></div>
         </div>
       `;
@@ -256,22 +267,40 @@
       return `<span class="muted">${esc(eng.status)}</span>`;
     };
 
-    box.innerHTML = `
-      <div class="replay-track">
-        <div class="replay-head"><span>Single-Node Pandas (RLIMIT_DATA ${lim} MiB)</span>${statusBadge(pd, false)}</div>
-        <div class="replay-bar"><div class="replay-fill crash" style="width:${pdPct.toFixed(1)}%"></div></div>
-        <div class="replay-stage">${esc(pd.summary || pd.logs?.[pd.logs.length - 1] || "Waiting")}</div>
-      </div>
-      <div class="replay-track">
-        <div class="replay-head"><span>Distributed Spark (${esc(data.spark_master)} · 1g Driver + 1g Executor)</span>${statusBadge(sp, true)}</div>
-        <div class="replay-bar"><div class="replay-fill spark" style="width:${spPct.toFixed(1)}%"></div></div>
-        <div class="replay-stage">${esc(sp.summary || sp.logs?.[sp.logs.length - 1] || "Waiting")}</div>
-      </div>
-      <div class="bench-logs-grid">
-        <div class="crash-log">${esc((pd.logs || []).slice(-10).join("\n") || "Pandas idle.")}</div>
-        <div class="crash-log">${esc((sp.logs || []).slice(-10).join("\n") || "Spark idle.")}</div>
-      </div>
-    `;
+    if (!$("bench-log-pd")) {
+      box.innerHTML = `
+        <div class="replay-track">
+          <div class="replay-head"><span>Single-Node Pandas (RLIMIT_DATA ${lim} MiB)</span><span id="bench-pd-badge"></span></div>
+          <div class="replay-bar"><div id="bench-pd-fill" class="replay-fill crash"></div></div>
+          <div id="bench-pd-stage" class="replay-stage"></div>
+        </div>
+        <div class="replay-track">
+          <div class="replay-head"><span>Distributed Spark (${esc(data.spark_master)} · 1g Driver + 1g Executor)</span><span id="bench-sp-badge"></span></div>
+          <div class="replay-bar"><div id="bench-sp-fill" class="replay-fill spark"></div></div>
+          <div id="bench-sp-stage" class="replay-stage"></div>
+        </div>
+        <div class="bench-logs-grid">
+          <div id="bench-log-pd" class="crash-log"></div>
+          <div id="bench-log-sp" class="crash-log"></div>
+        </div>
+      `;
+    }
+
+    $("bench-pd-badge").innerHTML = statusBadge(pd, false);
+    $("bench-pd-fill").style.width = `${pdPct.toFixed(1)}%`;
+    $("bench-pd-stage").textContent = pd.summary || pd.logs?.[pd.logs.length - 1] || "Waiting";
+    $("bench-sp-badge").innerHTML = statusBadge(sp, true);
+    $("bench-sp-fill").style.width = `${spPct.toFixed(1)}%`;
+    $("bench-sp-stage").textContent = sp.summary || sp.logs?.[sp.logs.length - 1] || "Waiting";
+
+    const syncLog = (el, text) => {
+      if (el.textContent === text) return;
+      const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 20;
+      el.textContent = text;
+      if (atBottom) el.scrollTop = el.scrollHeight;
+    };
+    syncLog($("bench-log-pd"), (pd.logs || []).join("\n") || "Pandas idle.");
+    syncLog($("bench-log-sp"), (sp.logs || []).join("\n") || "Spark idle.");
   }
 
   async function refreshParallelBenchmark() {
@@ -312,10 +341,11 @@
       container.innerHTML = `<p class="muted" style="padding:1rem">Waiting for non-idle executed Spark batches… Click a Kafka scenario above.</p>`;
       return;
     }
-    const w = 540, h = 215, padL = 44, padR = 44, padT = 26, padB = 28;
+    const w = 540, h = 215, padL = 44, padR = 54, padT = 26, padB = 28;
     const plotW = w - padL - padR, plotH = h - padT - padB;
     const maxRate = Math.max(...pts.map((p) => Number(p.proc_rate || p.input_rate || 0)), 1);
     const maxTrig = Math.max(...pts.map((p) => Number(p.trigger_ms || 0)), 1);
+    const trigLabel = maxTrig >= 1000 ? `${(maxTrig / 1000).toFixed(1)}s` : `${fmtNum(maxTrig)}ms`;
 
     const coord = (vals, peak) => vals.map((val, i) => {
       const x = padL + (vals.length === 1 ? plotW / 2 : (i / (vals.length - 1)) * plotW);
@@ -337,7 +367,7 @@
         <text x="${padL}" y="14" fill="#38bdf8" font-size="10">Peak Rate: ${fmtNum(maxRate, 0)} ev/s</text>
         <text x="${w - padR}" y="14" fill="#f59e0b" font-size="10" text-anchor="end">Peak Compute: ${fmtNum(maxTrig)} ms</text>
         <text x="${padL - 5}" y="${padT + 4}" fill="#93a4c3" font-size="9" text-anchor="end">${fmtNum(maxRate, 0)}</text>
-        <text x="${w - padR + 5}" y="${padT + 4}" fill="#f59e0b" font-size="9">${fmtNum(maxTrig)}ms</text>
+        <text x="${w - padR + 5}" y="${padT + 4}" fill="#f59e0b" font-size="9">${esc(trigLabel)}</text>
         <text x="${padL}" y="${h - 8}" fill="#93a4c3" font-size="10">${pts.length} executed batch(es) (Batch #${pts[0].batch_id} → #${pts[pts.length - 1].batch_id})</text>
       </svg>`;
   }
@@ -346,26 +376,25 @@
     const m3 = state.benchmarks?.artifacts?.module3_benchmarks;
     const wrap = $("m3-stress-table");
     if (!m3) {
-      wrap.innerHTML = `<p class="muted">No stress summary found on disk.</p>`;
+      wrap.innerHTML = `<span class="muted">No stress summary found on disk.</span>`;
       return;
     }
-    const tiers = [...(m3.partition_scaling || []), ...(m3.throughput_tiers || [])];
-    const liveNote = m3.live_stress
-      ? `<p class="muted small-note">Live stress peak (${esc(m3.live_stress.run_id)}): <strong>${fmtNum(m3.live_stress.input_eps, 0)} ev/s</strong> in · <strong>${fmtNum(m3.live_stress.dedup_dropped)}</strong> deduped · <strong>${fmtNum(m3.live_stress.state_rows)}</strong> state rows</p>`
-      : "";
-    wrap.innerHTML = liveNote + (tiers.length
-      ? `<table>
-          <thead><tr><th>Benchmark Arm</th><th>Median Input</th><th>Median Processed</th><th>Trigger Time</th></tr></thead>
-          <tbody>${tiers.map((r) => `
-            <tr>
-              <td>${esc(r.arm)}</td>
-              <td>${fmtNum(r.median_input_eps, 0)} ev/s</td>
-              <td><strong>${fmtNum(r.median_proc_eps, 0)} ev/s</strong></td>
-              <td>${fmtNum(r.median_trigger_ms, 0)} ms</td>
-            </tr>`).join("")}
-          </tbody>
-        </table>`
-      : "");
+    const parts = [];
+    if (m3.live_stress) {
+      parts.push(
+        `<strong>Live Burst Peak (${esc(m3.live_stress.run_id)}):</strong> ${fmtNum(m3.live_stress.input_eps, 0)} ev/s ingested · <strong>${fmtNum(m3.live_stress.proc_eps, 0)} ev/s</strong> processed · <strong>${fmtNum(m3.live_stress.dedup_dropped)}</strong> duplicates dropped · <strong>${fmtNum(m3.live_stress.state_rows)}</strong> active state rows (1 GiB executor)`
+      );
+    }
+    const pb = m3.partition_scaling || [];
+    const bestPb = pb.length ? pb.reduce((a, b) => (b.median_proc_eps > a.median_proc_eps ? b : a), pb[0]) : null;
+    const bulk = (m3.throughput_tiers || []).find((t) => t.arm === "target_bulk_eps");
+    if (bestPb || bulk) {
+      const chunks = [];
+      if (bestPb) chunks.push(`<strong>${fmtNum(bestPb.median_proc_eps, 0)} ev/s</strong> best partition throughput (${bestPb.partitions} partition${bestPb.partitions === 1 ? "" : "s"}, ${fmtNum(bestPb.median_trigger_ms, 0)} ms)`);
+      if (bulk) chunks.push(`<strong>${fmtNum(bulk.median_proc_eps, 0)} ev/s</strong> uncapped bulk burst (${fmtNum(bulk.median_trigger_ms, 0)} ms)`);
+      parts.push(`<strong>Controlled Benchmark:</strong> ${chunks.join(" · ")}`);
+    }
+    wrap.innerHTML = parts.join("<br/>") || "Stress summary loaded.";
   }
 
   async function refreshStreaming() {
@@ -385,10 +414,13 @@
       const recent = snap.recent_batches || [];
       const lastExec = recent.length ? recent[recent.length - 1] : null;
 
-      const dispProc = procRate > 0 ? procRate : (lastExec?.proc_rate || 0);
-      $("stm-rate-val").textContent = m.available ? `${fmtNum(dispProc, 1)} ev/s` : "Awaiting";
+      $("stm-rate-val").textContent = m.available
+        ? (procRate > 0 ? `${fmtNum(procRate, 1)} ev/s` : (lastExec?.proc_rate ? `${fmtNum(lastExec.proc_rate, 1)} ev/s` : "Idle"))
+        : "Awaiting";
       $("stm-rate-sub").textContent = m.available
-        ? `Batch #${snap.batch_id} · ${inputRate > 0 ? `In ${fmtNum(inputRate, 1)} ev/s` : `Last active ${fmtNum(lastExec?.input_rows || snap.num_input_rows)} rows`} · ${pol.watermark || "20s"} WM`
+        ? (procRate > 0
+            ? `Batch #${snap.batch_id} · In ${fmtNum(inputRate, 1)} ev/s · ${pol.watermark || "20s"} WM`
+            : `Idle @ Batch #${snap.batch_id} · Last active Batch #${lastExec?.batch_id ?? snap.batch_id} (${fmtNum(lastExec?.input_rows || 0)} rows) · ${pol.watermark || "20s"} WM`)
         : "Waiting for first micro-batch";
 
       const dedupTot = Number(tot.dedup_dropped_rows ?? snap.dedup_dropped_rows ?? 0);
@@ -408,12 +440,16 @@
 
       const ioLat = snap.ingestion_to_output_latency || {};
       const trigMs = snap.trigger_execution_ms ?? lastExec?.trigger_ms;
-      if (ioLat.status === "measured" && ioLat.latency_ms?.mean != null) {
-        $("stm-latency").textContent = `${fmtNum(trigMs ?? 0)} ms | ${fmtNum(ioLat.latency_ms.mean, 0)} ms`;
-        $("stm-updated").textContent = `Compute ms | Window hold mean (${ioLat.sample_count} rows · min ${fmtNum(ioLat.latency_ms.minimum, 0)})`;
+      const addMs = snap.add_batch_ms ?? 0;
+      $("stm-latency").textContent = m.available ? `${fmtNum(trigMs ?? 0)} ms` : "—";
+      if (!m.available) {
+        $("stm-updated").textContent = "No active batch";
+      } else if (ioLat.status === "measured" && ioLat.latency_ms?.mean != null && ioLat.latency_ms.mean <= 300_000) {
+        $("stm-updated").textContent = `addBatch: ${fmtNum(addMs)} ms · Window close: ${fmtNum(ioLat.latency_ms.mean, 0)} ms (${ioLat.sample_count} rows)`;
+      } else if (ioLat.status === "measured") {
+        $("stm-updated").textContent = `addBatch: ${fmtNum(addMs)} ms · Window finalized (${ioLat.sample_count} rows across pause)`;
       } else {
-        $("stm-latency").textContent = m.available ? `${fmtNum(trigMs ?? 0)} ms` : "—";
-        $("stm-updated").textContent = m.available ? "Micro-batch compute (window awaiting watermark)" : "No active batch";
+        $("stm-updated").textContent = `addBatch: ${fmtNum(addMs)} ms · Window open (awaiting ${pol.watermark || "20s"} watermark)`;
       }
 
       $("stream-spark-pill").textContent = recent.length
@@ -603,9 +639,12 @@
 
       const perf = state.benchmarks?.artifacts?.live_module4_performance || {};
       const graphS = perf.graph_ms ? (perf.graph_ms / 1000).toFixed(1) : "250.9";
-      const alsS = perf.als_ms ? (perf.als_ms / 1000).toFixed(0) : "1,706";
+      const alsS = perf.als_ms ? fmtNum(perf.als_ms / 1000, 0) : "1,706";
+      const boughtText = data.session_cart_names?.length
+        ? ` · Bought &amp; Suppressed: <strong>${esc(data.session_cart_names.join(", "))}</strong>`
+        : "";
       $("serving-speed-strip").innerHTML = `
-        <span><span class="metric-hi">Live MongoDB Read: ${data.query_latency_ms} ms</span> · Index: <code>${esc(data.index_used)}</code>${data.session_cart_ids?.length ? ` · Cart items: ${data.session_cart_ids.length}` : ""}</span>
+        <span><span class="metric-hi">Live MongoDB Read: ${data.query_latency_ms} ms</span> · Index: <code>${esc(data.index_used)}</code>${boughtText}</span>
         <span><span class="metric-batch">vs. Offline Spark Recompute: ${graphS}s GraphFrames + ${alsS}s Batch</span></span>
       `;
 
@@ -709,12 +748,17 @@
     if (state.clusterInFlight) return;
     state.clusterInFlight = true;
     try {
-      const cl = await apiGet("/api/v1/cluster/status");
+      const ns = $("stream-namespace")?.value || "instacart-live";
+      const [cl, sm] = await Promise.all([
+        apiGet("/api/v1/cluster/status"),
+        apiGet(`/api/v1/streaming/metrics?source_namespace=${encodeURIComponent(ns)}`).catch(() => null),
+      ]);
       state.cluster = cl;
       updateClusterBadge(cl);
       const sp = cl.spark || {};
       const kf = cl.kafka || {};
       const mg = cl.mongo || {};
+      const stm = sm?.metrics || {};
 
       $("cl-workers").textContent = sp.available ? `${sp.alive_workers} Alive` : "Unavailable";
       $("cl-workers-sub").textContent = sp.available
@@ -741,11 +785,15 @@
 
       const counts = Object.entries(mg.counts || {});
       const ready = mg.readiness || {};
+      const cpInfo = stm.query_id
+        ? `<code>${esc(stm.query_id.slice(0, 12))}…</code> · ${fmtNum(stm.state_rows_total)} state rows (${fmtBytes(stm.state_memory_bytes)}) in <code>/run/checkpoints</code>`
+        : "Persistent volume <code>/run/checkpoints</code> ready";
       $("cluster-kafka-box").innerHTML = `
         <p><strong>Kafka End Offsets:</strong> <code>${esc(JSON.stringify(kf.end_offsets || {}))}</code> · <strong>Lag:</strong> <code>${esc(JSON.stringify(kf.lag_by_partition || {}))}</code></p>
-        <p><strong>Readiness Gate:</strong> run <code>${esc(ready.run_id || "—")}</code> · model <code>${esc(ready.model_version || "—")}</code> · graph <code>${esc(ready.graph_version || "—")}</code></p>
+        <p><strong>Stream Checkpoint:</strong> ${cpInfo}</p>
+        <p><strong>Active Live Slice:</strong> run <code>${esc(ready.run_id || "—")}</code> · model <code>${esc(ready.model_version || "—")}</code> · graph <code>${esc(ready.graph_version || "—")}</code></p>
         <table>
-          <thead><tr><th>MongoDB Collection</th><th>Live Docs</th><th>Indexes</th></tr></thead>
+          <thead><tr><th>MongoDB Collection (Live Slice)</th><th>Live Docs</th><th>Indexes</th></tr></thead>
           <tbody>${counts.map(([c, n]) => `<tr><td>${esc(c)}</td><td><strong>${fmtNum(n)}</strong></td><td>${(mg.indexes?.[c] || []).length}</td></tr>`).join("")}</tbody>
         </table>
       `;

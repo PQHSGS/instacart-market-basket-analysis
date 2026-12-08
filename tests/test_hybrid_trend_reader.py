@@ -603,8 +603,8 @@ def test_reader_output_flows_through_c3_catalog_and_hybrid_ranker(monkeypatch):
     trend_result = _read(FakeBundleCollection([trend_doc]))
     assert isinstance(trend_result.trend_snapshot, TrendSnapshot)
     assert trend_result.trend_recommendations == (
-        TrendRecommendation(product_id=102, trend_score=0.8, trend_rank=1),
-        TrendRecommendation(product_id=103, trend_score=0.4, trend_rank=2),
+        TrendRecommendation(product_id=102, trend_score=0.8, trend_rank=1, purchase_count_30m=8, purchase_count_120m=20),
+        TrendRecommendation(product_id=103, trend_score=0.4, trend_rank=2, purchase_count_30m=4, purchase_count_120m=10),
     )
 
     readiness = {

@@ -1246,16 +1246,21 @@ def serve_live_hybrid_inspector(
         raise SnapshotNotFound(f"Shopper #{user_id} was not included in this live 2,000-shopper index.")
 
     session_cart_ids: list[int] = []
+    session_cart_names: list[str] = []
     try:
         cart_docs = list(
             database[SESSION_CHECKOUTS_COLLECTION]
-            .find({"user_id": user_id}, projection={"_id": 0, "product_id": 1}, max_time_ms=max_time_ms)
+            .find({"user_id": user_id}, projection={"_id": 0, "product_id": 1, "product_name": 1}, max_time_ms=max_time_ms)
+            .sort([("product_id", 1)])
         )
         session_cart_ids = [int(d["product_id"]) for d in cart_docs if "product_id" in d]
+        session_cart_names = [str(d.get("product_name") or f"#{d['product_id']}") for d in cart_docs if "product_id" in d]
     except KeyError:
         session_cart_ids = []
+        session_cart_names = []
     except Exception:
         session_cart_ids = []
+        session_cart_names = []
     session_cart_set = set(session_cart_ids)
 
     model_scores = {int(r["product_id"]): float(r.get("als_score", 0.0)) for r in model_rows}
@@ -1350,6 +1355,7 @@ def serve_live_hybrid_inspector(
         "query_latency_ms": query_latency_ms,
         "index_used": "IXSCAN uq_model_user_rank + idx_source_namespace_window_end_desc",
         "session_cart_ids": sorted(session_cart_set),
+        "session_cart_names": session_cart_names,
         "weights": {"model": round(wm, 4), "graph": round(wg, 4), "trend": round(wt, 4)},
         "items": items,
     }
