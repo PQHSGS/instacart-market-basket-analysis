@@ -148,24 +148,24 @@
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">Processed Events (Cumulative)</span>
+          <span class="kpi-label">Batch Events Observed</span>
           <strong id="stm-processed" class="kpi-value">—</strong>
           <span id="stm-rate" class="kpi-sub">Ingestion rate</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Duplicates Dropped</span>
+          <span class="kpi-label">Spark Processing Rate</span>
           <strong id="stm-dups" class="kpi-value">—</strong>
-          <span class="kpi-sub">Within 10m watermark state</span>
+          <span id="stm-proc-sub" class="kpi-sub">Rows/sec processed</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Late Drops / Filtered</span>
+          <span class="kpi-label">Latest Kafka Dispatch</span>
           <strong id="stm-late" class="kpi-value">—</strong>
-          <span class="kpi-sub">Beyond watermark threshold</span>
+          <span id="stm-late-sub" class="kpi-sub">10m watermark policy</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Batch Processing Latency</span>
+          <span class="kpi-label">Est. Micro-Batch Latency</span>
           <strong id="stm-latency" class="kpi-value">—</strong>
-          <span id="stm-updated" class="kpi-sub">Last finalized window</span>
+          <span id="stm-updated" class="kpi-sub">Last finalized batch</span>
         </div>
       </div>
 

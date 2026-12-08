@@ -9,8 +9,7 @@ and script directory map.
 | Target | Base | Runtime and copied repository resources |
 |---|---|---|
 | `spark` | Spark 3.5.5 / Java 17 / Python 3.10 | Pipeline and Spark tests; dependency manifests and verified Kafka/GraphFrames jars |
-| `api` | Internal `spark` stage | FastAPI/C5/C6 and fixture validation; Python sources/tests, selected scripts, five curated reports |
-| `ui` | Python 3.14 slim | Streamlit 1.65.0; only UI Python code and its two manifests; UID/GID 10001 |
+| `api` | Internal `spark` stage | FastAPI/C5/C6, self-contained 3-tab Web Control Room, and fixture validation; Python sources/tests, selected scripts, curated reports |
 | `browser` | Playwright Python 1.63.0 noble | Separate Chromium E2E runtime; browser manifest and accepted E2E script; `pwuser` |
 | `k8s-runner` | Internal `spark` stage | Bounded Module 4 API/runtime sources, registered evidence files, and Kubernetes API-readiness probe; UID/GID 10001 |
 | `pipeline` | Internal `spark` stage | Module 1–4 pipeline sources, Kubernetes tasks, evidence fixtures and runtime inventory; UID/GID 10001 |
@@ -18,14 +17,10 @@ and script directory map.
 The external base digests are unchanged:
 
 - Spark: `sha256:96dc2bada923824300e1ece564389258934655ba6f463d6daff8753ff0c639ce`.
-- UI: `sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170`.
 - Browser: `sha256:72bd171a9ffc2b4b59532aaa6210e21014d07093120dc25528870c0b840da1f0`.
 - Demo MongoDB 7.0.16: `sha256:c630c59342c1493d50345136df2af14a76b9e827dd5316bfabee07a0880a5f3a`.
 
-API inherits Spark for the accepted C5 imports and fixture validation. Starting
-FastAPI does not create a Spark session. UI and browser build independently of
-Spark. `MODULE4D_UI_DEV=1` adds the existing pinned pytest dependency to `ui`
-for tests; the default runtime retains its accepted dependencies and command.
+API inherits Spark for the accepted C5 imports and fixture validation, and serves the self-contained 3-tab HTML/JS Web Control Room at `/`. Starting FastAPI does not create a Spark session. Browser builds independently of Spark.
 
 ## Build each image
 
@@ -34,10 +29,7 @@ Always select a target explicitly from the repository root:
 ```bash
 docker build -f Dockerfile --target spark -t instacart-spark:3.5.5 .
 docker build -f Dockerfile --target api -t instacart-module4d-api:local .
-docker build -f Dockerfile --target ui -t instacart-module4d-ui:local .
 docker build -f Dockerfile --target browser -t instacart-module4d-browser:local .
-docker build -f Dockerfile --target ui --build-arg MODULE4D_UI_DEV=1 \
-  -t instacart-module4d-ui-dev:local .
 ```
 
 Main `compose.yaml` selects `spark` for master and worker and retains the
@@ -534,37 +526,44 @@ above is a current operator reference, not a reconstruction of those artifacts.
 Historical measurements and their limits are summarized in [project status](progress.md#historical-findings-and-evidence-limits). Never use `docker compose down -v` or remove these
 volumes as routine cleanup.
 
-## Start and stop the synthetic dashboard
+## Start and stop the dashboard demo
 
-The isolated `deploy/dashboard/compose.demo.yaml` selects `api` and `ui`. Its
-build context is `../..`, resolved from the Compose file directory to the
-repository root. It does not mount main pipeline volumes or the repository:
+Two demo flows are supported via `scripts/dashboard/demo.py`:
+
+### 1. Full Live Stack (Kafka + Spark Streaming + Live MongoDB)
+
+Starts the Compose data plane (`kafka`, `namenode`, `datanode`, `spark-master`, `spark-worker`, `mongodb`), stages a 2,000-user Instacart slice to HDFS, runs Module 2 & 4 snapshot publication into live MongoDB while preserving your `results/` benchmark artifacts, starts Spark Structured Streaming in the background, and launches the Web Control Room:
+
+```bash
+python3 scripts/dashboard/demo.py live-up
+# Open http://127.0.0.1:18000/
+python3 scripts/dashboard/demo.py live-down
+```
+
+### 2. Isolated Synthetic Sandbox
+
+The isolated `deploy/dashboard/compose.demo.yaml` runs tmpfs MongoDB + `api` with zero dependency on HDFS or Kafka:
 
 ```bash
 python3 scripts/dashboard/demo.py up
-# Open http://127.0.0.1:18501 and retain the printed run ID.
+# Open http://127.0.0.1:18000/ and retain the printed run ID.
 python3 scripts/dashboard/demo.py down RUN_ID
 ```
 
 Replace `RUN_ID` with the 12-hex identifier printed by `up`.
 
-Startup builds images, creates a unique MongoDB database, publishes valid
-synthetic snapshots, starts FastAPI and Streamlit, and compares HTTP responses
-with persisted data and curated evidence. One small `local[1]` Spark session
-derives synthetic batch metrics during setup.
+Startup builds the `api` image, creates a unique MongoDB database, publishes valid
+synthetic snapshots, starts FastAPI (serving both REST endpoints and the Web Control Room UI), and compares HTTP responses
+with persisted data and curated evidence.
 
 Credentials are generated in a mode-0600 file under `/tmp`. The fixture
 administrator provisions C6, finalized-trend, and batch-ranking indexes and
 creates a database-scoped `read` user. API and validator receive only that
-reader; Streamlit receives API settings. MongoDB uses tmpfs with no host port;
-API and UI bind to loopback. Separate database and frontend networks keep
-Streamlit isolated from MongoDB.
+reader. MongoDB uses tmpfs with no host port; the API binds to loopback (`127.0.0.1:18000`).
 
 Shutdown removes only that named demo project, its private environment file,
-and its tagged API/UI images. Startup failure invokes the same scoped cleanup;
-failed shutdown retains the private file for retry. The demo is synthetic and
-uses disposable tmpfs; it does not use the default project Compose services or
-their persistent volumes.
+and its tagged API image. Startup failure invokes the same scoped cleanup;
+failed shutdown retains the private file for retry. The synthetic sandbox uses disposable tmpfs; it does not touch persistent Compose volumes.
 
 ## Run the API and dashboard against existing data
 
@@ -599,16 +598,7 @@ not establish that MongoDB or any source collection is available. Never put
 the MongoDB URI in the UI process, browser configuration, request URL, or
 source control.
 
-For an existing-data dashboard, install the separately pinned UI runtime and
-point it only at the loopback API:
-
-```bash
-python3 -m pip install -r deploy/dashboard/requirements/ui.txt
-export MODULE4D_API_BASE_URL=http://127.0.0.1:8000
-export MODULE4D_TREND_SOURCE_NAMESPACES='<same-exact-namespace-allowlist>'
-streamlit run src/module4/dashboard/ui/app.py \
-  --server.address 127.0.0.1 --server.port 8501
-```
+For an existing-data dashboard, the FastAPI service itself serves the 3-tab Web Control Room at `http://127.0.0.1:8000/` when running locally (and `http://127.0.0.1:18000/` in Docker/demo mode). Optional Kafka trigger settings (`MODULE4D_KAFKA_BOOTSTRAP`, `MODULE4D_KAFKA_TOPIC`) enable live burst injection from Tab 2.
 
 For a local academic demonstration, keep both host bindings on `127.0.0.1`.
 Network-accessible deployment requires authentication/authorization, TLS, and
@@ -904,7 +894,6 @@ Start the isolated demo above, then run Chromium through host loopback:
 
 ```bash
 docker run --rm --network host --ipc=host \
-  -e MODULE4D_BROWSER_UI_URL=http://127.0.0.1:18501 \
   -e MODULE4D_BROWSER_API_URL=http://127.0.0.1:18000 \
   -e MODULE4D_DEMO_TREND_NAMESPACE=module4d-demo \
   instacart-module4d-browser:local

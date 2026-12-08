@@ -1,10 +1,6 @@
 # Instacart market basket analysis
 
-A Big Data Storage and Processing course project that combines historical
-purchase analytics with replayed purchase-event trends and product
-recommendations. It uses Python, Apache Spark, HDFS, Kafka, MongoDB,
-GraphFrames, FastAPI, Streamlit, Docker Compose, and an isolated Kubernetes
-demonstration.
+A Big Data Storage and Processing project that combines historical purchase analytics with replayed Kafka event-time trends, GraphFrames co-purchase centrality, ALS collaborative filtering, and a unified two-stage Gradient Boosted Tree ranker — served through FastAPI and an air-gapped 3-tab Web Control Room on Docker Compose and Kubernetes.
 
 Start with the synthetic dashboard below, then use the
 [documentation index](docs/README.md) for module operations and acceptance.
@@ -30,19 +26,18 @@ flowchart LR
   m3 -->|"opt-in finalized trend bundles"| mongo
   mongo --> hybrid["Module 4C: Hybrid serving"]
   hybrid --> mongo
-  mongo --> api["Module 4D: read-only FastAPI"]
-  api --> ui["Streamlit dashboard"]
+  mongo --> api["Module 4D: FastAPI + Web Control Room"]
 ```
 
 | Module | Responsibility |
 |---|---|
-| **1 — Ingestion and storage** | Validate and clean six related source tables, generate deterministic replay events, stage data in HDFS, and publish keyed purchase events to Kafka. |
-| **2 — Batch analytics** | Compute prior-history product, department, user and time-pattern analytics; publish MongoDB metrics and descriptive HDFS user features. |
-| **3 — Speed layer** | Validate and deduplicate Kafka events within watermark state, aggregate finalized event-time trends, and publish rows, optional immutable bundles, and telemetry. |
-| **4A — ALS** | Fit implicit-feedback recommendations from prior interactions and evaluate against held-out baskets. |
-| **4B — Product graph** | Build prior-basket co-purchase relationships, weighted degree, and GraphFrames PageRank while retaining isolated catalog products. |
-| **4C — Hybrid** | Read ready batch generations and eligible immutable trend bundles, rank bounded candidate sets, and publish versioned per-user recommendations. |
-| **4D — API and dashboard** | Expose bounded read-only views of recommendations, batch metrics, trends and registered evidence. Streamlit accesses data through FastAPI. |
+| **1 — Ingestion and storage** | Validate and clean six related source tables, generate deterministic replay events, stage partitioned Parquet in HDFS, and publish keyed purchase events to Kafka. |
+| **2 — Batch analytics** | Compute prior-history product, department, user and time-pattern analytics; publish MongoDB metrics and descriptive HDFS user features; verify Spark join, partition-pruning, and executor scaling. |
+| **3 — Speed layer** | Validate and deduplicate Kafka events within 10-minute watermark state, aggregate finalized 30m/120m sliding event-time trends, and publish telemetry and immutable trend bundles. |
+| **4A — ALS & Unified Ranker** | Fit implicit-feedback ALS (`strength_log`) from prior interactions, unite candidates (`History ∪ ALS ∪ 1-Hop Graph ∪ Popularity`), and train a leakage-free Spark GBT ranker with 4-way score attributions. |
+| **4B — Product graph** | Build prior-basket co-purchase relationships, weighted degree, GraphFrames PageRank, and Top-8 `top_neighbors` per vertex while retaining isolated catalog products. |
+| **4C — Hybrid** | Read ready batch generations and eligible immutable trend bundles at an explicit cutoff, rank candidates on demand, and promote versioned snapshots in MongoDB. |
+| **4D — API & Web Control Room** | Expose bounded read/trigger APIs and serve the self-contained 3-tab HTML/CSS/JS Control Room at `/` (Architecture & Benchmarks, Live Kafka Streaming Theater, Shopper Inference & Co-Purchase Graph Explorer). |
 
 Module 2's user features are descriptive; they do not feed Hybrid ranking.
 Module 3 also writes mutable `realtime_trending` rows. Hybrid and the trends
@@ -70,37 +65,40 @@ See the [requirements baseline](docs/Proposal.md#4-dataset) and
 
 ## Run it
 
-For a first demonstration, use host Python 3, a running Docker daemon, Docker
-Compose with build support, registry access or cached images, and free
-loopback ports 18000 and 18501. No source dataset, HDFS, or Kafka service is
-needed for this synthetic serving demo.
+All Control Room views run on a single URL: **`http://127.0.0.1:18000/`**. Pick either mode below:
+
+### Option A — Full Live Stack (HDFS + Kafka + Spark Streaming + Unified GBT + Web UI)
+Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka, HDFS, Spark Master/Worker, MongoDB, a 2,000-shopper live dataset (`~2–3 min` setup), continuous Spark Structured Streaming, and the Web Control Room with live Kafka scenario triggers enabled:
 
 ```bash
-git clone https://github.com/PQHSGS/instacart-market-basket-analysis.git
-cd instacart-market-basket-analysis
-docker compose config --quiet
-python3 scripts/dashboard/demo.py up
+python scripts/dashboard/demo.py live-up
+# Open http://127.0.0.1:18000/
+
+# When finished:
+python scripts/dashboard/demo.py live-down
 ```
 
-Open <http://127.0.0.1:18501>. The command builds the API/UI images, starts an
-isolated MongoDB on disposable tmpfs, publishes fixture data, and checks API
-responses. Retain the printed run ID; replace `RUN_ID` below with that value
-to stop only this demo and discard its data:
+### Option B — Fast Synthetic Fixture UI (~30s, no dataset/Kafka/Spark required)
+Starts an isolated MongoDB (`tmpfs`) + FastAPI Web Control Room populated with verified synthetic fixture snapshots and saved benchmark receipts:
 
 ```bash
-python3 scripts/dashboard/demo.py down RUN_ID
+python scripts/dashboard/demo.py up
+# Open http://127.0.0.1:18000/
+
+# Stop and discard disposable data:
+python scripts/dashboard/demo.py down RUN_ID
 ```
 
 The [Docker guide](docs/docker.md) owns image builds, dependency environments,
 full-data preparation, module commands, and cleanup boundaries. Core Spark
-validation uses Spark 3.5.5 and Java 17; API, UI, and browser dependencies have
+validation uses Spark 3.5.5 and Java 17; API and browser dependencies have
 separate manifests. The root Compose project uses persistent HDFS and MongoDB
 volumes. Review their ownership before starting or stopping it; do not prune
 shared resources to clean up a demo.
 
 The [Kubernetes guide](docs/kubernetes.md) describes a separate run-scoped
-serving tier, processing Jobs, acceptance checks, and explicit teardown.
-Kubernetes Spark work runs in local mode inside Jobs. Compose can run a
+serving tier, distributed Spark cluster (`spark-master` + 2 `spark-worker`
+Pods), processing Jobs, acceptance checks, and explicit teardown. Compose runs a
 standalone Spark master and worker on one host. These development topologies
 do not establish multi-host fault tolerance or production capacity.
 

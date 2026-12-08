@@ -10,6 +10,10 @@
     hybridInFlight: false,
     hybridDebounce: null,
     streamHistory: [],
+    lastDispatchedText: "Ready",
+    lastDispatchedSub: "Click a Kafka scenario above",
+    streamRowsTotal: 0,
+    lastBatchSeen: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -282,19 +286,33 @@
     try {
       const m = await apiGet(`/api/v1/streaming/metrics?source_namespace=${encodeURIComponent(ns)}`);
       const snap = m.metrics || {};
-      const rate = Number(snap.last_input_rows_per_sec || 0);
-      const lat = Number(snap.last_batch_duration_ms || 0);
-      $("stm-processed").textContent = m.available ? fmtNum(snap.cumulative_valid_rows ?? snap.processed_rows ?? 0) : "0";
-      $("stm-rate").textContent = rate > 0 ? `${rate.toFixed(0)} ev/s` : "Awaiting batch";
-      $("stm-dups").textContent = m.available ? fmtNum(snap.cumulative_duplicates_dropped ?? snap.duplicates_dropped ?? 0) : "0";
-      $("stm-late").textContent = m.available ? fmtNum(snap.cumulative_late_dropped ?? snap.late_dropped ?? 0) : "0";
-      $("stm-latency").textContent = snap.last_batch_duration_ms != null ? `${fmtNum(lat)} ms` : "—";
-      if (snap.updated_at) $("stm-updated").textContent = `Updated ${new Date(snap.updated_at).toLocaleTimeString()}`;
+      const inputRate = Number(snap.input_rows_per_second || 0);
+      const procRate = Number(snap.processed_rows_per_second || 0);
+      const batchRows = Number(snap.num_input_rows || 0);
+      if (m.available && snap.batch_id != null && snap.batch_id !== state.lastBatchSeen) {
+        state.lastBatchSeen = snap.batch_id;
+        state.streamRowsTotal += batchRows;
+      }
+      let latMs = null;
+      const ioLat = snap.ingestion_to_output_latency || {};
+      if (ioLat.status === "available" && ioLat.mean_ms != null) {
+        latMs = Number(ioLat.mean_ms);
+      } else if (batchRows > 0 && procRate > 0) {
+        latMs = Math.round((batchRows / procRate) * 1000);
+      }
+
+      $("stm-processed").textContent = m.available ? fmtNum(state.streamRowsTotal || batchRows) : "0";
+      $("stm-rate").textContent = inputRate > 0 ? `In: ${inputRate.toFixed(1)} ev/s (Batch #${snap.batch_id})` : `Idle · Batch #${snap.batch_id ?? "—"}`;
+      $("stm-dups").textContent = procRate > 0 ? `${procRate.toFixed(1)} ev/s` : "0 ev/s";
+      $("stm-late").textContent = state.lastDispatchedText;
+      if ($("stm-late-sub")) $("stm-late-sub").textContent = state.lastDispatchedSub;
+      $("stm-latency").textContent = latMs != null ? `${fmtNum(latMs)} ms` : "Awaiting active batch";
+      if (snap.captured_at) $("stm-updated").textContent = `Captured ${new Date(snap.captured_at).toLocaleTimeString()}`;
 
       if (m.available) {
-        state.streamHistory.push({ rate, lat, ts: new Date().toLocaleTimeString() });
+        state.streamHistory.push({ rate: inputRate, lat: latMs ?? 0, ts: new Date().toLocaleTimeString() });
         if (state.streamHistory.length > 24) state.streamHistory.shift();
-        $("stream-spark-pill").textContent = `Batch #${snap.last_batch_id ?? state.streamHistory.length}`;
+        $("stream-spark-pill").textContent = `Batch #${snap.batch_id ?? state.streamHistory.length}`;
       }
       renderStreamSparkline();
 
@@ -331,6 +349,8 @@
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data?.error?.message || `HTTP ${resp.status}`);
+      state.lastDispatchedText = `${fmtNum(data.events_sent)} sent`;
+      state.lastDispatchedSub = `${data.late_events} late · ${data.duplicate_events} dup (${scenario})`;
       log.textContent = `Dispatched ${data.events_sent} events (${data.late_events} late, ${data.duplicate_events} dup) to Kafka topic ${data.topic} at ${new Date(data.dispatched_at).toLocaleTimeString()}.`;
       setTimeout(refreshStreaming, 2500);
     } catch (err) {

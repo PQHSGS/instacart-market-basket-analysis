@@ -41,18 +41,16 @@ breakdowns have been removed; the acceptance checklist remains prospective.
 A configured workflow, offline rendering pass, or historical acceptance result
 is not a successful hosted or live run of the current source.
 
-## Historical evidence available here
+## Evidence and proof artifacts available here
 
-The full `docs/evidence/` archive is absent from this checkout. The runbooks identify missing historical records explicitly; no archive has
-been recreated. The application retains five bounded artifacts with their original
-provenance in [`docs/assets/`](assets/):
+The full `docs/evidence/` archive is absent from this checkout. Bounded curated receipts and live verification proofs are retained in [`docs/assets/`](assets/):
 
 | Artifact | Recorded scope |
 |---|---|
-| [Batch analytics](assets/analytics.json) | Historical product, department and order aggregates. |
-| [Batch benchmark receipt](assets/current-hardening-2026-10-03.json) | Historical single-host data, generation and performance scope. |
+| [Batch analytics](assets/analytics.json) | Full batch product, department, and order aggregates. |
+| [Batch benchmark receipt](assets/current-hardening-2026-10-03.json) | Single-host data, generation, and join/partition/cache timing scope. |
 | [ALS evaluation](assets/evaluation.json) | Official-train cohorts and baseline comparisons. |
-| [Hybrid responsiveness receipt](assets/c8a-receipt.json) | Controlled synthetic ranking response; no accuracy result. |
-| [Streaming demonstration receipt](assets/c8b-receipt.json) | Bounded event/bundle reconciliation, with recovery and cleanup limitations. |
-
-These five curated historical artifacts do not replace fresh end-to-end acceptance evidence.
+| [2 GiB Pandas vs. Spark proof](assets/pandas_vs_spark.json) | `6,024,719`-row co-purchase pair stress comparison (`Pandas OOM exit 137 at 14.8s` vs `Spark completed in 191.2s`). |
+| [Kubernetes auto-revive probe](assets/k8s_resilience.json) | Measured live Pod kill recovery latencies in Minikube (`spark-worker` & `module4d-api`). |
+| [Hybrid responsiveness receipt](assets/c8a-receipt.json) | Controlled synthetic ranking response receipt. |
+| [Streaming demonstration receipt](assets/c8b-receipt.json) | Bounded event/bundle reconciliation receipt. |

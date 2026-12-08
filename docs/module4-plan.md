@@ -33,7 +33,7 @@ current source, and a documented acceptance condition is not an executed pass.
 | 4A | `src/module4/als.py`, `src/module4/tuning.py`, `src/module4/evaluation.py` | Prior-only implicit ALS, bounded tuning, held-out evaluation and versioned recommendations. |
 | 4B | `src/module4/graph.py` | Prior-basket co-purchase graph, neighbor/weighted-degree metrics and GraphFrames PageRank over the full catalog. |
 | 4C | `src/module4/hybrid/` | Source-consistent ranking from ready batch generations and eligible immutable finalized trend bundles; per-user publication. |
-| 4D | `src/module4/dashboard/` | Bounded read-only FastAPI views and four Streamlit pages; UI data access goes through HTTP. |
+| 4D | `src/module4/dashboard/` | Bounded read-only FastAPI views and self-contained 3-tab HTML/JS Web Control Room (`index.html`); all browser reads go through HTTP. |
 
 A/B acceptance requires prior-only fitting/tuning, correct Precision/Recall/MAP/
 NDCG at K=5/10/20, transparent cohorts and baselines, attributable trial evidence,
@@ -527,9 +527,7 @@ The API reads only the fixed collections
 `user_recommendations`, `product_graph_metrics`, and `streaming_metrics`. The
 account needs read and index-metadata inspection privileges only. It cannot
 publish, write, create indexes, rename, or drop.
-The Streamlit UI accepts only `MODULE4D_API_BASE_URL` and the matching exact
-trend namespace allowlist. For local use the API and UI ports bind to
-`127.0.0.1`; credentials remain on the API side.
+The Web Control Room runs inside the FastAPI process over loopback HTTP; credentials remain on the API side.
 
 The API validates scalar IDs, UTC timestamps, namespace allowlists, enum values,
 and opaque report IDs. It constructs fixed Mongo filters and projections, uses
@@ -607,26 +605,13 @@ provisions or repairs indexes.
 
 ### 20.3. Dashboard views and interaction rules
 
-The four Streamlit views are:
+The 3-tab Web Control Room views (`GET /`) are:
 
-1. **Overview:** API liveness, independent source availability, each source's
-   own run/version/window and timestamp, fixed evidence registry state, and refreshable same-batch streaming rates/latency with clock-skew disclosure.
-2. **Realtime & Batch Analytics:** one selected finalized trend window,
-   prior-only product/department metrics, and archived all-order day/hour
-   counts. Product/department names are not inferred from IDs.
-3. **Hybrid Recommendations:** the verified per-user persisted ranking,
-   component and final scores, inclusion flags, mode/reason, and source
-   provenance. A separate versioned ALS read is aligned by product ID for
-   side-by-side comparison; unavailable scores remain blank.
-4. **Evaluation & Performance:** archived ALS/baseline evaluation, Module 2
-   benchmark observations, and C8A/C8B receipts, each labeled by run, scope,
-   environment, and method.
+1. **System Performance & Benchmarks (Tab 1):** Enlarged 38k-user Unified Stage-2 GBT Ranker metrics (`NDCG@10`, `Recall@10`, `MAP@10`, `ROC-AUC` vs baselines), distributed Kubernetes Pod health + Pod-kill self-healing resilience metrics, and the `2 GiB` Pandas OOMKilled vs Spark completion comparison.
+2. **Real-Time Kafka Event Stream (Tab 2):** Live Spark Structured Streaming throughput/latency metrics, current surging window leaderboard, and interactive **Burst Trigger** controls (`POST /api/v1/stream/trigger`) that inject synthetic product events directly into Kafka when configured.
+3. **Shopper Recommendations & Graph Explorer (Tab 3):** Interactive shopper catalog search (`GET /api/v1/control-room/catalog`), unified Graph + GBT ranker comparison (`GET /api/v1/hybrid/serve/{user_id}`), and component-score explanations.
 
-Requests are user-triggered; there is no continuous polling. Successful
-responses are cached only in the current Streamlit session and explicit refresh
-clears that cache. Errors are shown separately from empty results; a changing
-pointer offers a manual retry. The UI has no Mongo driver, database URI, report
-file reader, or publication path.
+The browser has no Mongo driver, database URI, report file reader, or publication path; every view is driven by bounded FastAPI HTTP endpoints.
 
 ### 20.4. Data availability, provenance, and metric limits
 

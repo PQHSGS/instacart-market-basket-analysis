@@ -89,9 +89,8 @@ requires captured failure evidence. No cleanup runs automatically.
 ## Serving boundary and credentials
 
 Only ClusterIP Services are defined. MongoDB uses `module4d-mongo:27017`,
-FastAPI uses `module4d-api:8000`, and Streamlit calls the exact API hostname
-`http://module4d-api:8000` required by the current UI client. The UI receives no
-MongoDB credential or database URI. No Ingress, NodePort, LoadBalancer,
+and FastAPI (`module4d-api:8000`) serves both the read-only REST routes and the
+3-tab Web Control Room at `/`. Browser traffic talks only to FastAPI and never receives MongoDB credentials or a database URI. No Ingress, NodePort, LoadBalancer,
 hostNetwork, hostPath, Docker socket, or existing Compose volume is used.
 
 The MongoDB StatefulSet requires the run-scoped Secret
@@ -185,8 +184,7 @@ the API imports, and includes the exact source/provenance files read by
 `src.module4.cli.source_digest()`. It does not include `.git`, data, results,
 checkpoints, `.env` files, credentials, or host mounts. Its default command only
 prints a message; Kubernetes overrides it with the explicit Uvicorn command.
-The existing API, UI, browser, and Spark stage defaults remain unchanged. The
-existing UI image remains the Streamlit target and receives only API settings.
+The existing `api`, `k8s-runner`, `pipeline`, `browser`, and `spark` stage defaults remain unchanged; FastAPI serves the self-contained Web Control Room directly.
 
 Builds must pass exactly 40 lowercase hexadecimal characters through
 `MODULE4_COMMIT`; the runner target rejects a missing, malformed, or wrong-length
@@ -239,7 +237,6 @@ Sources: [Minikube v1.39.0 release](https://github.com/kubernetes/minikube/relea
 [its Kubernetes 1.36.4 kubeadm image map](https://github.com/kubernetes/minikube/blob/v1.39.0/pkg/minikube/constants/constants_kubeadm_images.go),
 [Kubernetes v1.36.4 release](https://github.com/kubernetes/kubernetes/releases/tag/v1.36.4), and
 [Calico 3.32 system requirements](https://docs.tigera.io/calico/3.32/getting-started/kubernetes/requirements).
-The Streamlit probe path follows the [official Docker deployment guide](https://docs.streamlit.io/deploy/tutorials/docker#health-check).
 Profile-specific image loading follows the [Minikube image-loading guide](https://minikube.sigs.k8s.io/docs/handbook/pushing/).
 
 ## Verification and remaining runtime checks
@@ -254,7 +251,7 @@ Fresh Kubernetes acceptance still requires qualifying image builds and loading;
 Minikube scheduling and DNS; PVC/PV behavior; MongoDB initialization with
 authentication enabled; creation and denial of admin, publisher, and API
 permissions; startup/liveness/readiness behavior; API query and index
-readiness; Streamlit-to-API requests; network-policy enforcement; actual host
+readiness; API query, Web Control Room rendering, and index readiness; network-policy enforcement; actual host
 resource headroom; and any B2/B3/B4 pipeline or acceptance behavior.
 
 ## Evidence and teardown safeguards
@@ -447,7 +444,7 @@ current run's receipts and dashboard.
 | §42 Module 2 | Batch aggregations, joins/plans, outputs, and source-backed `local[1]`/`local[2]` experiment. | Same measured input/output identities and actual local execution metrics were recorded. |
 | §42 Module 3 | Kafka delivery, event-time windows, watermark/late data, output publication, checkpoint recovery. | B4 scenarios ran against isolated run-owned Kafka/checkpoint/Mongo resources. |
 | §42 Module 4 | ALS, graph, API/UI, Hybrid publication and trend sensitivity. | The run's model/snapshot and read paths passed; no superiority claim follows without quality metrics. |
-| §45 infrastructure | HDFS, Kafka, MongoDB, Spark Jobs, FastAPI, Streamlit, Kubernetes deployment, experimental reports. | Resources and receipts bind to a dedicated profile, namespace, image lock, and PVC/PV identities. |
+| §45 infrastructure | HDFS, Kafka, MongoDB, Spark Jobs, FastAPI + Web Control Room, Kubernetes deployment, experimental reports. | Resources and receipts bind to a dedicated profile, namespace, image lock, and PVC/PV identities. |
 | §39 demonstration | 12-minute sequence above. | A human presents fresh run evidence and dashboard behavior. Runtime pass alone is not a video/presentation. |
 
 Static validation, offline fake-executor tests, CI, fixture-runtime acceptance,

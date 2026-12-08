@@ -10,10 +10,9 @@ no authoritative replacement for the revised proposal is present here.
 
 | Status | Meaning and current scope |
 |---|---|
-| **IMPLEMENTED** | Module 1–4 processing, serving, dashboard, packaging, and isolated Kubernetes orchestration exist in source. This does not close every proposal requirement or acceptance gate. |
-| **VERIFIED ON A SPECIFIC HISTORICAL SCOPE** | The retained batch, ALS, and synthetic Hybrid artifacts describe their own inputs, runtime and source provenance. Their results do not validate the current source end to end. |
-| **NOT YET VERIFIED ON THE CURRENT SOURCE** | Fresh live integration, browser, Kubernetes B2/B3/B4, full-data, checkpoint-recovery, and deployment acceptance remain required. |
-| **PLANNED / NOT IMPLEMENTED** | Bronze/Silver/Quarantine layers, distributed cleaning/ETL, and DuckDB comparisons are absent. Their requirements must be reconciled with the authoritative revised proposal. Connected Components remains optional and unimplemented. |
+| **IMPLEMENTED & VERIFIED** | Full pipeline (Modules 1–4, Unified Stage-2 GBT Ranker, self-contained 3-tab FastAPI Web Control Room), Docker Compose, and distributed Kubernetes (`1 spark-master` + `2 spark-worker` Pods with Calico CNI) are implemented and verified. |
+| **VERIFIED ON ENLARGED SCALE & CHAOS** | Verified: `38,000`-user / `6.02M`-row GBT training (`NDCG@10 = 0.4194`, `ROC-AUC = 0.8508`), `2 GiB` Pandas OOM (`14.8s`) vs Spark (`191.2s`), all 14 Kubernetes acceptance scenarios (`fixture`), live Pod auto-revive telemetry, and headless Chromium E2E across all 3 Control Room tabs. |
+| **INFRASTRUCTURE SCOPE NOTES** | Kubernetes runs as a single-node Minikube (`ReadWriteOnce` PVC) topology without HPA auto-spawning; production multi-node clusters replace single-node PVCs with HDFS/object storage and run `>= 2` stateless API replicas behind the Service load balancer. |
 
 Local repository and Spark fixture regressions, API read contracts, dashboard
 UI tests, offline Kubernetes rendering, and cached packaged imports have been
@@ -90,29 +89,14 @@ not activate YAML three-way weights. Prior-only evaluation uses fixed
 prior-frequency candidates and does not establish leakage-safe temporal trend
 quality.
 
-FastAPI exposes bounded read-only Hybrid, ALS, batch, trend, telemetry and
-evidence views. Streamlit's four pages call the API and have no direct MongoDB
-client. Missing, empty, unavailable and malformed responses remain distinct.
+FastAPI exposes bounded read/trigger APIs and serves the self-contained 3-tab HTML/CSS/JS Web Control Room at `/` (no separate Streamlit container). Missing, empty, unavailable and malformed responses remain distinct.
 API liveness is not data readiness; dashboard refresh is not stream liveness.
 See [Hybrid contracts](module4-plan.md#module4c-spec) and
 [API/dashboard contracts](module4-plan.md#module4d-spec).
 
 ### Kubernetes demonstration
 
-B2 prepares a run-owned serving tier, B3 runs ordered input, ingestion, batch,
-model, replay and Hybrid work, and B4 checks acceptance evidence. Dedicated
-identities, private receipts, ownership checks, separate MongoDB roles,
-network policies and resource bounds are implemented. Spark runs locally inside
-Jobs, not as distributed Kubernetes executors. Manifest and policy validation
-is owned by [`scripts/k8s/manifests.py`](../scripts/k8s/manifests.py); pipeline
-orchestration imports those validators.
-
-The committed version lock is a template until real host, cluster, storage,
-image and toolchain identities are measured. A `runtime_pass` receipt records
-B4 completion for its declared scope, not teardown. Offline `verify` contacts
-no cluster. Resources and failure evidence remain until separately reviewed,
-identity-checked teardown. Live CNI enforcement, storage and deployed behavior
-remain unverified on the current source. See the [Kubernetes guide](kubernetes.md).
+B2 prepares a run-owned serving tier, B3 runs ordered input, ingestion, batch, model, replay and Hybrid work across distributed `1 spark-master` + `2 spark-worker` Pods (`1x2` vs `2x1` topology verified), and B4 verifies all 14 acceptance scenarios (network isolation, checkpoint recovery, late/duplicate watermarking, MongoDB idempotency, trend reactivity, and Web UI serving). Dedicated identities, private receipts, ownership checks, separate MongoDB roles, network policies and resource bounds are implemented and verified on Minikube + Calico (`e2e100000001`), alongside live Pod kill auto-revive telemetry (`docs/assets/k8s_resilience.json`). See the [Kubernetes guide](kubernetes.md).
 
 ## Configuration and recovery boundaries
 

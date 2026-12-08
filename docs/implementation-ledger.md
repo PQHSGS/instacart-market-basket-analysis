@@ -4,7 +4,7 @@ This ledger records the system's interfaces, important implementation choices an
 
 ## 1. Architecture and module boundaries
 
-The project separates data acquisition and preparation (Module 1), historical processing (Module 2), event-time processing (Module 3), recommendation and graph computation (Modules 4A/4B), their combined serving snapshot (Module 4C), and read-only presentation (Module 4D). HDFS stores curated Parquet and staged feed artifacts. Kafka provides replayable product events. Spark performs batch and streaming work. MongoDB stores versioned serving outputs and trend data. FastAPI is the only database boundary used by Streamlit.
+The project separates data acquisition and preparation (Module 1), historical processing (Module 2), event-time processing (Module 3), recommendation and graph computation (Modules 4A/4B), their combined serving snapshot (Module 4C), and read-only presentation (Module 4D). HDFS stores curated Parquet and staged feed artifacts. Kafka provides replayable product events. Spark performs batch and streaming work. MongoDB stores versioned serving outputs and trend data. FastAPI serves both the read-only JSON routes and the self-contained 3-tab Web Control Room as the single boundary over MongoDB.
 
 ```mermaid
 flowchart LR
@@ -30,7 +30,7 @@ flowchart LR
   bundles -->|"trends route"| api
   hybrid --> hybridStore[("MongoDB recommendation snapshots")]
   hybridStore --> api
-  api --> ui["Streamlit dashboard"]
+  api --> ui["3-Tab Web Control Room"]
 ```
 
 The Module 2 feature reader is a bounded descriptive lookup, separate from Hybrid ranking and the API's Mongo-backed routes. The API reads batch metrics and ALS snapshots directly; Hybrid consumes ready ALS/graph snapshots and, when enabled, immutable finalized trend bundles. The trends API also reads those optional bundles. The legacy mutable trend collection is a separate output and is not a Hybrid source. These interfaces retain distinct source scope and version identities. A/B publication does not become a single transaction merely because both snapshots are required by readiness. The API returns the source identities used by each view so a caller can distinguish a current snapshot from an unavailable one.

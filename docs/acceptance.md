@@ -104,7 +104,7 @@ copying input data; P0.2–P0.4 can first inventory what is missing.
 | Objective | Identify the batch, speed, and serving paths and choose the scope to evaluate. |
 | Prerequisites | Read the [root overview](../README.md) and current [project status](progress.md). |
 | Command/reference | Inspect the existing [architecture diagram](../README.md#architecture), [implementation ledger](implementation-ledger.md#1-architecture-and-module-boundaries), and [Proposal](Proposal.md) §§3, 33–36, 42, 45. |
-| Expected observation | Module 1 prepares data; Module 2 computes batch analytics; Module 3 computes event-time trends; 4A fits ALS, 4B builds the graph, 4C publishes Hybrid snapshots, and 4D reads through FastAPI/Streamlit. |
+| Expected observation | Module 1 prepares data; Module 2 computes batch analytics; Module 3 computes event-time trends; 4A fits ALS, 4B builds the graph, 4C publishes Hybrid snapshots, and 4D serves HTTP endpoints and the Web Control Room through FastAPI. |
 | Decision | PASS when the operator records scope and understands each boundary; FAIL if a claim contradicts the contracts; BLOCKED if the approved requirements/source cannot be identified. |
 | Evidence | Planned scope, operator/reviewer, mandatory requirement rows, and links to approved source review. |
 | Troubleshooting | Use the [repository layout](../README.md#repository-layout) to locate an unfamiliar component. |
@@ -429,18 +429,17 @@ report. These procedures do not run full-data acceptance.
 
 | Field | Operator contract |
 |---|---|
-| Objective | Verify the API/UI boundary and browser behavior on known synthetic data. |
-| Prerequisites | P2.1 images, free loopback ports 18000/18501, permission for the isolated fixture and its scoped failure cleanup, plus supported host networking for the browser container. |
-| Command/reference | Follow [Start and stop the synthetic dashboard](docker.md#start-and-stop-the-synthetic-dashboard): `python3 scripts/dashboard/demo.py up`. Then use the Chromium command at the end of [Validation commands](docker.md#validation-commands). |
-| Expected observation | A fresh demo ID/database, loopback API/UI, tmpfs MongoDB, provisioned indexes and read account, valid synthetic responses, and the browser's documented page/selector/refresh/error checks. |
+| Objective | Verify the API and Web Control Room behavior on known synthetic data. |
+| Prerequisites | P2.1 `api` image, free loopback port 18000, permission for the isolated fixture and its scoped failure cleanup, plus supported host networking for the browser container. |
+| Command/reference | Follow [Start and stop the dashboard demo](docker.md#start-and-stop-the-dashboard-demo): `python3 scripts/dashboard/demo.py up` (or `live-up` for full Kafka+Spark). Then use the Chromium command at the end of [Validation commands](docker.md#validation-commands). |
+| Expected observation | A fresh demo ID/database, loopback API/Control Room at `http://127.0.0.1:18000/`, tmpfs MongoDB, provisioned indexes and read account, valid synthetic responses, and the browser's checks. |
 | Decision | PASS for successful fixture/browser evidence; FAIL for mismatched persisted/API/UI data or browser assertions; BLOCKED for unreachable loopback endpoints or unsupported network prerequisites. |
 | Evidence | Printed demo ID, exact image IDs, sanitized startup/browser logs, response/source versions and scoped cleanup result. |
-| Troubleshooting | Browser uses `--network host --ipc=host`, UI URL `http://127.0.0.1:18501`, API URL `http://127.0.0.1:18000`, namespace `module4d-demo`. Confirm that the chosen Linux/WSL2 Docker setup actually supports this path. |
+| Troubleshooting | Browser uses `--network host --ipc=host`, API/UI URL `http://127.0.0.1:18000`, namespace `module4d-demo`. Confirm that the chosen Linux/WSL2 Docker setup actually supports this path. |
 | Stop/recovery | Do not expose MongoDB or substitute a shared database. Retain diagnostics before separately authorizing `scripts/dashboard/demo.py down` for the exact ID. Startup failure already attempts documented scoped cleanup. |
 | Side effects | SERVICE_MUTATION, DATA_MUTATION, LOCAL_WRITE, RESOURCE_INTENSIVE; DESTRUCTIVE_OR_TEARDOWN for scoped failure cleanup or separately authorized shutdown. |
 
-FastAPI reads MongoDB with a read-only account; Streamlit receives API settings,
-not MongoDB credentials. The fixture uses disposable data, not the persistent
+FastAPI reads MongoDB with a read-only account and serves the Web Control Room over HTTP; the browser receives no MongoDB credentials. The fixture uses disposable data, not the persistent
 pipeline volumes. Browser success does not verify production data, full-system
 capacity, or the current run's model quality.
 
@@ -572,7 +571,7 @@ Controlled score/rank responsiveness is distinct from recommendation accuracy.
 The prior-only Hybrid evaluation's fixed frequency proxy is distinct from actual
 Module 3 temporal windows; report its design and limitations separately.
 
-### P3.7 — Module 4D API, Streamlit and evidence views
+### P3.7 — Module 4D API, Web Control Room and evidence views
 
 | Field | Operator contract |
 |---|---|
