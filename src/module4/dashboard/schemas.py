@@ -323,8 +323,6 @@ class HybridServeItem(StrictResponse):
     department: StrictStr | None = None
     from_model: StrictBool
     from_trend: StrictBool
-    bought_in_session: StrictBool = False
-    co_bought_boost: FiniteFloat = Field(default=0.0, ge=0)
     ranker_model: StrictStr
     final_score: FiniteFloat = Field(ge=0)
     cadence_component: FiniteFloat = Field(ge=0)
@@ -345,8 +343,6 @@ class HybridServeResponse(StrictResponse):
     trend_window_end: datetime | None
     query_latency_ms: FiniteFloat = Field(default=0.0, ge=0)
     index_used: StrictStr = "IXSCAN uq_model_user_rank"
-    session_cart_ids: list[StrictInt] = Field(default_factory=list)
-    session_cart_names: list[StrictStr] = Field(default_factory=list)
     weights: dict[str, FiniteFloat]
     items: list[HybridServeItem]
     observed_at: datetime
@@ -369,23 +365,6 @@ class StreamTriggerResponse(StrictResponse):
     beyond_watermark_events: StrictInt = Field(ge=0)
     duplicate_events: StrictInt = Field(ge=0)
     dispatched_at: datetime
-
-
-class SessionCheckoutRequest(StrictResponse):
-    user_id: StrictInt = Field(gt=0)
-    product_id: StrictInt = Field(gt=0)
-    burst_count: StrictInt = Field(default=200, ge=1, le=1000)
-
-
-class SessionCheckoutResponse(StrictResponse):
-    status: Literal["checked_out"]
-    user_id: StrictInt = Field(gt=0)
-    product_id: StrictInt = Field(gt=0)
-    product_name: StrictStr
-    mongo_write_ms: FiniteFloat = Field(ge=0)
-    kafka_dispatched: StrictBool
-    kafka_events_sent: StrictInt = Field(ge=0)
-    checked_out_at: datetime
 
 
 class ClusterStatusResponse(StrictResponse):

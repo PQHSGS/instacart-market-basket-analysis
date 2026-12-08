@@ -56,7 +56,6 @@ from .readers import (
     ALSSnapshotChanged,
     InvalidALSSnapshot,
     catalog_name_lookup,
-    clear_session_checkouts,
     read_als_snapshot,
     read_cluster_status,
     read_control_room_catalog,
@@ -64,7 +63,6 @@ from .readers import (
     read_hybrid_snapshot,
     read_streaming_metrics,
     read_trend_snapshot,
-    record_session_checkout,
     serve_live_hybrid_inspector,
 )
 from .schemas import (
@@ -82,8 +80,6 @@ from .schemas import (
     HealthResponse,
     HybridServeResponse,
     ParallelBenchmarkResponse,
-    SessionCheckoutRequest,
-    SessionCheckoutResponse,
     StreamingMetricsResponse,
     StreamTriggerRequest,
     StreamTriggerResponse,
@@ -699,62 +695,6 @@ def create_app(
         )
         result["observed_at"] = datetime.now(timezone.utc)
         return result
-
-    @app.post(
-        "/api/v1/session/checkout",
-        response_model=SessionCheckoutResponse,
-        responses={503: {"model": ErrorEnvelope}},
-        tags=["control-room"],
-    )
-    def session_checkout(request: Request, payload: SessionCheckoutRequest) -> dict[str, Any]:
-        settings: ApiConfig = request.app.state.api_config
-        name_lookup = catalog_name_lookup(str(settings.application_root)) if settings.application_root else {}
-        gdoc = request.app.state.database["product_graph_metrics"].find_one(
-            {"product_id": payload.product_id},
-            projection={"_id": 0, "product_name": 1},
-            max_time_ms=settings.max_time_ms,
-        )
-        prod_name = str((gdoc or {}).get("product_name") or name_lookup.get(payload.product_id, (None,))[0] or f"Product #{payload.product_id}")
-        write_ms, checked_at = record_session_checkout(
-            request.app.state.database,
-            user_id=payload.user_id,
-            product_id=payload.product_id,
-            product_name=prod_name,
-            max_time_ms=settings.max_time_ms,
-        )
-        kafka_ok = False
-        kafka_sent = 0
-        if settings.kafka_bootstrap_servers:
-            dispatched = _dispatch_kafka_events(
-                request,
-                scenario="burst_banana_organic",
-                count=payload.burst_count,
-                focus_product_id=payload.product_id,
-            )
-            if isinstance(dispatched, dict):
-                kafka_ok = True
-                kafka_sent = int(dispatched["events_sent"])
-        return {
-            "status": "checked_out",
-            "user_id": payload.user_id,
-            "product_id": payload.product_id,
-            "product_name": prod_name,
-            "mongo_write_ms": write_ms,
-            "kafka_dispatched": kafka_ok,
-            "kafka_events_sent": kafka_sent,
-            "checked_out_at": checked_at,
-        }
-
-    @app.delete(
-        "/api/v1/session/checkout/{user_id}",
-        tags=["control-room"],
-    )
-    def reset_session_checkout(
-        request: Request,
-        user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
-    ) -> dict[str, Any]:
-        deleted = clear_session_checkouts(request.app.state.database, user_id=user_id)
-        return {"status": "cleared", "user_id": user_id, "cleared": deleted}
 
     @app.post(
         "/api/v1/stream/trigger",

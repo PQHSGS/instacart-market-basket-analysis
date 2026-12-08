@@ -17,6 +17,14 @@ import urllib.request
 import json
 
 from src.module3.trend_bundle import BUNDLE_COLLECTION_NAME
+from src.module4.hybrid.config import (
+    ALSRecommendation,
+    HybridRankingConfig,
+    ProductMetadata,
+    TrendSnapshot,
+    VerifiedSourceContext,
+)
+from src.module4.hybrid.ranking import rank_hybrid_recommendations
 from src.module4.hybrid.trend_reader import (
     TrendSnapshotIntegrityError,
     TrendSnapshotQueryError,
@@ -30,7 +38,6 @@ FINAL_RECOMMENDATIONS_COLLECTION = "final_recommendations"
 ALS_RECOMMENDATIONS_COLLECTION = "user_recommendations"
 GRAPH_METRICS_COLLECTION = "product_graph_metrics"
 TREND_BUNDLE_COLLECTION = BUNDLE_COLLECTION_NAME
-SESSION_CHECKOUTS_COLLECTION = "session_checkouts"
 SERVING_SCHEMA_VERSION = 1
 MAX_RECOMMENDATIONS = 20
 MAX_ALS_RECOMMENDATIONS = 20
@@ -1034,45 +1041,6 @@ def catalog_name_lookup(application_root: str) -> dict[int, tuple[str, str | Non
         return {}
 
 
-def record_session_checkout(
-    database: Any,
-    *,
-    user_id: int,
-    product_id: int,
-    product_name: str,
-    max_time_ms: int = 5_000,
-) -> tuple[float, datetime]:
-    """Persist one live shopper checkout into MongoDB operational state and return write time."""
-    t0 = time.perf_counter()
-    now_utc = datetime.now(timezone.utc)
-    try:
-        database[SESSION_CHECKOUTS_COLLECTION].replace_one(
-            {"_id": f"{user_id}:{product_id}"},
-            {
-                "_id": f"{user_id}:{product_id}",
-                "user_id": user_id,
-                "product_id": product_id,
-                "product_name": product_name,
-                "checked_out_at": now_utc,
-            },
-            upsert=True,
-        )
-    except Exception as exc:
-        raise DatabaseReadFailure("failed to persist live session checkout") from exc
-    return round((time.perf_counter() - t0) * 1000, 2), now_utc
-
-
-def clear_session_checkouts(database: Any, *, user_id: int) -> int:
-    """Reset one shopper's live session checkouts for demo repeatability."""
-    try:
-        res = database[SESSION_CHECKOUTS_COLLECTION].delete_many({"user_id": user_id})
-        return int(getattr(res, "deleted_count", 0))
-    except KeyError:
-        return 0
-    except Exception as exc:
-        raise DatabaseReadFailure("failed to clear live session checkouts") from exc
-
-
 def read_cluster_status(
     database: Any,
     *,
@@ -1173,7 +1141,6 @@ def read_cluster_status(
         GRAPH_METRICS_COLLECTION,
         "batch_product_metrics",
         TREND_BUNDLE_COLLECTION,
-        SESSION_CHECKOUTS_COLLECTION,
     ):
         try:
             counts[coll] = int(database[coll].count_documents({}, maxTimeMS=max_time_ms))
@@ -1208,7 +1175,7 @@ def serve_live_hybrid_inspector(
     application_root: str | Path | None = None,
     max_time_ms: int = 5_000,
 ) -> dict[str, Any]:
-    """Dynamically blend stored ranker scores, Graph PageRank, session cart, and live Kafka trends."""
+    """Run the production Module 4C `rank_hybrid_recommendations` engine over live MongoDB state."""
     t0 = time.perf_counter()
     model_version, graph_version = _active_versions(database, max_time_ms=max_time_ms)
     rec_query: dict[str, Any] = {"user_id": user_id}
@@ -1224,7 +1191,10 @@ def serve_live_hybrid_inspector(
     except Exception as exc:
         raise DatabaseReadFailure("failed to query user recommendations") from exc
 
-    trend_items: list[Any] = []
+    if not model_rows:
+        raise SnapshotNotFound(f"Shopper #{user_id} was not included in this live 2,000-shopper index.")
+
+    trend_snapshot = TrendSnapshot(available=False, rows=(), unavailable_reason="batch_only_mode")
     trend_window_end = None
     trend_available = False
     if mode != "batch_only":
@@ -1238,60 +1208,13 @@ def serve_live_hybrid_inspector(
             if trend_res.available:
                 trend_available = True
                 trend_window_end = trend_res.window_end
-                trend_items = list(trend_res.trend_recommendations)
+                trend_snapshot = trend_res.trend_snapshot
         except (TrendSnapshotIndexUnavailable, TrendSnapshotQueryError, TrendSnapshotIntegrityError):
             trend_available = False
 
-    if not model_rows:
-        raise SnapshotNotFound(f"Shopper #{user_id} was not included in this live 2,000-shopper index.")
-
-    session_cart_ids: list[int] = []
-    session_cart_names: list[str] = []
-    try:
-        cart_docs = list(
-            database[SESSION_CHECKOUTS_COLLECTION]
-            .find({"user_id": user_id}, projection={"_id": 0, "product_id": 1, "product_name": 1}, max_time_ms=max_time_ms)
-            .sort([("product_id", 1)])
-        )
-        session_cart_ids = [int(d["product_id"]) for d in cart_docs if "product_id" in d]
-        session_cart_names = [str(d.get("product_name") or f"#{d['product_id']}") for d in cart_docs if "product_id" in d]
-    except KeyError:
-        session_cart_ids = []
-        session_cart_names = []
-    except Exception:
-        session_cart_ids = []
-        session_cart_names = []
-    session_cart_set = set(session_cart_ids)
-
-    model_scores = {int(r["product_id"]): float(r.get("als_score", 0.0)) for r in model_rows}
     model_meta = {int(r["product_id"]): r for r in model_rows}
-    trend_scores = {int(r.product_id): float(r.trend_score) for r in trend_items} if mode != "batch_only" else {}
-    norm_model = _normalized_map(model_scores)
-    norm_trend = _normalized_map(trend_scores)
-
-    co_bought_boost: dict[int, float] = {}
-    if session_cart_set:
-        cart_query: dict[str, Any] = {"product_id": {"$in": list(session_cart_set)}}
-        if graph_version:
-            cart_query["graph_version"] = graph_version
-        try:
-            cart_graph_docs = list(database[GRAPH_METRICS_COLLECTION].find(cart_query, projection={"_id": 0}, max_time_ms=max_time_ms))
-        except Exception:
-            cart_graph_docs = []
-        for cdoc in cart_graph_docs:
-            nbrs = cdoc.get("top_neighbors") or []
-            max_w = max((int(n.get("weight", 0)) for n in nbrs if isinstance(n, Mapping)), default=1)
-            for n in nbrs:
-                if not isinstance(n, Mapping) or "product_id" not in n:
-                    continue
-                npid = int(n["product_id"])
-                if npid in session_cart_set:
-                    continue
-                boost = 0.45 * (float(n.get("weight", 0)) / max(max_w, 1))
-                if boost > co_bought_boost.get(npid, 0.0):
-                    co_bought_boost[npid] = round(boost, 6)
-
-    all_pids = sorted(set(model_scores) | set(trend_scores) | set(co_bought_boost))
+    trend_scores = {int(r.product_id): float(r.trend_score) for r in trend_snapshot.rows}
+    all_pids = sorted(set(model_meta) | set(trend_scores))
     graph_query: dict[str, Any] = {"product_id": {"$in": all_pids}}
     if graph_version:
         graph_query["graph_version"] = graph_version
@@ -1304,49 +1227,78 @@ def serve_live_hybrid_inspector(
     except Exception as exc:
         raise DatabaseReadFailure("failed to query graph metadata for hybrid view") from exc
 
-    pr_raw = {pid: float(graph_meta[pid].get("pagerank", 0.0)) if pid in graph_meta else 0.0 for pid in all_pids}
-    norm_pr = _normalized_map(pr_raw)
-
-    eff_trend = 0.0 if mode == "batch_only" else w_trend
-    weight_sum = max(w_model + w_graph + eff_trend, 1e-9)
-    wm, wg, wt = w_model / weight_sum, w_graph / weight_sum, eff_trend / weight_sum
     name_lookup = catalog_name_lookup(str(application_root)) if application_root else {}
+    als_inputs = [
+        ALSRecommendation(
+            user_id=user_id,
+            product_id=int(r["product_id"]),
+            als_score=float(r.get("als_score", 0.0)),
+            als_rank=idx,
+        )
+        for idx, r in enumerate(model_rows, start=1)
+    ]
+    catalog_inputs = [
+        ProductMetadata(
+            product_id=pid,
+            product_name=str(
+                (graph_meta.get(pid) or {}).get("product_name")
+                or name_lookup.get(pid, (None, None))[0]
+                or f"Product #{pid}"
+            ),
+            pagerank=float(graph_meta[pid]["pagerank"])
+            if pid in graph_meta and graph_meta[pid].get("pagerank") is not None
+            else None,
+        )
+        for pid in all_pids
+    ]
 
-    combined = []
-    for pid in all_pids:
+    eff_trend = 0.0 if mode == "batch_only" else float(w_trend)
+    total_w = float(w_model) + float(w_graph) + eff_trend
+    if total_w <= 0.0:
+        cfg = HybridRankingConfig()
+    else:
+        a = float(w_model) / total_w
+        b = float(w_graph) / total_w
+        g = max(0.0, 1.0 - a - b)
+        cfg = HybridRankingConfig(alpha=a, beta=b, gamma=g)
+
+    ranked = rank_hybrid_recommendations(
+        user_id,
+        als_inputs,
+        trend_snapshot,
+        catalog_inputs,
+        VerifiedSourceContext(als_available=True, graph_available=True),
+        config=cfg,
+    )
+
+    items = []
+    for rec in ranked.recommendations:
+        pid = rec.product_id
         m = model_meta.get(pid, {})
         g = graph_meta.get(pid, {})
-        fallback_name, fallback_dept = name_lookup.get(pid, (None, None))
-        m_norm = norm_model.get(pid, 0.0)
-        p_norm = norm_pr.get(pid, 0.0)
-        t_norm = norm_trend.get(pid, 0.0)
-        c_boost = co_bought_boost.get(pid, 0.0)
-        final_score = wm * m_norm + wg * p_norm + wt * t_norm + c_boost
-        combined.append(
+        fallback_dept = name_lookup.get(pid, (None, None))[1]
+        items.append(
             {
+                "rank": rec.rank,
                 "product_id": pid,
-                "product_name": str(g.get("product_name") or fallback_name or f"Product #{pid}"),
+                "product_name": rec.product_name,
                 "department": str(g["department"]) if g.get("department") else fallback_dept,
-                "from_model": pid in model_scores,
-                "from_trend": pid in trend_scores,
-                "bought_in_session": pid in session_cart_set,
-                "co_bought_boost": round(c_boost, 6),
-                "ranker_model": str(m.get("ranker_model") or ("graph_complement" if c_boost > 0 else ("unified_gbt_v1" if pid in model_scores else "trending_only"))),
-                "final_score": round(final_score, 6),
-                "cadence_component": float(m.get("cadence_component", 0.0)),
-                "als_component": float(m.get("als_component", m_norm if pid in model_scores else 0.0)),
-                "graph_component": max(float(m.get("graph_component", 0.0)), c_boost),
-                "global_component": float(m.get("global_component", p_norm)),
-                "trend_score": round(trend_scores.get(pid, 0.0), 6),
-                "pagerank_norm": round(p_norm, 6),
+                "from_model": rec.from_als,
+                "from_trend": rec.from_trend,
+                "ranker_model": str(m.get("ranker_model") or ("unified_gbt_v1" if rec.from_als else "trending_only")),
+                "final_score": round(rec.final_score, 6),
+                "cadence_component": round(rec.normalized_als_score, 6),
+                "als_component": float(m.get("als_component", rec.normalized_als_score if rec.from_als else 0.0)),
+                "graph_component": float(m.get("graph_component", 0.0)),
+                "global_component": float(m.get("global_component", rec.normalized_pagerank_score)),
+                "trend_score": round(rec.normalized_trend_score, 6),
+                "pagerank_norm": round(rec.normalized_pagerank_score, 6),
             }
         )
-    combined.sort(key=lambda item: (item["bought_in_session"], -item["final_score"], item["product_id"]))
-    items = [{**item, "rank": idx} for idx, item in enumerate(combined[:20], start=1)]
     query_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     return {
         "user_id": user_id,
-        "mode": mode,
+        "mode": ranked.metadata.mode,
         "model_version": model_version,
         "graph_version": graph_version,
         "source_namespace": source_namespace,
@@ -1354,8 +1306,10 @@ def serve_live_hybrid_inspector(
         "trend_window_end": trend_window_end,
         "query_latency_ms": query_latency_ms,
         "index_used": "IXSCAN uq_model_user_rank + idx_source_namespace_window_end_desc",
-        "session_cart_ids": sorted(session_cart_set),
-        "session_cart_names": session_cart_names,
-        "weights": {"model": round(wm, 4), "graph": round(wg, 4), "trend": round(wt, 4)},
+        "weights": {
+            "model": round(ranked.metadata.alpha_effective, 4),
+            "graph": round(ranked.metadata.beta_effective, 4),
+            "trend": round(ranked.metadata.gamma_effective, 4),
+        },
         "items": items,
     }

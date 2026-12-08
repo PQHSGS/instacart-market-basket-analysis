@@ -381,16 +381,12 @@ def test_openapi_routes_and_no_wildcard_cors():
         "/api/v1/graph/neighbors/{product_id}",
         "/api/v1/hybrid/serve/{user_id}",
         "/api/v1/cluster/status",
-        "/api/v1/session/checkout",
-        "/api/v1/session/checkout/{user_id}",
         "/api/v1/stream/trigger",
         "/api/v1/benchmark/parallel",
     }
     for path, item in schema["paths"].items():
-        if path in {"/api/v1/stream/trigger", "/api/v1/session/checkout"}:
+        if path == "/api/v1/stream/trigger":
             assert set(item) == {"post"}
-        elif path == "/api/v1/session/checkout/{user_id}":
-            assert set(item) == {"delete"}
         elif path == "/api/v1/benchmark/parallel":
             assert set(item) == {"get", "post"}
         else:
@@ -457,53 +453,113 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
         assert "mongo" in cluster.json()
 
 
-def test_session_checkout_suppresses_bought_item_and_boosts_graph_complement():
-    from types import SimpleNamespace
+def test_hybrid_serve_matches_canonical_ranker_and_reranks_from_trend_snapshot():
+    from datetime import datetime, timezone
     from tests.test_dashboard_readers import Collection
+    from src.module4.hybrid.config import (
+        ALSRecommendation,
+        HybridRankingConfig,
+        ProductMetadata,
+        TrendRecommendation,
+        TrendSnapshot,
+        VerifiedSourceContext,
+    )
+    from src.module4.hybrid.ranking import rank_hybrid_recommendations
 
-    class WritableCheckouts(Collection):
-        def replace_one(self, query, doc, upsert=False):
-            self.documents = [d for d in self.documents if d.get("_id") != query.get("_id")]
-            self.documents.append(doc)
-
-        def delete_many(self, query):
-            before = len(self.documents)
-            self.documents = [d for d in self.documents if d.get("user_id") != query.get("user_id")]
-            return SimpleNamespace(deleted_count=before - len(self.documents))
-
+    now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+    win_start = now_utc - timedelta(hours=2)
+    win_end = now_utc - timedelta(minutes=1)
+    trend_doc = build_document(
+        {
+            "window_start": win_start,
+            "window_end": win_end,
+            "items": [
+                {
+                    "product_id": 503,
+                    "purchase_count_30m": 400,
+                    "purchase_count_120m": 500,
+                    "trend_score": 1.0,
+                    "trend_rank": 1,
+                },
+                {
+                    "product_id": 501,
+                    "purchase_count_30m": 10,
+                    "purchase_count_120m": 50,
+                    "trend_score": 0.1,
+                    "trend_rank": 2,
+                },
+            ],
+            "_row_count": 2,
+        },
+        source_namespace=NAMESPACE,
+        source_scope="historical_api_test",
+        top_k=20,
+        config_hash=hashlib.sha256(b"api trend config").hexdigest(),
+        published_at=now_utc,
+        retention_seconds=0,
+    )
     db = ALSDatabase(
         recommendations=[
             {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
-            {"user_id": 71, "product_id": 503, "als_rank": 2, "als_score": 0.40, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
+            {"user_id": 71, "product_id": 503, "als_rank": 2, "als_score": 0.45, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
+            {"user_id": 71, "product_id": 502, "als_rank": 3, "als_score": 0.15, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
         ],
         products=[
             {
                 "_id": "graph-v42__501", "graph_version": "graph-v42", "run_id": "run-42",
                 "product_id": 501, "product_name": "Organic Banana", "department": "produce",
-                "pagerank": 0.9, "weighted_degree": 42, "neighbor_count": 1,
-                "top_neighbors": [{"product_id": 502, "product_name": "Whole Milk", "weight": 42}],
+                "pagerank": 0.2, "weighted_degree": 10, "neighbor_count": 1, "top_neighbors": [],
             },
             {
                 "_id": "graph-v42__502", "graph_version": "graph-v42", "run_id": "run-42",
                 "product_id": 502, "product_name": "Whole Milk", "department": "dairy eggs",
-                "pagerank": 0.7, "weighted_degree": 30, "neighbor_count": 1, "top_neighbors": [],
+                "pagerank": 0.1, "weighted_degree": 5, "neighbor_count": 1, "top_neighbors": [],
+            },
+            {
+                "_id": "graph-v42__503", "graph_version": "graph-v42", "run_id": "run-42",
+                "product_id": 503, "product_name": "Sparkling Water", "department": "beverages",
+                "pagerank": 0.9, "weighted_degree": 30, "neighbor_count": 1, "top_neighbors": [],
             },
         ],
     )
-    db.collections["session_checkouts"] = WritableCheckouts((), "session_checkouts")
+    db.collections["realtime_trending_windows"] = Collection([trend_doc], "realtime_trending_windows")
     with TestClient(_app(db)) as client:
-        co = client.post("/api/v1/session/checkout", json={"user_id": 71, "product_id": 501, "burst_count": 50})
-        assert co.status_code == 200
-        assert co.json()["product_id"] == 501
-        served = client.get("/api/v1/hybrid/serve/71").json()
-        assert 501 in served["session_cart_ids"]
-        by_pid = {it["product_id"]: it for it in served["items"]}
-        assert by_pid[501]["bought_in_session"] is True
-        assert served["items"][-1]["product_id"] == 501
-        assert by_pid[502]["co_bought_boost"] > 0
-        clr = client.delete("/api/v1/session/checkout/71")
-        assert clr.status_code == 200
-        assert clr.json()["cleared"] == 1
+        batch_only = client.get("/api/v1/hybrid/serve/71?mode=batch_only").json()
+        assert batch_only["items"][0]["product_id"] == 501
+        assert all(item["from_trend"] is False and item["trend_score"] == 0.0 for item in batch_only["items"])
+
+        hybrid = client.get(f"/api/v1/hybrid/serve/71?source_namespace={NAMESPACE}&mode=hybrid").json()
+        assert hybrid["trend_available"] is True
+        assert hybrid["items"][0]["product_id"] == 503
+        assert hybrid["items"][0]["from_trend"] is True
+
+        expected = rank_hybrid_recommendations(
+            71,
+            [
+                ALSRecommendation(user_id=71, product_id=501, als_score=0.95, als_rank=1),
+                ALSRecommendation(user_id=71, product_id=503, als_score=0.45, als_rank=2),
+                ALSRecommendation(user_id=71, product_id=502, als_score=0.15, als_rank=3),
+            ],
+            TrendSnapshot(
+                available=True,
+                rows=(
+                    TrendRecommendation(product_id=503, trend_score=1.0, trend_rank=1, purchase_count_30m=400, purchase_count_120m=500),
+                    TrendRecommendation(product_id=501, trend_score=0.1, trend_rank=2, purchase_count_30m=10, purchase_count_120m=50),
+                ),
+                window_start=win_start,
+                window_end=win_end,
+            ),
+            [
+                ProductMetadata(product_id=501, product_name="Organic Banana", pagerank=0.2),
+                ProductMetadata(product_id=502, product_name="Whole Milk", pagerank=0.1),
+                ProductMetadata(product_id=503, product_name="Sparkling Water", pagerank=0.9),
+            ],
+            VerifiedSourceContext(als_available=True, graph_available=True),
+            config=HybridRankingConfig.from_pipeline_config(),
+        )
+        assert [(item["product_id"], round(item["final_score"], 6)) for item in hybrid["items"]] == [
+            (rec.product_id, round(rec.final_score, 6)) for rec in expected.recommendations
+        ]
 
 
 def test_parallel_benchmark_returns_503_when_clean_dataset_absent(tmp_path):

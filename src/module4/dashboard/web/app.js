@@ -6,6 +6,8 @@
     benchmarks: null,
     cluster: null,
     activeProductId: null,
+    activeProductName: null,
+    batchBaseline: {},
     streamTimer: null,
     streamInFlight: false,
     hybridInFlight: false,
@@ -528,17 +530,30 @@
     $("graph-scale-banner").innerHTML = parts.join("<br/>") || "GraphFrames metrics loaded.";
   }
 
-  async function loadGraphNeighbors(productId) {
+  async function loadGraphNeighbors(productId, fallbackName = null) {
     state.activeProductId = productId;
+    if (fallbackName) state.activeProductName = fallbackName;
     document.querySelectorAll(".rec-item").forEach((el) => el.classList.toggle("active", Number(el.dataset.pid) === productId));
+    const graphBuyBtn = $("btn-graph-buy");
     try {
       const data = await apiGet(`/api/v1/graph/neighbors/${productId}`);
+      state.activeProductName = data.product_name;
       $("graph-focus-title").textContent = `${data.product_name} (#${data.product_id})${data.department ? ` · ${data.department}` : ""} · ${data.query_latency_ms} ms`;
       $("graph-metrics-pill").textContent = `PageRank ${data.pagerank.toFixed(3)} · ${data.neighbor_count} edges`;
+      if (graphBuyBtn) {
+        graphBuyBtn.classList.remove("hidden");
+        graphBuyBtn.disabled = false;
+        graphBuyBtn.textContent = "Buy \u2192 Kafka (+200)";
+      }
       drawRadialGraph(data);
     } catch {
-      $("graph-focus-title").textContent = `Product #${productId}: below Top-N graph degree cutoff`;
+      $("graph-focus-title").textContent = `${fallbackName ? `${fallbackName} (#${productId})` : `Product #${productId}`}: below Top-N graph degree cutoff`;
       $("graph-metrics-pill").textContent = "Tail item";
+      if (graphBuyBtn) {
+        graphBuyBtn.classList.remove("hidden");
+        graphBuyBtn.disabled = false;
+        graphBuyBtn.textContent = "Buy \u2192 Kafka (+200)";
+      }
       $("graph-svg-wrap").innerHTML = `<p class="muted" style="padding:1rem;text-align:center">Tail item outside Top-N co-purchase graph hub index.<br/>Click any hub product or orange <strong>LIVE KAFKA SURGE</strong> card to inspect edges.</p>`;
       $("graph-neighbors-list").innerHTML = "";
     }
@@ -592,29 +607,38 @@
     });
   }
 
-  async function checkoutProduct(userId, productId, cardBtn) {
+  async function triggerProductPurchase(productId, productName, cardBtn) {
     if (cardBtn) {
       cardBtn.disabled = true;
-      cardBtn.textContent = "Buying…";
+      cardBtn.textContent = "Sending…";
     }
     try {
-      const res = await apiRequest("/api/v1/session/checkout", {
+      const res = await apiRequest("/api/v1/stream/trigger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ user_id: userId, product_id: productId, burst_count: 200 }),
+        body: JSON.stringify({
+          scenario: "burst_banana_organic",
+          count: 200,
+          focus_product_id: productId,
+        }),
       });
       $("serving-speed-strip").innerHTML = `
-        <span><span class="metric-hi">Instant Cart Write: ${res.mongo_write_ms} ms</span> · Suppressed <strong>${esc(res.product_name)}</strong> &amp; boosted GraphFrames complements</span>
-        <span>Kafka: <strong>${res.kafka_dispatched ? `${res.kafka_events_sent} purchase events sent` : "Broker disabled"}</strong> (global trends update in ~10s)</span>
+        <span><span class="metric-hi">Kafka Dispatched: ${res.events_sent} purchase events</span> for <strong>${esc(productName)}</strong> (#${productId})</span>
+        <span>Spark Streaming updates <code>realtime_trending_windows</code> in ~10s &rarr; Module 4C re-ranks naturally</span>
       `;
       state.activeProductId = productId;
-      await serveHybridUser();
-      await loadGraphNeighbors(productId);
-      [3500, 7000, 11000].forEach((ms) => setTimeout(() => {
+      state.activeProductName = productName;
+      await loadGraphNeighbors(productId, productName);
+      [5000, 10000, 15000, 21000].forEach((ms) => setTimeout(() => {
         if ($("tab-serving").classList.contains("active")) serveHybridUser();
       }, ms));
     } catch (err) {
-      $("serving-speed-strip").textContent = `Checkout error: ${err.message}`;
+      $("serving-speed-strip").textContent = `Kafka trigger error: ${err.message}`;
+    } finally {
+      if (cardBtn) {
+        cardBtn.disabled = false;
+        cardBtn.textContent = "Buy \u2192 Kafka (+200)";
+      }
     }
   }
 
@@ -627,52 +651,74 @@
     const list = $("hybrid-recs-list");
     try {
       const data = await apiGet(`/api/v1/hybrid/serve/${uid}?source_namespace=${encodeURIComponent(ns)}&mode=${encodeURIComponent(mode)}`);
+      if (mode === "batch_only") {
+        state.batchBaseline[uid] = Object.fromEntries(data.items.map((it) => [it.product_id, it.rank]));
+      } else if (!state.batchBaseline[uid]) {
+        const base = await apiGet(`/api/v1/hybrid/serve/${uid}?source_namespace=${encodeURIComponent(ns)}&mode=batch_only`);
+        state.batchBaseline[uid] = Object.fromEntries(base.items.map((it) => [it.product_id, it.rank]));
+      }
+      const baselineRanks = state.batchBaseline[uid] || {};
+
       const tPill = $("hybrid-trend-pill");
       if (tPill) {
         tPill.textContent = mode === "batch_only"
-          ? "Mode: Batch Snapshot Only"
+          ? "Mode: Offline Batch + Graph Only"
           : (data.trend_available ? `Kafka Surge Active (${new Date(data.trend_window_end).toLocaleTimeString()})` : "Kafka Surge: Idle");
       }
 
-      const cartBtn = $("btn-clear-cart");
-      if (cartBtn) cartBtn.classList.toggle("hidden", !(data.session_cart_ids?.length));
+      const wm = data.weights?.model ?? 0.5;
+      const wg = data.weights?.graph ?? 0.2;
+      const wt = data.weights?.trend ?? 0.3;
+      const liftedCount = mode === "hybrid"
+        ? data.items.filter((it) => baselineRanks[it.product_id] != null && baselineRanks[it.product_id] > it.rank).length
+        : 0;
+      const newFromKafkaCount = mode === "hybrid"
+        ? data.items.filter((it) => !it.from_model && it.from_trend).length
+        : 0;
+      const liftSummary = mode === "hybrid" && data.trend_available
+        ? ` · Kafka Impact: <strong>${liftedCount} climbed</strong>, <strong>${newFromKafkaCount} new in Top-20</strong>`
+        : "";
 
       const perf = state.benchmarks?.artifacts?.live_module4_performance || {};
       const graphS = perf.graph_ms ? (perf.graph_ms / 1000).toFixed(1) : "250.9";
       const alsS = perf.als_ms ? fmtNum(perf.als_ms / 1000, 0) : "1,706";
-      const boughtText = data.session_cart_names?.length
-        ? ` · Bought &amp; Suppressed: <strong>${esc(data.session_cart_names.join(", "))}</strong>`
-        : "";
       $("serving-speed-strip").innerHTML = `
-        <span><span class="metric-hi">Live MongoDB Read: ${data.query_latency_ms} ms</span> · Index: <code>${esc(data.index_used)}</code>${boughtText}</span>
+        <span><span class="metric-hi">Live MongoDB Read: ${data.query_latency_ms} ms</span> · Index: <code>${esc(data.index_used)}</code>${liftSummary}</span>
         <span><span class="metric-batch">vs. Offline Spark Recompute: ${graphS}s GraphFrames + ${alsS}s Batch</span></span>
       `;
 
       list.innerHTML = "";
       data.items.forEach((item, idx) => {
+        const baseRank = baselineRanks[item.product_id];
+        const delta = mode === "hybrid" && baseRank != null ? baseRank - item.rank : 0;
+        const deltaBadge = mode === "hybrid" && !item.from_model && item.from_trend
+          ? `<span class="tag-pill tag-new">&#x2605; NEW FROM KAFKA</span>`
+          : (delta > 0
+            ? `<span class="tag-pill tag-climb">&#x25B2; +${delta} vs Batch</span>`
+            : (delta < 0 ? `<span class="tag-pill tag-drop">&#x25BC; ${delta} vs Batch</span>` : ""));
+
         const card = document.createElement("div");
-        card.className = "rec-item" + (item.bought_in_session ? " bought-item" : "") + (item.product_id === state.activeProductId ? " active" : "");
+        card.className = "rec-item" + (item.product_id === state.activeProductId ? " active" : "");
         card.dataset.pid = String(item.product_id);
         card.innerHTML = `
           <div class="rec-top">
             <span class="rec-title">#${item.rank} · ${esc(item.product_name)}</span>
             <span class="rec-badges">
-              ${item.bought_in_session ? `<span class="tag-pill tag-bought">PURCHASED NOW</span>` : ""}
-              ${item.co_bought_boost > 0 ? `<span class="tag-pill tag-comp">GRAPH COMPLEMENT</span>` : ""}
+              ${deltaBadge}
               ${item.from_model ? `<span class="tag-pill">BATCH</span>` : ""}
               ${item.from_trend ? `<span class="tag-pill tag-spike">LIVE KAFKA SURGE</span>` : ""}
-              <button type="button" class="btn-buy" ${item.bought_in_session ? "disabled" : ""}>${item.bought_in_session ? "In Cart" : "Buy / Checkout"}</button>
+              <button type="button" class="btn-buy">Buy &rarr; Kafka (+200)</button>
             </span>
           </div>
-          <div class="muted small-note" style="margin:0">Score ${item.final_score.toFixed(3)}${item.department ? ` · ${esc(item.department)}` : ""}${item.co_bought_boost > 0 ? ` · +${item.co_bought_boost.toFixed(2)} graph complement` : ""}${item.trend_score > 0 ? ` · trend ${item.trend_score.toFixed(2)}` : ""}</div>
+          <div class="muted small-note" style="margin:0">Score ${item.final_score.toFixed(3)} = ${wm.toFixed(2)}&times;${item.cadence_component.toFixed(2)} Batch + ${wg.toFixed(2)}&times;${item.pagerank_norm.toFixed(2)} Graph + ${wt.toFixed(2)}&times;${item.trend_score.toFixed(2)} Trend${item.department ? ` · ${esc(item.department)}` : ""}</div>
         `;
         card.querySelector(".btn-buy").addEventListener("click", (ev) => {
           ev.stopPropagation();
-          checkoutProduct(uid, item.product_id, ev.currentTarget);
+          triggerProductPurchase(item.product_id, item.product_name, ev.currentTarget);
         });
-        card.addEventListener("click", () => loadGraphNeighbors(item.product_id));
+        card.addEventListener("click", () => loadGraphNeighbors(item.product_id, item.product_name));
         list.appendChild(card);
-        if (idx === 0 && !state.activeProductId) loadGraphNeighbors(item.product_id);
+        if (idx === 0 && !state.activeProductId) loadGraphNeighbors(item.product_id, item.product_name);
       });
     } catch (err) {
       list.innerHTML = `<p class="muted">Shopper #${esc(uid)}: ${esc(err.message)}</p>`;
@@ -814,15 +860,13 @@
     $("btn-cluster-refresh")?.addEventListener("click", refreshClusterStatus);
     $("shopper-select").addEventListener("change", () => {
       state.activeProductId = null;
+      state.activeProductName = null;
       serveHybridUser();
     });
     $("serve-mode")?.addEventListener("change", serveHybridUser);
-    $("btn-clear-cart")?.addEventListener("click", async () => {
-      const uid = Number($("shopper-select").value);
-      if (!uid) return;
-      await apiRequest(`/api/v1/session/checkout/${uid}`, { method: "DELETE" });
-      state.activeProductId = null;
-      serveHybridUser();
+    $("btn-graph-buy")?.addEventListener("click", (ev) => {
+      if (!state.activeProductId) return;
+      triggerProductPurchase(state.activeProductId, state.activeProductName || `Product #${state.activeProductId}`, ev.currentTarget);
     });
 
     document.querySelectorAll(".stream-trigger").forEach((btn) => {

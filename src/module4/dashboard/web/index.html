@@ -178,8 +178,8 @@
       <article class="panel">
         <div class="panel-head">
           <div>
-            <h2>GraphFrames Scale &amp; O(1) Indexed Serving + Closed-Loop Buy</h2>
-            <p class="muted">Compare offline Spark batch cost against millisecond MongoDB lookups, or click <strong>Buy / Checkout</strong> on any product to watch instant personal cart updates and Kafka streaming surges together.</p>
+            <h2>GraphFrames Scale &amp; O(1) Serving (Exact Module 4C Formula)</h2>
+            <p class="muted">Compare offline Spark batch cost against millisecond MongoDB lookups, or click <strong>Buy &rarr; Kafka (+200)</strong> on any product to send real Kafka purchase events into Spark Structured Streaming and watch the live <code>0.50 Batch + 0.20 Graph + 0.30 Trend</code> ranking update.</p>
           </div>
           <div class="controls-inline">
             <label>Active Shopper (2,000 Sample)
@@ -188,11 +188,10 @@
             <button type="button" id="btn-random-user" class="btn btn-primary">Random Shopper</button>
             <label>Serving Mode
               <select id="serve-mode">
-                <option value="hybrid">Batch + Live Kafka Stream + Cart</option>
-                <option value="batch_only">Offline Batch Snapshot Only</option>
+                <option value="hybrid">Full Lambda Hybrid (0.50 Batch + 0.20 Graph + 0.30 Live Trend)</option>
+                <option value="batch_only">Offline Batch + Graph Only (0.50 Batch + 0.20 Graph)</option>
               </select>
             </label>
-            <button type="button" id="btn-clear-cart" class="btn btn-secondary hidden">Clear Session Cart</button>
             <span id="hybrid-trend-pill" class="badge-tag">Trends: checking…</span>
           </div>
         </div>
@@ -202,14 +201,15 @@
       <div class="two-col inference-split">
         <article class="panel">
           <div class="panel-head">
-            <h2>Served Top-20 List &amp; Live Checkout Loop</h2>
+            <h2>Served Top-20 List (Module 4C Ranker)</h2>
             <div class="legend-inline">
               <span class="tag-pill">BATCH</span>
               <span class="tag-pill tag-spike">LIVE KAFKA SURGE</span>
-              <span class="tag-pill tag-comp">GRAPH COMPLEMENT</span>
+              <span class="tag-pill tag-climb">&#x25B2; RANK LIFT</span>
+              <span class="tag-pill tag-new">&#x2605; NEW FROM KAFKA</span>
             </div>
           </div>
-          <p class="muted small-note">Click any card to inspect its GraphFrames network, or click <strong>Buy / Checkout</strong> for instant cart suppression + complement boost + live Kafka surge.</p>
+          <p class="muted small-note">Click any card to inspect its GraphFrames network, or click <strong>Buy &rarr; Kafka (+200)</strong> to dispatch real Kafka purchase events that update live Trend scores through Spark Streaming.</p>
           <div id="hybrid-recs-list" class="rec-list"></div>
         </article>
 
@@ -219,7 +219,10 @@
               <h2>Co-Purchase GraphFrames Explorer</h2>
               <p id="graph-focus-title" class="muted">Select a product from the recommendations list.</p>
             </div>
-            <span id="graph-metrics-pill" class="badge-tag">PageRank: —</span>
+            <div class="controls-inline">
+              <button type="button" id="btn-graph-buy" class="btn-buy hidden">Buy &rarr; Kafka (+200)</button>
+              <span id="graph-metrics-pill" class="badge-tag">PageRank: —</span>
+            </div>
           </div>
           <div id="graph-scale-banner" class="proof-box small-note">Loading GraphFrames scale telemetry…</div>
           <div id="graph-svg-wrap" class="graph-canvas"></div>

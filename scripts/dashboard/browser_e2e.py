@@ -57,7 +57,7 @@ def run() -> dict[str, Any]:
         expect(page.locator("#kafka-lag-strip")).to_be_visible(timeout=10_000)
 
         page.get_by_role("tab", name="3. GraphFrames & O(1) Serving").click()
-        expect(page.get_by_role("heading", name="GraphFrames Scale & O(1) Indexed Serving + Closed-Loop Buy")).to_be_visible()
+        expect(page.get_by_role("heading", name="GraphFrames Scale & O(1) Serving (Exact Module 4C Formula)")).to_be_visible()
         expect(page.locator("#serving-speed-strip")).to_contain_text("Live MongoDB Read", timeout=15_000)
         if catalog["sample_user_ids"]:
             expect(page.locator("#hybrid-recs-list .rec-item").first).to_be_visible(timeout=15_000)

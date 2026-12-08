@@ -293,9 +293,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .rec-badges { display: flex; gap: 0.35rem; align-items: center; font-size: 0.72rem; }
 .tag-pill { padding: 0.14rem 0.45rem; border-radius: 4px; background: #1e293b; color: #cbd5e1; }
 .tag-spike { background: #7c2d12; color: #fdba74; }
-.tag-comp { background: #0f3f3c; color: #5eead4; }
-.tag-bought { background: #1e293b; color: #94a3b8; border: 1px solid #475569; }
-.rec-item.bought-item { opacity: 0.65; border-style: dashed; }
+.tag-climb { background: #14532d; color: #86efac; }
+.tag-drop { background: #3f1d2b; color: #fda4af; }
+.tag-new { background: #1e3a8a; color: #93c5fd; border: 1px solid #3b82f6; }
 .btn-buy {
   background: #0f766e;
   color: #f0fdfa;
