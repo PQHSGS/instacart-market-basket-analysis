@@ -80,6 +80,7 @@
           panel.classList.toggle("active", panel.id === `tab-${target}`);
         });
         if (target === "streaming") refreshStreaming();
+        if (target === "inference") serveHybridUser();
       });
     });
   }
@@ -591,7 +592,6 @@
     renderTabs();
     $("btn-live-bench")?.addEventListener("click", triggerParallelBenchmark);
     $("btn-stream-refresh").addEventListener("click", refreshStreaming);
-    $("btn-serve-user").addEventListener("click", serveHybridUser);
     $("btn-random-user")?.addEventListener("click", pickRandomShopper);
     $("shopper-select").addEventListener("change", () => {
       state.activeProductId = null;
