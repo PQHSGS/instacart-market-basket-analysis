@@ -90,7 +90,8 @@ def check_executor_benchmark(module2_receipt: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(arms, list) or len(arms) != 2:
         raise TaskError("Module 2 executor benchmark must contain two arms")
     summaries = {
-        arm["environment"]["actual_master"]: {
+        arm.get("run_id", arm["environment"]["actual_master"]): {
+            "actual_master": arm["environment"]["actual_master"],
             "source_sha256": arm["validation"]["source_receipt"]["source_sha256"],
             "input_rows": arm["workload"]["input_rows"],
             "input_bytes": arm["workload"]["input_bytes"],
@@ -98,7 +99,10 @@ def check_executor_benchmark(module2_receipt: dict[str, Any]) -> dict[str, Any]:
         }
         for arm in arms
     }
-    if set(summaries) != {"local[1]", "local[2]"}:
+    if benchmark.get("execution_mode") == "standalone":
+        if benchmark.get("executor_configuration_comparison_verified") is not True or len(summaries) != 2:
+            raise TaskError("Module 2 standalone executor benchmark failed comparison verification")
+    elif {item["actual_master"] for item in summaries.values()} != {"local[1]", "local[2]"}:
         raise TaskError("Module 2 executor benchmark did not compare local[1] and local[2]")
     return {"scope": benchmark["execution_scope"], "arms": summaries, "executor_scaling_claimed": False}
 
@@ -307,7 +311,8 @@ def _check_hybrid_trend_sensitivity(spark) -> dict[str, Any]:
     source_namespace = os.environ.get("PIPELINE_TREND_NAMESPACE", "instacart-k8s-demo-v1")
     as_of = datetime.fromisoformat(os.environ["PIPELINE_AS_OF_EVENT_TIME"].replace("Z", "+00:00"))
     as_of = as_of.replace(microsecond=(as_of.microsecond // 1000) * 1000)
-    module4_config = Module4Config(root=os.environ["PIPELINE_HDFS_URI"], master="local[2]", mongodb_uri=uri, mongo_database=database, recommendation_k=20)
+    spark_master = os.environ.get("SPARK_MASTER", "spark://spark-master:7077")
+    module4_config = Module4Config(root=os.environ["PIPELINE_HDFS_URI"], master=spark_master, mongodb_uri=uri, mongo_database=database, recommendation_k=20)
 
     with mongo_client(uri) as client:
         trend_result = read_verified_trend_snapshot(
@@ -341,7 +346,7 @@ def _check_hybrid_trend_sensitivity(spark) -> dict[str, Any]:
     target_pid = before_top["product_id"]
     other_pid = next(r.product_id for r in captured.als_recommendations if r.product_id != target_pid)
     stream_config = StreamConfig.from_pipeline_config(
-        root=os.environ["PIPELINE_HDFS_URI"], master="local[2]", mongodb_uri=uri, mongo_database=database,
+        root=os.environ["PIPELINE_HDFS_URI"], master=os.environ.get("SPARK_MASTER", "spark://spark-master:7077"), mongodb_uri=uri, mongo_database=database,
         mongo_top_k_per_window=20, publish_trend_bundles=True, trend_source_namespace=source_namespace,
         trend_source_scope="b4_controlled_trend_sensitivity",
     )
@@ -387,15 +392,17 @@ def run() -> dict[str, Any]:
     import requests
 
     config = StreamConfig.from_pipeline_config(
-        root=values["PIPELINE_HDFS_URI"], master="local[2]",
+        root=values["PIPELINE_HDFS_URI"], master=os.environ.get("SPARK_MASTER", "spark://spark-master:7077"),
         bootstrap_servers=os.environ["PIPELINE_KAFKA_BOOTSTRAP"], topic=values["PIPELINE_TOPIC"],
         mongodb_uri=os.environ["MONGODB_URI"], mongo_database=os.environ["MODULE4D_MONGO_DATABASE"],
     )
     spark = session(config, RUNTIME_ROOT / "results" / "acceptance-eventlog")
     try:
         api_health = requests.get("http://module4d-api:8000/health", timeout=10).json()
-        ui_resp = requests.get("http://module4d-ui:8501/", timeout=10)
-        ui_resp.raise_for_status()
+        web_resp = requests.get("http://module4d-api:8000/", timeout=10)
+        web_resp.raise_for_status()
+        if "text/html" not in web_resp.headers.get("content-type", ""):
+            raise TaskError("Web Control Room at / did not return HTML")
         details = {
             "input_provenance": _check_input_provenance(values["PIPELINE_RUN_ID"], mode),
             "hdfs_readback": _check_hdfs_readback(values["PIPELINE_RUN_ID"]),
@@ -408,7 +415,7 @@ def run() -> dict[str, Any]:
             "mongo_idempotent_publication": _check_mongo_idempotent(values["PIPELINE_RUN_ID"]),
             "als_graph_readback": _check_als_graph_readback(values["PIPELINE_RUN_ID"]),
             "hybrid_trend_change": _check_hybrid_trend_sensitivity(spark),
-            "api_ui_smoke": {"api_health": api_health, "ui_status": ui_resp.status_code},
+            "api_web_smoke": {"api_health": api_health, "web_status": web_resp.status_code},
             "network_policy_denied_api_path": steps["module2"]["network_policy_denied_api_path"],
             "storage_provenance": {"hdfs_root": values["PIPELINE_HDFS_ROOT"]},
         }

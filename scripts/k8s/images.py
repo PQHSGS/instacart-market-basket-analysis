@@ -66,8 +66,8 @@ def image_build_plan(
     source_revision: str,
     metadata_directory: Path | str,
     platform: str,
-) -> tuple[list[str], list[str], list[str]]:
-    """Build shell-free docker buildx commands for k8s-runner (API), ui, and pipeline targets."""
+) -> tuple[list[str], list[str]]:
+    """Build shell-free docker buildx commands for k8s-runner (API + Control Room) and pipeline targets."""
     root, meta = _validate_build_inputs(source_root, identity, source_revision, metadata_directory, platform)
 
     def cmd(target: str, tag: str, meta_name: str) -> list[str]:
@@ -80,7 +80,6 @@ def image_build_plan(
 
     return (
         cmd("k8s-runner", "instacart-module4d-k8s-api", "api-build-metadata.json"),
-        cmd("ui", "instacart-module4d-k8s-ui", "ui-build-metadata.json"),
         cmd("pipeline", "instacart-pipeline-k8s", "pipeline-build-metadata.json"),
     )
 

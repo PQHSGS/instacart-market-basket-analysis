@@ -86,10 +86,10 @@ class K8sPipelineTests(unittest.TestCase):
             cmds = image_build_plan(
                 root, identity=identity, source_revision="a" * 40, metadata_directory=meta, platform="linux/amd64"
             )
-            self.assertEqual(len(cmds), 3)
+            self.assertEqual(len(cmds), 2)
             executor = _RecordingExecutor()
             out = execute_image_builds(executor, cmds)
-            self.assertEqual(set(out), {"k8s-runner", "ui", "pipeline"})
+            self.assertEqual(set(out), {"k8s-runner", "pipeline"})
             parsed = parse_build_metadata(json.dumps({"containerimage.digest": "sha256:" + "1" * 64}))
             self.assertTrue(parsed["image_digest"].startswith("sha256:"))
 

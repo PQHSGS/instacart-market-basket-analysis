@@ -55,6 +55,22 @@ class ExecutorBenchmarkAcceptanceTests(unittest.TestCase):
         self.assertEqual(set(result["arms"]), {"local[1]", "local[2]"})
         self.assertFalse(result["executor_scaling_claimed"])
 
+    def test_accepts_two_measured_standalone_executor_arms(self):
+        receipt = _module2_receipt()
+        bench = receipt["executor_benchmark"]
+        bench["execution_mode"] = "standalone"
+        bench["executor_configuration_comparison_verified"] = True
+        bench["execution_scope"] = "existing Spark standalone master; explicit executor configuration comparison"
+        for idx, arm in enumerate(bench["arms"]):
+            arm["run_id"] = f"executor-{idx}"
+            arm["environment"] = {
+                "actual_master": "spark://spark-master:7077",
+                "execution_model": "Spark standalone",
+                "native_executor_scaling": True,
+            }
+        result = check_executor_benchmark(receipt)
+        self.assertEqual(set(result["arms"]), {"executor-0", "executor-1"})
+
     def test_rejects_mixed_source_or_non_two_arm_benchmark(self):
         receipt = _module2_receipt()
         receipt["executor_benchmark"]["same_source_and_output_verified"] = False

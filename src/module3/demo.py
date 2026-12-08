@@ -72,12 +72,24 @@ def _invalid(progress: dict) -> int:
     return int(quality.get("invalid_records") or 0)
 
 
-def _wait_for(query, predicate, description: str, after_batch: int = -1, timeout: float = 40) -> dict:
+def _wait_for(query, predicate, description: str, after_batch: int = -1, timeout: float = 90) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         for progress in reversed(list(query.recentProgress)):
             if _batch_id(progress) > after_batch and predicate(progress):
                 return progress
+        if not query.isActive:
+            raise RuntimeError(f"Stream stopped while waiting for {description}")
+        time.sleep(0.25)
+    raise TimeoutError(f"Timed out waiting for {description}; lastProgress={query.lastProgress}")
+
+
+def _wait_for_batches(query, predicate, description: str, after_batch: int = -1, timeout: float = 90) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        batches = [p for p in list(query.recentProgress) if _batch_id(p) > after_batch]
+        if batches and predicate(batches):
+            return batches[-1]
         if not query.isActive:
             raise RuntimeError(f"Stream stopped while waiting for {description}")
         time.sleep(0.25)
@@ -155,12 +167,12 @@ def run_late_data_demo(
             topic,
             [events["on_time"], events["duplicate"], events["poison"]],
         )
-        progress = _wait_for(
+        progress = _wait_for_batches(
             query,
-            lambda item: (
-                item.get("numInputRows", 0) >= 3
-                and _duplicates(item) >= 1
-                and _invalid(item) >= 1
+            lambda items: (
+                sum(int(item.get("numInputRows") or 0) for item in items) >= 3
+                and max((_duplicates(item) for item in items), default=0) >= 1
+                and sum(_invalid(item) for item in items) >= 1
             ),
             "on-time, duplicate, and poison event batch",
             after_batch=previous,

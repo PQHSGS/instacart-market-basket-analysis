@@ -188,6 +188,7 @@ class ALSDatabase:
             "module4_snapshot_readiness": Collection([pointer] if pointer else (), "module4_snapshot_readiness"),
             "user_recommendations": Collection(recommendations, "user_recommendations"),
             "product_graph_metrics": Collection(products, "product_graph_metrics"),
+            "batch_product_metrics": Collection((), "batch_product_metrics"),
         }
         self.collections["module4_snapshot_readiness"].find_one_hook = on_readiness
 

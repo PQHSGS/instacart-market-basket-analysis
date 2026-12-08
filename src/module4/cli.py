@@ -28,7 +28,7 @@ from ..common.runtime import (
     save_redacted_json,
     validate_run_id,
 )
-from ..common.spark import clear_job_group, spark_conf_summary, stop_spark_safely
+from ..common.spark import clear_job_group, materialize_disk, spark_conf_summary, stop_spark_safely
 from .als_pipeline import run_als
 from .config import Config, session
 from .data import enrich_prior, read_inputs, read_user_features, validate_inputs, validate_source_receipts
@@ -340,15 +340,30 @@ def main(argv=None):
                 pair_readiness={"ready": False, "status": "not_requested"},
             )
         else:
-            from pyspark import StorageLevel
-
-            prior = enrich_prior(tables).persist(StorageLevel.DISK_ONLY)
+            prior = materialize_disk(enrich_prior(tables))
+            if args.command in {"graph", "all"}:
+                current_stage = "graph_build_and_metrics"
+                stage_started = time.perf_counter()
+                graph_result = run_graph(
+                    spark, tables, prior, config, graph_version, retain_edges=(args.command == "all")
+                )
+                report["graph"] = {k: v for k, v in graph_result.items() if k not in {"metrics", "edges"}}
+                report["stages"]["graph_compute"] = "passed"
+                report["stage_timings_ms"]["graph_compute"] = round((time.perf_counter() - stage_started) * 1000, 3)
+                save_redacted_json(output / "graph_trials.json", graph_result["trials"])
+                save_redacted_json(output / "graph_validation.json", graph_result["validation"])
+                save_redacted_json(
+                    output / "graph_metrics.json",
+                    {"validation": graph_result["validation"], "top20": graph_result["top20"]},
+                )
             if args.command in {"als", "all"}:
                 current_stage = "als_training_and_evaluation"
                 stage_started = time.perf_counter()
                 als_result = run_als(
                     spark, tables, prior, config, run_id, model_version, source_receipt, code_hash,
                     output, args.pilot_users, args.max_trials,
+                    graph_edges=graph_result.get("edges") if graph_result else None,
+                    graph_metrics=graph_result.get("metrics") if graph_result else None,
                 )
                 report["als"] = {k: v for k, v in als_result.items() if k != "recommendations"}
                 report["stages"]["als_compute"] = "passed"
@@ -358,19 +373,6 @@ def main(argv=None):
                 save_json(output / "evaluation.json", als_result["evaluation"])
                 save_redacted_json(output / "als_model.json", als_result["model"])
                 save_redacted_json(output / "recommendation_validation.json", als_result["recommendation_validation"])
-            if args.command in {"graph", "all"}:
-                current_stage = "graph_build_and_metrics"
-                stage_started = time.perf_counter()
-                graph_result = run_graph(spark, tables, prior, config, graph_version)
-                report["graph"] = {k: v for k, v in graph_result.items() if k != "metrics"}
-                report["stages"]["graph_compute"] = "passed"
-                report["stage_timings_ms"]["graph_compute"] = round((time.perf_counter() - stage_started) * 1000, 3)
-                save_redacted_json(output / "graph_trials.json", graph_result["trials"])
-                save_redacted_json(output / "graph_validation.json", graph_result["validation"])
-                save_redacted_json(
-                    output / "graph_metrics.json",
-                    {"validation": graph_result["validation"], "top20": graph_result["top20"]},
-                )
 
             if args.skip_serving:
                 report["serving_status"] = "skipped_by_request"
@@ -413,7 +415,7 @@ def main(argv=None):
                 prior.unpersist(blocking=False)
             except Exception as cleanup_error:
                 report.setdefault("cleanup_errors", []).append(f"prior: {safe_error_text(cleanup_error)}")
-        for result, name in ((als_result, "recommendations"), (graph_result, "metrics")):
+        for result, name in ((als_result, "recommendations"), (graph_result, "metrics"), (graph_result, "edges")):
             if result and result.get(name) is not None:
                 try:
                     result[name].unpersist(blocking=False)

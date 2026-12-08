@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Instacart Big-Data Control Room</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Spark 3.5 · GraphFrames · GBT Ranker · Kafka Structured Streaming · MongoDB</p>
+        <h1>Instacart Recommendation &amp; Streaming Control Room</h1>
+      </div>
+      <div class="status-cluster">
+        <span id="health-pill" class="pill pill-muted">API Connecting</span>
+        <span id="model-pill" class="pill pill-info">Model: —</span>
+        <span id="graph-pill" class="pill pill-info">Graph: —</span>
+      </div>
+    </header>
+
+    <nav class="tabbar" role="tablist" aria-label="Control Room Views">
+      <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="architecture">
+        1. Big-Data Proof &amp; Unified Model
+      </button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="streaming">
+        2. Live Kafka Streaming Theater
+      </button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="inference">
+        3. Shopper Inference &amp; Graph Explorer
+      </button>
+    </nav>
+
+    <div id="global-banner" class="banner hidden" role="status"></div>
+
+    <!-- VIEW 1: BIG-DATA ARCHITECTURE & UNIFIED MODEL -->
+    <section id="tab-architecture" class="tab-panel active" role="tabpanel">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Public Source Scale</span>
+          <strong id="kpi-scale" class="kpi-value">—</strong>
+          <span id="kpi-scale-sub" class="kpi-sub">Total prior &amp; train purchases</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Broadcast Join Speedup</span>
+          <strong id="kpi-join" class="kpi-value">—</strong>
+          <span id="kpi-join-sub">vs Sort-Merge Join on 1g executors</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Partition Pruning Gain</span>
+          <strong id="kpi-prune" class="kpi-value">—</strong>
+          <span id="kpi-prune-sub">Filtered vs full Parquet scan</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Unified GBT NDCG@10</span>
+          <strong id="kpi-ndcg" class="kpi-value">—</strong>
+          <span id="kpi-ndcg-sub">Stage-1 + Stage-2 non-leaky ranker</span>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Model Evaluation Comparison (Official Train Holdout)</h2>
+            <div class="controls-inline">
+              <label>Cohort
+                <select id="eval-cohort">
+                  <option value="all_official_train_users">All Train Users</option>
+                  <option value="warm_users_and_all_truth_items">Warm Users &amp; Items</option>
+                </select>
+              </label>
+              <label>K
+                <select id="eval-k">
+                  <option value="5">@5</option>
+                  <option value="10" selected>@10</option>
+                  <option value="20">@20</option>
+                </select>
+              </label>
+            </div>
+          </div>
+          <div id="eval-chart" class="bars-container"></div>
+          <div id="eval-table-wrap" class="table-wrap"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Stage-2 GBT Signal Importances &amp; Single-Node Pandas Limit</h2>
+            <span class="badge-tag" id="ranker-tag">Measured Artifacts</span>
+          </div>
+          <div id="feature-importance-chart" class="bars-container"></div>
+          <hr class="sep" />
+          <h3 class="subhead">Bounded-Memory (2 GiB) Pandas vs Spark Co-Purchase &amp; Ranking Proof</h3>
+          <div id="pandas-vs-spark-box" class="proof-box">Loading benchmark evidence…</div>
+        </article>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Instacart Orders by Hour of Day</h2>
+            <span id="orders-total-badge" class="badge-tag">—</span>
+          </div>
+          <div id="orders-hour-chart" class="svg-wrap"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Top Graph-Central Catalog Products</h2>
+            <span class="badge-tag">Live MongoDB</span>
+          </div>
+          <div id="catalog-table-wrap" class="table-wrap"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- VIEW 2: LIVE KAFKA STREAMING THEATER -->
+    <section id="tab-streaming" class="tab-panel" role="tabpanel">
+      <article class="panel theater-controls">
+        <div class="panel-head">
+          <div>
+            <h2>Kafka → Spark Structured Streaming Scenario Console</h2>
+            <p class="muted">Inject live grocery bursts or out-of-order late/duplicate events and observe 10-minute event-time watermark recovery.</p>
+          </div>
+          <div class="controls-inline">
+            <label class="toggle-label">
+              <input type="checkbox" id="stream-autopoll" checked /> Auto-refresh (5s)
+            </label>
+            <button type="button" id="btn-stream-refresh" class="btn btn-secondary">Refresh Telemetry</button>
+          </div>
+        </div>
+        <div class="scenario-bar">
+          <label>Namespace
+            <select id="stream-namespace"></select>
+          </label>
+          <button type="button" class="btn btn-primary stream-trigger" data-scenario="burst_banana_organic">
+            Launch Organic Surge (600 events)
+          </button>
+          <button type="button" class="btn btn-warn stream-trigger" data-scenario="out_of_order_late">
+            Inject Late &amp; Duplicate Chaos (600 events)
+          </button>
+          <button type="button" class="btn btn-secondary stream-trigger" data-scenario="normal">
+            Normal Purchase Stream (600 events)
+          </button>
+        </div>
+        <div id="stream-dispatch-log" class="dispatch-log muted">Ready to inspect live streaming window metrics.</div>
+      </article>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Processed Events (Cumulative)</span>
+          <strong id="stm-processed" class="kpi-value">—</strong>
+          <span id="stm-rate" class="kpi-sub">Ingestion rate</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Duplicates Dropped</span>
+          <strong id="stm-dups" class="kpi-value">—</strong>
+          <span class="kpi-sub">Within 10m watermark state</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Late Drops / Filtered</span>
+          <strong id="stm-late" class="kpi-value">—</strong>
+          <span class="kpi-sub">Beyond watermark threshold</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Batch Processing Latency</span>
+          <strong id="stm-latency" class="kpi-value">—</strong>
+          <span id="stm-updated" class="kpi-sub">Last finalized window</span>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Throughput &amp; Latency Stress Sparkline (Last 24 Polls)</h2>
+            <span id="stream-spark-pill" class="badge-tag">Live Window Feed</span>
+          </div>
+          <div id="stream-sparkline" class="svg-wrap"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Active Sliding-Window Trend Bundle (Top-20 Products)</h2>
+            <span id="trend-window-pill" class="badge-tag">Waiting for window…</span>
+          </div>
+          <div id="trend-bars" class="bars-container"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- VIEW 3: SHOPPER INFERENCE & GRAPH EXPLORER -->
+    <section id="tab-inference" class="tab-panel" role="tabpanel">
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>On-Demand Hybrid Shopper Simulator</h2>
+            <p class="muted">Adjust decision weights dynamically over Unified GBT Ranker outputs, GraphFrames PageRank, and active Kafka sliding-window trends.</p>
+          </div>
+          <div class="controls-inline">
+            <label>Active Shopper
+              <select id="shopper-select"></select>
+            </label>
+            <label>Custom ID
+              <input type="number" id="shopper-custom" min="1" placeholder="user_id" />
+            </label>
+            <button type="button" id="btn-serve-user" class="btn btn-primary">Serve Live Blend</button>
+          </div>
+        </div>
+        <div class="slider-grid">
+          <label class="slider-box">
+            <span>Unified Ranker Weight: <strong id="lbl-w-model">0.50</strong></span>
+            <input type="range" id="w-model" min="0" max="1" step="0.05" value="0.50" />
+          </label>
+          <label class="slider-box">
+            <span>Graph PageRank Weight: <strong id="lbl-w-graph">0.20</strong></span>
+            <input type="range" id="w-graph" min="0" max="1" step="0.05" value="0.20" />
+          </label>
+          <label class="slider-box">
+            <span>Live Trend Surge Weight: <strong id="lbl-w-trend">0.30</strong></span>
+            <input type="range" id="w-trend" min="0" max="1" step="0.05" value="0.30" />
+          </label>
+        </div>
+      </article>
+
+      <div class="two-col inference-split">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Ranked Recommendations &amp; Signal Attribution</h2>
+            <div class="legend-inline">
+              <span class="dot c-cadence"></span>Cadence
+              <span class="dot c-als"></span>ALS
+              <span class="dot c-graph"></span>Graph
+              <span class="dot c-trend"></span>Trend/Global
+            </div>
+          </div>
+          <p class="muted small-note">Click any recommended item below to inspect its real GraphFrames co-purchase network.</p>
+          <div id="hybrid-recs-list" class="rec-list"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Co-Purchase Graph Neighborhood Explorer</h2>
+              <p id="graph-focus-title" class="muted">Select a product from recommendations or top catalog.</p>
+            </div>
+            <span id="graph-metrics-pill" class="badge-tag">PageRank: —</span>
+          </div>
+          <div id="graph-svg-wrap" class="graph-canvas"></div>
+          <div id="graph-neighbors-list" class="neighbor-list"></div>
+        </article>
+      </div>
+    </section>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

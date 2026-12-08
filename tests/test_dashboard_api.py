@@ -350,10 +350,13 @@ def test_openapi_exposes_trend_index_unavailable_response():
     assert "503" in responses
 
 
-def test_openapi_is_get_only_for_d1a_and_has_no_wildcard_cors():
+def test_openapi_routes_and_no_wildcard_cors():
     with TestClient(_app(Database())) as client:
         schema = client.get("/openapi.json").json()
         health = client.get("/health")
+        index = client.get("/")
+    assert index.status_code == 200
+    assert "Instacart Recommendation &amp; Streaming Control Room" in index.text
     assert set(schema["paths"]) == {
         "/health",
         "/api/v1/recommendations/{user_id}",
@@ -366,9 +369,69 @@ def test_openapi_is_get_only_for_d1a_and_has_no_wildcard_cors():
         "/api/v1/evaluation/als",
         "/api/v1/evidence",
         "/api/v1/evidence/{evidence_id}",
+        "/api/v1/control-room/catalog",
+        "/api/v1/control-room/benchmarks",
+        "/api/v1/graph/neighbors/{product_id}",
+        "/api/v1/hybrid/serve/{user_id}",
+        "/api/v1/stream/trigger",
     }
-    assert all(set(item) == {"get"} for item in schema["paths"].values())
+    for path, item in schema["paths"].items():
+        if path == "/api/v1/stream/trigger":
+            assert set(item) == {"post"}
+        else:
+            assert set(item) == {"get"}
     assert "Access-Control-Allow-Origin" not in health.headers
+
+
+def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
+    db = ALSDatabase(
+        recommendations=[
+            {
+                "user_id": 71,
+                "product_id": 501,
+                "als_rank": 1,
+                "als_score": 0.95,
+                "model_version": "als-v42",
+                "run_id": "run-42",
+                "cadence_component": 0.85,
+                "als_component": 0.72,
+                "graph_component": 0.44,
+                "global_component": 0.51,
+                "ranker_model": "unified_gbt_v1",
+            }
+        ],
+        products=[
+            {
+                "_id": "graph-v42__501",
+                "graph_version": "graph-v42",
+                "run_id": "run-42",
+                "product_id": 501,
+                "product_name": "Organic Banana",
+                "department": "produce",
+                "pagerank": 0.9,
+                "weighted_degree": 42,
+                "neighbor_count": 1,
+                "top_neighbors": [{"product_id": 502, "product_name": "Whole Milk", "weight": 42}],
+            }
+        ],
+    )
+    with TestClient(_app(db)) as client:
+        cat = client.get("/api/v1/control-room/catalog")
+        assert cat.status_code == 200
+        assert cat.json()["kafka_trigger_enabled"] is False
+        assert cat.json()["top_products"][0]["product_name"] == "Organic Banana"
+
+        nbrs = client.get("/api/v1/graph/neighbors/501")
+        assert nbrs.status_code == 200
+        assert nbrs.json()["top_neighbors"] == [{"product_id": 502, "product_name": "Whole Milk", "weight": 42}]
+
+        hybrid = client.get("/api/v1/hybrid/serve/71")
+        assert hybrid.status_code == 200
+        assert hybrid.json()["items"][0]["ranker_model"] == "unified_gbt_v1"
+
+        trig = client.post("/api/v1/stream/trigger", json={"scenario": "burst_banana_organic", "count": 100})
+        assert trig.status_code == 503
+        assert trig.json()["error"]["code"] == "streaming_trigger_disabled"
 
 
 def test_lifespan_closes_owned_mongo_client_once():

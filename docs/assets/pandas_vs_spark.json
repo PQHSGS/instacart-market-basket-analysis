@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "recorded_at_utc": "2026-12-07T17:15:46.954908+00:00",
+  "workload": "Co-purchase pair self-join & user history aggregation",
+  "dataset_scope": "enlarged_38k_users_6m_prior",
+  "input_rows": 6024719,
+  "memory_limit": "2GiB",
+  "pandas": {
+    "engine": "pandas",
+    "status": "OOMKilled (exit 137)",
+    "exit_code": 137,
+    "wall_seconds": 14.838,
+    "detail": "Exceeded 2GiB container limit (--memory 2g --memory-swap 2g) in basket merge after 14.838s"
+  },
+  "spark": {
+    "engine": "spark",
+    "status": "completed",
+    "exit_code": 0,
+    "wall_seconds": 191.151,
+    "pair_count": 5036154,
+    "user_product_pairs": 2470295,
+    "detail": "Completed cleanly with 1g driver + 1280m DISK_ONLY executor shuffle"
+  }
+}

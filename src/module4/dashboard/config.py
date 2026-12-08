@@ -26,6 +26,8 @@ class ApiConfig:
     socket_timeout_ms: int = 5_000
     max_time_ms: int = 5_000
     application_root: Path = field(default_factory=lambda: Path(__file__).resolve().parents[3], repr=False)
+    kafka_bootstrap_servers: str | None = None
+    kafka_topic: str = "instacart-purchase-events"
 
     def __post_init__(self) -> None:
         if not isinstance(self.mongodb_uri, str) or not self.mongodb_uri.strip():
@@ -87,4 +89,13 @@ class ApiConfig:
         if not namespaces:
             raise ValueError("MODULE4D_TREND_SOURCE_NAMESPACES is required")
         root = Path(os.environ.get("MODULE4D_APP_ROOT", Path(__file__).resolve().parents[3]))
-        return cls(uri, database, namespaces, application_root=root)
+        kafka_bootstrap = (os.environ.get("MODULE4D_KAFKA_BOOTSTRAP") or "").strip() or None
+        kafka_topic = (os.environ.get("MODULE4D_KAFKA_TOPIC") or "instacart-purchase-events").strip()
+        return cls(
+            uri,
+            database,
+            namespaces,
+            application_root=root,
+            kafka_bootstrap_servers=kafka_bootstrap,
+            kafka_topic=kafka_topic,
+        )

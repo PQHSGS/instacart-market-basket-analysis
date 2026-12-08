@@ -1,9 +1,9 @@
 """Start or stop one task-owned Module 4D synthetic demonstration.
 
 The demo is the fastest way to see the serving layer working: it builds the
-API and UI images, starts an isolated MongoDB on tmpfs, publishes a synthetic
-fixture through the accepted publishers, starts the API and the dashboard,
-and then verifies that every HTTP response matches what was stored.
+API/Control Room image, starts an isolated MongoDB on tmpfs, publishes a
+synthetic fixture through the accepted publishers, starts the FastAPI service
+(serving the Web Control Room at /), and verifies every HTTP response.
 
 The same entry point is used by an operator on any platform and by the
 continuous integration job, so there is one demo procedure.
@@ -24,7 +24,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSE_FILE = ROOT / "deploy" / "dashboard" / "compose.demo.yaml"
 RUN_ID_PATTERN = re.compile(r"[a-f0-9]{12}\Z")
-TASK_IMAGES = ("instacart-module4d-demo-api", "instacart-module4d-demo-ui")
+TASK_IMAGES = ("instacart-module4d-demo-api",)
 
 #: The demo's environment variables, cleared before a start so an inherited
 #: value can never steer a new run.
@@ -36,7 +36,6 @@ DEMO_VARIABLES = (
     "MODULE4D_DEMO_READONLY_PASSWORD",
     "MODULE4D_DEMO_TREND_NAMESPACE",
     "MODULE4D_DEMO_API_HOST_PORT",
-    "MODULE4D_DEMO_UI_HOST_PORT",
 )
 
 
@@ -108,7 +107,6 @@ def create_environment_file(path: Path) -> None:
         "MODULE4D_DEMO_READONLY_PASSWORD": secrets.token_hex(32),
         "MODULE4D_DEMO_TREND_NAMESPACE": "module4d-demo",
         "MODULE4D_DEMO_API_HOST_PORT": "18000",
-        "MODULE4D_DEMO_UI_HOST_PORT": "18501",
     }
     path = path.expanduser().resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -166,10 +164,10 @@ def start_demo(run_id: str | None = None, env_file: Path | None = None) -> str:
             env_file.chmod(0o600)
         compose = compose_command(run_id, env_file)
         run(compose + ["config", "--quiet"])
-        run(compose + ["build", "module4d-api", "module4d-ui"])
+        run(compose + ["build", "module4d-api"])
         run(compose + ["up", "-d", "module4d-mongo"])
         run(compose + ["run", "--rm", "fixture"])
-        run(compose + ["up", "-d", "module4d-api", "module4d-ui"])
+        run(compose + ["up", "-d", "module4d-api"])
         run(compose + ["run", "--rm", "validator"])
     except Exception:
         print(f"Demo startup failed; cleaning only the task-owned run {run_id}.", file=sys.stderr)
@@ -185,8 +183,7 @@ def start_demo(run_id: str | None = None, env_file: Path | None = None) -> str:
             key, _, value = line.partition("=")
             ports[key] = value
     api_port = ports.get("MODULE4D_DEMO_API_HOST_PORT", "18000")
-    ui_port = ports.get("MODULE4D_DEMO_UI_HOST_PORT", "18501")
-    print(f"Module 4D demo is available at http://127.0.0.1:{ui_port}")
+    print(f"Module 4D Control Room is available at http://127.0.0.1:{api_port}/")
     print(f"API health: http://127.0.0.1:{api_port}/health")
     print(f"Run ID: {run_id}")
     print(f"Stop and discard the demo with: python scripts/dashboard/demo.py down {run_id}")

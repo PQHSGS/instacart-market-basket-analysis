@@ -10,8 +10,90 @@ metadata:
 spec:
   podSelector:
     matchLabels: {it4931.instacart.edu/role: pipeline}
-  policyTypes: [Egress]
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-master}}
   egress:
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: hdfs-namenode}}
+      ports:
+        - {protocol: TCP, port: 8020}
+        - {protocol: TCP, port: 9870}
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: hdfs-datanode}}
+      ports:
+        - {protocol: TCP, port: 9864}
+        - {protocol: TCP, port: 9866}
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: kafka}}
+      ports:
+        - {protocol: TCP, port: 29092}
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: module4d-mongo}}
+      ports:
+        - {protocol: TCP, port: 27017}
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: spark-master}}
+      ports:
+        - {protocol: TCP, port: 7077}
+        - {protocol: TCP, port: 8080}
+    - to:
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-spark-cluster
+  namespace: __K8S_RENDER_REQUIRED__
+  labels:
+    app.kubernetes.io/part-of: instacart-k8s-demo
+    it4931.instacart.edu/component: pipeline
+    it4931.instacart.edu/run-id: __RUN_ID__
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: spark-master}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: pipeline}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
+      ports:
+        - {protocol: TCP, port: 7077}
+        - {protocol: TCP, port: 8080}
+  egress:
+    - to:
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: pipeline}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-spark-worker
+  namespace: __K8S_RENDER_REQUIRED__
+  labels:
+    app.kubernetes.io/part-of: instacart-k8s-demo
+    it4931.instacart.edu/component: pipeline
+    it4931.instacart.edu/run-id: __RUN_ID__
+spec:
+  podSelector:
+    matchLabels: {it4931.instacart.edu/role: spark-worker}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: pipeline}}
+        - podSelector: {matchLabels: {app.kubernetes.io/name: spark-master}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: spark-master}}
+      ports:
+        - {protocol: TCP, port: 7077}
+        - {protocol: TCP, port: 8080}
+    - to:
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: pipeline}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
     - to:
         - podSelector: {matchLabels: {app.kubernetes.io/name: hdfs-namenode}}
       ports:
@@ -47,6 +129,7 @@ spec:
   ingress:
     - from:
         - podSelector: {matchLabels: {it4931.instacart.edu/role: pipeline}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
       ports:
         - {protocol: TCP, port: 8020}
         - {protocol: TCP, port: 9870}
@@ -78,6 +161,7 @@ spec:
   ingress:
     - from:
         - podSelector: {matchLabels: {it4931.instacart.edu/role: pipeline}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
       ports:
         - {protocol: TCP, port: 9864}
         - {protocol: TCP, port: 9866}
@@ -162,6 +246,7 @@ spec:
   ingress:
     - from:
         - podSelector: {matchLabels: {it4931.instacart.edu/role: pipeline}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
       ports:
         - {protocol: TCP, port: 29092}
 ---
@@ -181,6 +266,7 @@ spec:
   ingress:
     - from:
         - podSelector: {matchLabels: {it4931.instacart.edu/role: pipeline}}
+        - podSelector: {matchLabels: {it4931.instacart.edu/role: spark-worker}}
       ports:
         - {protocol: TCP, port: 27017}
 ---

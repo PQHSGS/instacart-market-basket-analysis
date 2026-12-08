@@ -46,7 +46,7 @@ ACCEPTANCE_SCENARIOS = frozenset(
         "mongo_idempotent_publication",
         "als_graph_readback",
         "hybrid_trend_change",
-        "api_ui_smoke",
+        "api_web_smoke",
         "network_policy_denied_api_path",
         "storage_provenance",
     }
@@ -130,7 +130,6 @@ def deploy_serving(
     rollout_timeout = get_infrastructure_timeout("rollout_timeout")
     _wait_rollout(executor, identity, "statefulset/module4d-mongo", rollout_timeout)
     _wait_rollout(executor, identity, "deployment/module4d-api", rollout_timeout)
-    _wait_rollout(executor, identity, "deployment/module4d-ui", rollout_timeout)
 
     checked(
         executor,
@@ -161,7 +160,7 @@ def execute_pipeline(
     checked(executor, kubectl(identity, "--namespace", identity.namespace, "apply", "-f", str(pipeline_directory / "network-policies.yaml")), timeout=60)
 
     rollout_timeout = get_infrastructure_timeout("rollout_timeout")
-    for sts in ("statefulset/hdfs-namenode", "statefulset/hdfs-datanode", "statefulset/kafka"):
+    for sts in ("statefulset/hdfs-namenode", "statefulset/hdfs-datanode", "statefulset/kafka", "deployment/spark-master", "deployment/spark-worker"):
         _wait_rollout(executor, identity, sts, rollout_timeout)
     bootstrap_hdfs(executor, identity)
 
@@ -203,9 +202,9 @@ def run_acceptance(
         kubectl(identity, "--namespace", identity.namespace, "logs", f"job/{job_name}"),
         timeout=60,
     ).stdout
-    lines = [line.strip() for line in logs.splitlines() if line.strip()]
+    lines = [line.strip() for line in logs.splitlines() if line.strip().startswith("{")]
     if not lines:
-        raise PipelineError("acceptance Job produced no output")
+        raise PipelineError("acceptance Job produced no JSON receipt")
     receipt = json.loads(lines[-1])
     check_names = {item.get("name") for item in receipt.get("checks", []) if item.get("status") == "passed"}
     if not ACCEPTANCE_SCENARIOS.issubset(check_names):

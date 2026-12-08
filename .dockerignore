@@ -8,10 +8,9 @@
 !compose.yaml
 !config/pipeline.yaml
 !deploy/dashboard/requirements/api.txt
-!deploy/dashboard/requirements/ui.txt
-!deploy/dashboard/requirements/ui-dev.txt
 !deploy/dashboard/requirements/browser.txt
 !src/**/*.py
+!src/module4/dashboard/web/**
 !docs/assets/*.json
 !tests/**/*.py
 tests/test_k8s_*.py

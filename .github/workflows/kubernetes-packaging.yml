@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [k8s-runner, ui, pipeline]
+        target: [k8s-runner, pipeline]
     steps:
       - uses: actions/checkout@v4
       - name: Build selected runtime package
@@ -27,7 +27,6 @@ jobs:
           set -euo pipefail
           case "$TARGET" in
             k8s-runner) imports='from src.module4.dashboard.api import create_app; import scripts.k8s.api_readiness; create_app().openapi()' ;;
-            ui) imports='import src.module4.dashboard.ui.api_client; import src.module4.dashboard.ui.pages.overview; import src.module4.dashboard.ui.pages.recommendations' ;;
             pipeline) imports='import scripts.k8s.pipeline_task; import scripts.k8s.acceptance_task; import src.module1.clean; import src.module2.executor_benchmark; import src.module3.stream; import src.module4.cli' ;;
           esac
           docker run --rm --network none --read-only --tmpfs /tmp \

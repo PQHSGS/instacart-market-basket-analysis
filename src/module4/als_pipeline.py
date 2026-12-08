@@ -21,6 +21,7 @@ from ..common.spark import (
     hdfs_read_json,
     hdfs_size_bytes,
     hdfs_write_json,
+    materialize_disk,
 )
 from .als import (
     ALSParams,
@@ -31,7 +32,6 @@ from .als import (
     save_model,
 )
 from .baselines import (
-    blend_replenishment_and_als,
     global_popularity,
     personal_frequency,
     popularity_products,
@@ -42,6 +42,7 @@ from .config import Config
 from .data import build_prior_interactions, build_train_truth
 from .evaluation import evaluate_prior_only_hybrid
 from .metrics import EVALUATION_KS, evaluate_at_k, evaluate_methods, evaluation_deltas
+from .ranker import fit_and_score_unified_ranker
 from .split import make_internal_holdout
 from .tuning import _unpersist_model, tune_als
 
@@ -116,6 +117,9 @@ def run_als(
     output: Path,
     pilot_users: int = 5000,
     max_trials: int = 12,
+    *,
+    graph_edges=None,
+    graph_metrics=None,
 ) -> dict:
     from pyspark import StorageLevel
     from pyspark.sql import functions as F
@@ -126,9 +130,9 @@ def run_als(
     publish_recommendations_frame = None
     retain_publish_frame = False
     try:
-        interactions = build_prior_interactions(prior).persist(StorageLevel.DISK_ONLY)
-        train_truth = build_train_truth(tables).persist(StorageLevel.DISK_ONLY)
-        all_prior_users = prior.select("user_id").distinct().persist(StorageLevel.DISK_ONLY)
+        interactions = materialize_disk(build_prior_interactions(prior))
+        train_truth = materialize_disk(build_train_truth(tables))
+        all_prior_users = materialize_disk(prior.select("user_id").distinct())
         cached.extend((interactions, train_truth, all_prior_users))
 
         official_train_orders = tables["orders"].where("eval_set = 'train'").select("order_id")
@@ -269,7 +273,6 @@ def run_als(
             read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "models", "reorder"
         )
         reorder_half_life = reorder_config["half_life_orders"]
-        reorder_blend_weight = float(reorder_config.get("blend_weight", 0.75))
 
         all_factor_recommendations = recommend_top_k(model, factor_users, evaluation_k)
         cached.append(all_factor_recommendations)
@@ -278,17 +281,25 @@ def run_als(
         ).persist(StorageLevel.DISK_ONLY)
         cached.append(reorder_all_users)
 
-        if reorder_blend_weight > 0.0:
-            blended_all_users = blend_replenishment_and_als(
-                reorder_all_users, all_factor_recommendations, evaluation_k, reorder_blend_weight
-            ).persist(StorageLevel.DISK_ONLY)
-            cached.append(blended_all_users)
-            publish_source_frame = blended_all_users
-        else:
-            blended_all_users = None
-            publish_source_frame = all_factor_recommendations
+        _log("[MODULE 4][PHASE 5/7] Fitting unified Stage-1+Stage-2 GBT ranker (History + ALS + 1-Hop Graph)...")
+        ranker_result = fit_and_score_unified_ranker(
+            spark=spark,
+            tables=tables,
+            full_prior=prior,
+            split=split,
+            selected_als=selected,
+            final_als_model=model,
+            factor_users=factor_users,
+            graph_edges=graph_edges,
+            graph_metrics=graph_metrics,
+            config=config,
+            evaluation_k=evaluation_k,
+        )
+        unified_all_users = ranker_result["recommendations"]
+        cached.append(unified_all_users)
+        save_redacted_json(output / "ranker_summary.json", ranker_result["summary"])
 
-        publish_recommendations_frame = publish_source_frame.where(
+        publish_recommendations_frame = unified_all_users.where(
             F.col("als_rank") <= config.recommendation_k
         ).persist(StorageLevel.DISK_ONLY)
         publication_validation = assert_recommendation_cohort(
@@ -332,6 +343,9 @@ def run_als(
                 "definition": "all users with non-empty official train truth; cold items remain in denominator",
                 "metrics": evaluate_methods(
                     {
+                        "unified_gbt": unified_all_users.join(truth_users, "user_id", "inner").select(
+                            "user_id", "product_id", "als_score", "als_rank"
+                        ),
                         "als": all_als_recommendations,
                         "global_popularity": all_global,
                         "personal_frequency": all_personal,
@@ -345,6 +359,9 @@ def run_als(
                 "definition": "user factor exists and every official train truth product has an item factor",
                 "metrics": evaluate_methods(
                     {
+                        "unified_gbt": unified_all_users.join(warm_truth_users, "user_id", "inner").select(
+                            "user_id", "product_id", "als_score", "als_rank"
+                        ),
                         "als": all_factor_recommendations.join(warm_truth_users, "user_id", "inner"),
                         "global_popularity": all_global.join(warm_truth_users, "user_id", "left_semi"),
                         "personal_frequency": all_personal.join(warm_truth_users, "user_id", "left_semi"),
@@ -358,27 +375,19 @@ def run_als(
         reorder_predictions = reorder_all_users.join(truth_users, "user_id", "left_semi").persist(
             StorageLevel.DISK_ONLY
         )
-        cached.extend((truth_cohorts, reorder_predictions))
-        blended_predictions = (
-            blended_all_users.join(truth_users, "user_id", "left_semi").persist(StorageLevel.DISK_ONLY)
-            if blended_all_users is not None
-            else None
+        unified_predictions = (
+            unified_all_users.join(truth_users, "user_id", "left_semi")
+            .select("user_id", "product_id", "als_score", "als_rank")
+            .persist(StorageLevel.DISK_ONLY)
         )
-        if blended_predictions is not None:
-            cached.append(blended_predictions)
+        cached.extend((truth_cohorts, reorder_predictions, unified_predictions))
 
         reorder_metrics = {
             "all_official_train_users": evaluate_at_k(
                 reorder_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
             ),
-            **(
-                {
-                    "replenishment_als_blend": evaluate_at_k(
-                        blended_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
-                    )
-                }
-                if blended_predictions is not None
-                else {}
+            "unified_gbt": evaluate_at_k(
+                unified_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
             ),
         }
         subgroup_reports = {}
@@ -448,6 +457,7 @@ def run_als(
         retain_publish_frame = True
         return {
             "tuning": tuning,
+            "ranker": ranker_result["summary"],
             "split_summary": split["summary"],
             "evaluation": evaluation,
             "hybrid_evaluation": hybrid_evaluation,

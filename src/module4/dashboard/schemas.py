@@ -269,3 +269,92 @@ class AlsEvaluationResponse(StrictResponse):
     official_test_truth_available: StrictBool
     truth_summary: dict[str, StrictInt]
     observed_at: datetime
+
+
+class GraphNeighborItem(StrictResponse):
+    product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr = Field(max_length=512)
+    weight: StrictInt = Field(ge=1)
+
+
+class GraphNeighborsResponse(StrictResponse):
+    product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr = Field(max_length=512)
+    aisle: StrictStr | None = None
+    department: StrictStr | None = None
+    pagerank: FiniteFloat = Field(ge=0)
+    weighted_degree: StrictInt = Field(ge=0)
+    neighbor_count: StrictInt = Field(ge=0)
+    top_neighbors: list[GraphNeighborItem]
+    observed_at: datetime
+
+
+class ControlRoomProductSummary(StrictResponse):
+    product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr = Field(max_length=512)
+    aisle: StrictStr | None = None
+    department: StrictStr | None = None
+    pagerank: FiniteFloat = Field(ge=0)
+    weighted_degree: StrictInt = Field(ge=0)
+    neighbor_count: StrictInt = Field(ge=0)
+    purchase_count: StrictInt | None = None
+    reorder_rate: FiniteFloat | None = None
+
+
+class ControlRoomCatalogResponse(StrictResponse):
+    sample_user_ids: list[StrictInt]
+    trend_namespaces: list[StrictStr]
+    active_model_version: StrictStr | None
+    active_graph_version: StrictStr | None
+    kafka_trigger_enabled: StrictBool
+    top_products: list[ControlRoomProductSummary]
+    observed_at: datetime
+
+
+class HybridServeItem(StrictResponse):
+    rank: StrictInt = Field(ge=1, le=20)
+    product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr = Field(max_length=512)
+    department: StrictStr | None = None
+    from_model: StrictBool
+    from_trend: StrictBool
+    ranker_model: StrictStr
+    final_score: FiniteFloat = Field(ge=0)
+    cadence_component: FiniteFloat = Field(ge=0)
+    als_component: FiniteFloat = Field(ge=0)
+    graph_component: FiniteFloat = Field(ge=0)
+    global_component: FiniteFloat = Field(ge=0)
+    trend_score: FiniteFloat = Field(ge=0)
+    pagerank_norm: FiniteFloat = Field(ge=0)
+
+
+class HybridServeResponse(StrictResponse):
+    user_id: StrictInt = Field(gt=0)
+    model_version: StrictStr | None
+    graph_version: StrictStr | None
+    source_namespace: StrictStr
+    trend_available: StrictBool
+    trend_window_end: datetime | None
+    weights: dict[str, FiniteFloat]
+    items: list[HybridServeItem]
+    observed_at: datetime
+
+
+class StreamTriggerRequest(StrictResponse):
+    scenario: Literal["normal", "burst_banana_organic", "out_of_order_late"] = "burst_banana_organic"
+    count: StrictInt = Field(default=600, ge=50, le=3000)
+
+
+class StreamTriggerResponse(StrictResponse):
+    status: Literal["dispatched"]
+    scenario: StrictStr
+    topic: StrictStr
+    events_sent: StrictInt = Field(ge=1)
+    late_events: StrictInt = Field(ge=0)
+    duplicate_events: StrictInt = Field(ge=0)
+    dispatched_at: datetime
+
+
+class ControlRoomBenchmarksResponse(StrictResponse):
+    artifacts: dict[str, Any]
+    observed_at: datetime

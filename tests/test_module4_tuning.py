@@ -15,7 +15,7 @@ from src.module4.config import Config
 
 
 def test_trial_grid_preserves_order_parameters_and_prefixes(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     grid = tuning._trial_grid()
     assert [(p.rank, p.reg_param, p.alpha, p.max_iter, p.strength_col) for p in grid] == [
         (32, 0.1, 10.0, 10, "strength_raw"),

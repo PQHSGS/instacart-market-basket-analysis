@@ -858,3 +858,253 @@ def read_streaming_metrics(database: Any, source_namespace: str, *, max_time_ms:
         except (TypeError, ValueError, KeyError, OverflowError) as exc:
             raise InvalidSnapshot("streaming metrics failed validation") from exc
     return {"available": document is not None, "source_namespace": source_namespace, "metrics": document}
+
+
+def _active_versions(database: Any, *, max_time_ms: int) -> tuple[str | None, str | None]:
+    try:
+        doc = database[READINESS_COLLECTION].find_one({"_id": "active"}, max_time_ms=max_time_ms)
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to read active readiness pointer") from exc
+    if not isinstance(doc, Mapping):
+        return None, None
+    return doc.get("model_version"), doc.get("graph_version")
+
+
+def _normalized_map(scores: dict[int, float]) -> dict[int, float]:
+    if not scores:
+        return {}
+    lo, hi = min(scores.values()), max(scores.values())
+    if hi <= lo:
+        return {k: (1.0 if hi > 0 else 0.0) for k in scores}
+    span = hi - lo + 1e-12
+    return {k: (v - lo) / span for k, v in scores.items()}
+
+
+def read_control_room_catalog(
+    database: Any,
+    trend_namespaces: tuple[str, ...],
+    kafka_trigger_enabled: bool,
+    *,
+    max_time_ms: int = 5_000,
+) -> dict[str, Any]:
+    """Read top graph-central products and available sample user IDs for the Control Room."""
+    model_version, graph_version = _active_versions(database, max_time_ms=max_time_ms)
+    graph_query = {"graph_version": graph_version} if graph_version else {}
+    try:
+        graph_rows = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(graph_query, projection={"_id": 0}, max_time_ms=max_time_ms)
+            .sort([("pagerank", -1), ("product_id", 1)])
+            .limit(24)
+        )
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query graph catalog") from exc
+
+    product_ids = [int(r["product_id"]) for r in graph_rows if "product_id" in r]
+    batch_map: dict[int, Mapping[str, Any]] = {}
+    if product_ids:
+        try:
+            for row in database["batch_product_metrics"].find(
+                {"product_id": {"$in": product_ids}},
+                projection={"_id": 0, "product_id": 1, "purchase_count": 1, "reorder_rate": 1},
+                max_time_ms=max_time_ms,
+            ):
+                batch_map[int(row["product_id"])] = row
+        except Exception as exc:
+            raise DatabaseReadFailure("failed to query batch product metrics") from exc
+
+    user_query = {"model_version": model_version} if model_version else {}
+    sample_users: list[int] = []
+    try:
+        seen: set[int] = set()
+        cursor = database[ALS_RECOMMENDATIONS_COLLECTION].find(
+            user_query, projection={"_id": 0, "user_id": 1}, max_time_ms=max_time_ms
+        )
+        if model_version:
+            cursor = cursor.sort([("user_id", 1), ("als_rank", 1)])
+        for row in cursor.limit(500):
+            uid = row.get("user_id")
+            if uid is not None:
+                val = int(uid)
+                if val not in seen:
+                    seen.add(val)
+                    sample_users.append(val)
+                    if len(sample_users) >= 24:
+                        break
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query sample user catalog") from exc
+
+    top_products = []
+    for row in graph_rows:
+        pid = int(row["product_id"])
+        batch = batch_map.get(pid, {})
+        top_products.append(
+            {
+                "product_id": pid,
+                "product_name": str(row.get("product_name") or f"Product #{pid}"),
+                "aisle": str(row["aisle"]) if row.get("aisle") else None,
+                "department": str(row["department"]) if row.get("department") else None,
+                "pagerank": float(row.get("pagerank", 0.0)),
+                "weighted_degree": int(row.get("weighted_degree", 0)),
+                "neighbor_count": int(row.get("neighbor_count", 0)),
+                "purchase_count": int(batch["purchase_count"]) if batch.get("purchase_count") is not None else None,
+                "reorder_rate": float(batch["reorder_rate"]) if batch.get("reorder_rate") is not None else None,
+            }
+        )
+
+    return {
+        "sample_user_ids": sample_users,
+        "trend_namespaces": list(trend_namespaces),
+        "active_model_version": model_version,
+        "active_graph_version": graph_version,
+        "kafka_trigger_enabled": bool(kafka_trigger_enabled),
+        "top_products": top_products,
+    }
+
+
+def read_graph_neighbors(database: Any, product_id: int, *, max_time_ms: int = 5_000) -> dict[str, Any]:
+    """Return GraphFrames metrics and Top-8 co-purchase neighbors for a single product."""
+    _, graph_version = _active_versions(database, max_time_ms=max_time_ms)
+    query: dict[str, Any] = {"product_id": product_id}
+    if graph_version:
+        query["graph_version"] = graph_version
+    try:
+        docs = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(query, projection={"_id": 0}, max_time_ms=max_time_ms)
+            .limit(1)
+        )
+        doc = docs[0] if docs else None
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query graph neighbors") from exc
+    if doc is None:
+        raise SnapshotNotFound(f"no graph metrics found for product {product_id}")
+    raw_neighbors = doc.get("top_neighbors") or []
+    neighbors = [
+        {
+            "product_id": int(nbr["product_id"]),
+            "product_name": str(nbr.get("product_name") or f"Product #{nbr['product_id']}"),
+            "weight": int(nbr["weight"]),
+        }
+        for nbr in raw_neighbors
+        if isinstance(nbr, Mapping) and "product_id" in nbr and "weight" in nbr
+    ]
+    return {
+        "product_id": int(doc["product_id"]),
+        "product_name": str(doc.get("product_name") or f"Product #{product_id}"),
+        "aisle": str(doc["aisle"]) if doc.get("aisle") else None,
+        "department": str(doc["department"]) if doc.get("department") else None,
+        "pagerank": float(doc.get("pagerank", 0.0)),
+        "weighted_degree": int(doc.get("weighted_degree", 0)),
+        "neighbor_count": int(doc.get("neighbor_count", 0)),
+        "top_neighbors": neighbors,
+    }
+
+
+def serve_live_hybrid_inspector(
+    database: Any,
+    *,
+    user_id: int,
+    source_namespace: str,
+    w_model: float,
+    w_graph: float,
+    w_trend: float,
+    max_time_ms: int = 5_000,
+) -> dict[str, Any]:
+    """Dynamically blend stored ranker scores, Graph PageRank, and live Kafka trends for inspection."""
+    model_version, graph_version = _active_versions(database, max_time_ms=max_time_ms)
+    rec_query: dict[str, Any] = {"user_id": user_id}
+    if model_version:
+        rec_query["model_version"] = model_version
+    try:
+        model_rows = list(
+            database[ALS_RECOMMENDATIONS_COLLECTION]
+            .find(rec_query, projection={"_id": 0}, max_time_ms=max_time_ms)
+            .sort([("als_rank", 1)])
+            .limit(20)
+        )
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query user recommendations") from exc
+
+    trend_items: list[Any] = []
+    trend_window_end = None
+    trend_available = False
+    try:
+        trend_res = read_trend_snapshot(
+            database,
+            source_namespace=source_namespace,
+            as_of_event_time=datetime.now(timezone.utc) + timedelta(minutes=2),
+            max_time_ms=max_time_ms,
+        )
+        if trend_res.available:
+            trend_available = True
+            trend_window_end = trend_res.window_end
+            trend_items = list(trend_res.trend_recommendations)
+    except (TrendSnapshotIndexUnavailable, TrendSnapshotQueryError, TrendSnapshotIntegrityError):
+        trend_available = False
+
+    if not model_rows and not trend_items:
+        raise SnapshotNotFound(f"no recommendation or trend data found for user {user_id}")
+
+    model_scores = {int(r["product_id"]): float(r.get("als_score", 0.0)) for r in model_rows}
+    model_meta = {int(r["product_id"]): r for r in model_rows}
+    trend_scores = {int(r.product_id): float(r.trend_score) for r in trend_items}
+    norm_model = _normalized_map(model_scores)
+    norm_trend = _normalized_map(trend_scores)
+
+    all_pids = sorted(set(model_scores) | set(trend_scores))
+    graph_query: dict[str, Any] = {"product_id": {"$in": all_pids}}
+    if graph_version:
+        graph_query["graph_version"] = graph_version
+    graph_meta: dict[int, Mapping[str, Any]] = {}
+    try:
+        for doc in database[GRAPH_METRICS_COLLECTION].find(
+            graph_query, projection={"_id": 0}, max_time_ms=max_time_ms
+        ):
+            graph_meta[int(doc["product_id"])] = doc
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query graph metadata for hybrid view") from exc
+
+    pr_raw = {pid: float(graph_meta[pid].get("pagerank", 0.0)) if pid in graph_meta else 0.0 for pid in all_pids}
+    norm_pr = _normalized_map(pr_raw)
+
+    weight_sum = max(w_model + w_graph + w_trend, 1e-9)
+    wm, wg, wt = w_model / weight_sum, w_graph / weight_sum, w_trend / weight_sum
+
+    combined = []
+    for pid in all_pids:
+        m = model_meta.get(pid, {})
+        g = graph_meta.get(pid, {})
+        m_norm = norm_model.get(pid, 0.0)
+        p_norm = norm_pr.get(pid, 0.0)
+        t_norm = norm_trend.get(pid, 0.0)
+        final_score = wm * m_norm + wg * p_norm + wt * t_norm
+        combined.append(
+            {
+                "product_id": pid,
+                "product_name": str(g.get("product_name") or f"Product #{pid}"),
+                "department": str(g["department"]) if g.get("department") else None,
+                "from_model": pid in model_scores,
+                "from_trend": pid in trend_scores,
+                "ranker_model": str(m.get("ranker_model") or ("unified_gbt_v1" if pid in model_scores else "trending_only")),
+                "final_score": round(final_score, 6),
+                "cadence_component": float(m.get("cadence_component", 0.0)),
+                "als_component": float(m.get("als_component", m_norm if pid in model_scores else 0.0)),
+                "graph_component": float(m.get("graph_component", 0.0)),
+                "global_component": float(m.get("global_component", p_norm)),
+                "trend_score": round(trend_scores.get(pid, 0.0), 6),
+                "pagerank_norm": round(p_norm, 6),
+            }
+        )
+    combined.sort(key=lambda item: (-item["final_score"], item["product_id"]))
+    items = [{**item, "rank": idx} for idx, item in enumerate(combined[:20], start=1)]
+    return {
+        "user_id": user_id,
+        "model_version": model_version,
+        "graph_version": graph_version,
+        "source_namespace": source_namespace,
+        "trend_available": trend_available,
+        "trend_window_end": trend_window_end,
+        "weights": {"model": round(wm, 4), "graph": round(wg, 4), "trend": round(wt, 4)},
+        "items": items,
+    }

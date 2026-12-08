@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..common.runtime import finite_number, positive_int
+from ..common.spark import materialize_disk
 
 @dataclass(frozen=True)
 class ALSParams:
@@ -225,7 +226,6 @@ def recommend_top_k(model, users, k: int = 20):
 
 
 def _materialize_top_k(fetch, requested, available_items, k, retain):
-    from pyspark import StorageLevel
     from pyspark.sql import Window
     from pyspark.sql import functions as F
 
@@ -262,15 +262,12 @@ def _materialize_top_k(fetch, requested, available_items, k, retain):
     ranking = Window.partitionBy("user_id").orderBy(
         F.desc("als_score"), F.asc("product_id")
     )
-    result = candidates.withColumn("als_rank", F.row_number().over(ranking)).select(
-        "user_id", "product_id", "als_score", "als_rank"
-    ).where(F.col("als_rank") <= k).persist(StorageLevel.DISK_ONLY)
-    try:
-        result.count()
-        return result
-    except BaseException:
-        result.unpersist(blocking=False)
-        raise
+    result = materialize_disk(
+        candidates.withColumn("als_rank", F.row_number().over(ranking))
+        .select("user_id", "product_id", "als_score", "als_rank")
+        .where(F.col("als_rank") <= k)
+    )
+    return result
 
 
 def save_model(model, path: str) -> None:

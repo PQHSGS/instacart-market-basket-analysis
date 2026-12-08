@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import sys
 
+from ..common.spark import materialize_disk
+
 
 def make_internal_holdout(prior_enriched, official_train_order_ids=None):
     """Hold out each eligible user's last prior order.
@@ -17,11 +19,12 @@ def make_internal_holdout(prior_enriched, official_train_order_ids=None):
     returned = []
 
     def retain(frame, *, keep_for_caller: bool = False):
-        persisted = frame.persist(StorageLevel.DISK_ONLY)
         if keep_for_caller:
-            returned.append(persisted)
-        else:
-            cached.append(persisted)
+            detached = materialize_disk(frame)
+            returned.append(detached)
+            return detached
+        persisted = frame.persist(StorageLevel.DISK_ONLY)
+        cached.append(persisted)
         return persisted
 
     result = None

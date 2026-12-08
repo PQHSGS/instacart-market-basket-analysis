@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -82,15 +83,19 @@ def build_session(
     for key, value in optimization_config.items():
         builder = builder.config(key, value)
     builder = builder.config("spark.sql.shuffle.partitions", str(config.shuffle_partitions))
-    builder = builder.config("spark.cores.max", str(total_cores if total_cores is not None else 2))
+    if not str(config.master).startswith("local"):
+        builder = builder.config("spark.cores.max", str(total_cores if total_cores is not None else 2))
+        builder = builder.config(
+            "spark.executor.cores", str(executor_cores if executor_cores is not None else 2)
+        )
     builder = builder.config(
         "spark.executor.memory", executor_memory if executor_memory is not None else "1g"
     )
-    builder = builder.config(
-        "spark.executor.cores", str(executor_cores if executor_cores is not None else 2)
-    )
     if driver_memory is not None:
         builder = builder.config("spark.driver.memory", driver_memory)
+    driver_host = os.environ.get("SPARK_DRIVER_HOST", "").strip()
+    if driver_host:
+        builder = builder.config("spark.driver.host", driver_host).config("spark.driver.bindAddress", "0.0.0.0")
     builder = builder.config("spark.dynamicAllocation.enabled", "false")
     builder = builder.config("spark.eventLog.enabled", "true" if event_dir else "false")
     if event_dir:
@@ -189,6 +194,19 @@ def hdfs_sha256(spark: Any, path: str) -> str:
         return str(jvm.org.apache.commons.codec.digest.DigestUtils.sha256Hex(stream))
     finally:
         stream.close()
+
+
+def materialize_disk(df: Any):
+    """Materialize a DataFrame to DISK_ONLY and truncate its Catalyst lineage."""
+    from pyspark import StorageLevel
+
+    detached = df.sparkSession.createDataFrame(df.rdd, df.schema).persist(StorageLevel.DISK_ONLY)
+    try:
+        detached.count()
+        return detached
+    except BaseException:
+        detached.unpersist(blocking=False)
+        raise
 
 
 def hdfs_size_bytes(spark: Any, path: str) -> int:

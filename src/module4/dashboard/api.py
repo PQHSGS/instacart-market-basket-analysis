@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
-import uuid
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import random
 import re
 from typing import Any, Callable, Literal
+import uuid
 
-from fastapi import FastAPI, Path, Query, Request
+from fastapi import FastAPI, Path as ApiPath, Query, Request
 from fastapi.exceptions import RequestValidationError, ResponseValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pymongo import MongoClient
 
 from src.module4.hybrid.trend_reader import (
@@ -20,7 +24,6 @@ from src.module4.hybrid.trend_reader import (
 )
 
 from .config import ApiConfig
-from .readers import read_streaming_metrics
 from .batch_readers import (
     BatchDatabaseFailure,
     BatchIndexUnavailable,
@@ -35,6 +38,7 @@ from .evidence import (
     UnknownEvidence,
     evidence_registry,
     read_als_evaluation,
+    read_control_room_benchmarks,
     read_evidence,
     read_orders_distribution,
 )
@@ -50,8 +54,12 @@ from .readers import (
     ALSSnapshotChanged,
     InvalidALSSnapshot,
     read_als_snapshot,
+    read_control_room_catalog,
+    read_graph_neighbors,
     read_hybrid_snapshot,
+    read_streaming_metrics,
     read_trend_snapshot,
+    serve_live_hybrid_inspector,
 )
 from .schemas import (
     ErrorEnvelope,
@@ -59,10 +67,16 @@ from .schemas import (
     ALSRecommendationResponse,
     BatchDepartmentsResponse,
     BatchProductsResponse,
+    ControlRoomBenchmarksResponse,
+    ControlRoomCatalogResponse,
     EvidenceRegistryResponse,
     EvidenceResponse,
+    GraphNeighborsResponse,
     HealthResponse,
+    HybridServeResponse,
     StreamingMetricsResponse,
+    StreamTriggerRequest,
+    StreamTriggerResponse,
     OrdersDistributionResponse,
     RecommendationResponse,
     TrendResponse,
@@ -98,6 +112,9 @@ def _parse_event_time(value: str) -> datetime:
         return parsed.astimezone(timezone.utc)
     except (OverflowError, ValueError) as exc:
         raise ValueError("timestamp is outside the supported range") from exc
+
+
+_WEB_DIR = Path(__file__).resolve().parent / "web"
 
 
 def create_app(
@@ -145,6 +162,12 @@ def create_app(
         docs_url="/docs",
         redoc_url=None,
     )
+    if _WEB_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=str(_WEB_DIR)), name="control-room-static")
+
+    @app.get("/", include_in_schema=False)
+    def control_room_index() -> FileResponse:
+        return FileResponse(_WEB_DIR / "index.html", media_type="text/html; charset=utf-8")
 
     _EXCEPTION_HANDLERS: tuple[tuple[type[Exception], int, str, str], ...] = (
         (RequestValidationError, 422, "invalid_request", "Request parameters are invalid."),
@@ -198,7 +221,7 @@ def create_app(
         tags=["recommendations"],
     )
     def recommendations(
-        request: Request, user_id: int = Path(..., gt=0, le=9_223_372_036_854_775_807)
+        request: Request, user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807)
     ) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config
         result = read_hybrid_snapshot(request.app.state.database, user_id, max_time_ms=settings.max_time_ms)
@@ -219,7 +242,7 @@ def create_app(
     )
     def als_recommendations(
         request: Request,
-        user_id: int = Path(..., gt=0, le=9_223_372_036_854_775_807),
+        user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
         model_version: str | None = Query(None, min_length=1, max_length=80),
         limit: int = Query(20, ge=1, le=20),
     ) -> dict[str, Any]:
@@ -357,7 +380,7 @@ def create_app(
         tags=["evidence"],
     )
     def evidence_detail(
-        request: Request, evidence_id: str = Path(..., min_length=1, max_length=80)
+        request: Request, evidence_id: str = ApiPath(..., min_length=1, max_length=80)
     ) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config
         result = read_evidence(settings.application_root, evidence_id)
@@ -387,6 +410,198 @@ def create_app(
         result = read_als_evaluation(settings.application_root)
         result["observed_at"] = datetime.now(timezone.utc)
         return result
+
+    @app.get(
+        "/api/v1/control-room/catalog",
+        response_model=ControlRoomCatalogResponse,
+        responses={503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def control_room_catalog(request: Request) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        result = read_control_room_catalog(
+            request.app.state.database,
+            settings.trend_source_namespaces,
+            bool(settings.kafka_bootstrap_servers),
+            max_time_ms=settings.max_time_ms,
+        )
+        result["observed_at"] = datetime.now(timezone.utc)
+        return result
+
+    @app.get(
+        "/api/v1/control-room/benchmarks",
+        response_model=ControlRoomBenchmarksResponse,
+        tags=["control-room"],
+    )
+    def control_room_benchmarks(request: Request) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        return {
+            "artifacts": read_control_room_benchmarks(settings.application_root),
+            "observed_at": datetime.now(timezone.utc),
+        }
+
+    @app.get(
+        "/api/v1/graph/neighbors/{product_id}",
+        response_model=GraphNeighborsResponse,
+        responses={404: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def graph_neighbors(
+        request: Request,
+        product_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
+    ) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        result = read_graph_neighbors(
+            request.app.state.database, product_id, max_time_ms=settings.max_time_ms
+        )
+        result["observed_at"] = datetime.now(timezone.utc)
+        return result
+
+    @app.get(
+        "/api/v1/hybrid/serve/{user_id}",
+        response_model=HybridServeResponse,
+        responses={404: {"model": ErrorEnvelope}, 422: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def hybrid_serve_inspector(
+        request: Request,
+        user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
+        source_namespace: str | None = Query(None, min_length=1, max_length=256),
+        w_model: float = Query(0.50, ge=0.0, le=1.0),
+        w_graph: float = Query(0.20, ge=0.0, le=1.0),
+        w_trend: float = Query(0.30, ge=0.0, le=1.0),
+    ) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        namespace = source_namespace or settings.trend_source_namespaces[0]
+        if namespace not in settings.trend_source_namespaces:
+            return _error(request, 422, "invalid_namespace", "Trend source namespace is not configured.")
+        result = serve_live_hybrid_inspector(
+            request.app.state.database,
+            user_id=user_id,
+            source_namespace=namespace,
+            w_model=w_model,
+            w_graph=w_graph,
+            w_trend=w_trend,
+            max_time_ms=settings.max_time_ms,
+        )
+        result["observed_at"] = datetime.now(timezone.utc)
+        return result
+
+    @app.post(
+        "/api/v1/stream/trigger",
+        response_model=StreamTriggerResponse,
+        responses={503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def trigger_kafka_scenario(request: Request, payload: StreamTriggerRequest) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        if not settings.kafka_bootstrap_servers:
+            return _error(
+                request,
+                503,
+                "streaming_trigger_disabled",
+                "Kafka live scenario trigger is disabled in this isolated read-only deployment.",
+            )
+        from kafka import KafkaProducer
+
+        now_utc = datetime.now(timezone.utc)
+        rng = random.Random(int(now_utc.timestamp()))
+        try:
+            pointer = request.app.state.database["module4_snapshot_readiness"].find_one(
+                {"_id": "active"}, max_time_ms=2_000
+            )
+            graph_ver = pointer.get("graph_version") if isinstance(pointer, dict) else None
+            g_query = {"graph_version": graph_ver} if graph_ver else {}
+            top_docs = list(
+                request.app.state.database["product_graph_metrics"]
+                .find(g_query, projection={"_id": 0, "product_id": 1, "aisle_id": 1, "department_id": 1}, max_time_ms=2_000)
+                .sort([("pagerank", -1)])
+                .limit(20)
+            )
+        except Exception as exc:
+            raise DatabaseReadFailure("failed to query product catalog for scenario dispatch") from exc
+        if not top_docs:
+            return _error(
+                request,
+                503,
+                "catalog_not_ready",
+                "Product catalog is not published yet for live scenario dispatch.",
+            )
+        catalog = [
+            (
+                int(d["product_id"]),
+                int(d.get("aisle_id") or 24),
+                int(d.get("department_id") or 4),
+            )
+            for d in top_docs
+        ]
+
+        late_count = 0
+        dup_count = 0
+        events: list[dict[str, Any]] = []
+        batch_tag = uuid.uuid4().hex[:8]
+        for idx in range(payload.count):
+            if payload.scenario == "burst_banana_organic" and idx % 4 != 0:
+                pid, aisle_id, dept_id = catalog[idx % min(3, len(catalog))]
+            else:
+                pid, aisle_id, dept_id = rng.choice(catalog)
+            delay_seconds = 0
+            if payload.scenario == "out_of_order_late":
+                if idx % 5 == 0:
+                    delay_seconds = 1080  # 18m -> late beyond 10m watermark
+                    late_count += 1
+                elif idx % 2 == 0:
+                    delay_seconds = 240  # 4m -> within watermark
+                    late_count += 1
+            ev_dt = now_utc - timedelta(seconds=delay_seconds)
+            ev = {
+                "event_id": f"cr-{batch_tag}-{idx}",
+                "order_id": 9_000_000 + (idx // 4),
+                "user_id": 1000 + (idx % 120),
+                "product_id": pid,
+                "add_to_cart_order": (idx % 6) + 1,
+                "reordered": idx % 2 == 0,
+                "aisle_id": aisle_id,
+                "department_id": dept_id,
+                "order_dow": ev_dt.weekday(),
+                "order_hour_of_day": ev_dt.hour,
+                "event_time_epoch_ms": int(ev_dt.timestamp() * 1000),
+                "event_time_iso": ev_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+                "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
+            }
+            events.append(ev)
+            if payload.scenario == "out_of_order_late" and idx % 10 == 0:
+                events.append(dict(ev))
+                dup_count += 1
+
+        try:
+            producer = KafkaProducer(
+                bootstrap_servers=[s.strip() for s in settings.kafka_bootstrap_servers.split(",") if s.strip()],
+                value_serializer=lambda item: json.dumps(item).encode("utf-8"),
+                request_timeout_ms=5000,
+            )
+            try:
+                for ev in events:
+                    producer.send(settings.kafka_topic, value=ev)
+                producer.flush(timeout=8)
+            finally:
+                producer.close()
+        except Exception:
+            return _error(
+                request,
+                503,
+                "streaming_trigger_unavailable",
+                "Kafka broker is temporarily unavailable for live scenario dispatch.",
+            )
+        return {
+            "status": "dispatched",
+            "scenario": payload.scenario,
+            "topic": settings.kafka_topic,
+            "events_sent": len(events),
+            "late_events": late_count,
+            "duplicate_events": dup_count,
+            "dispatched_at": now_utc,
+        }
 
     return app
 

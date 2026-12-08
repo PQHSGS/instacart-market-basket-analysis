@@ -293,10 +293,11 @@ def step_module2() -> dict:
             pass
 
     step_timeout = get_step_timeout("module2", values["PIPELINE_MODE"])
-    env = dict(os.environ, MODULE2_ROOT=values["PIPELINE_HDFS_URI"], SPARK_MASTER="local[2]", MONGODB_URI=uri)
+    spark_master = os.environ.get("SPARK_MASTER", "spark://spark-master:7077")
+    env = dict(os.environ, MODULE2_ROOT=values["PIPELINE_HDFS_URI"], SPARK_MASTER=spark_master, MONGODB_URI=uri)
     _subprocess(
         [sys.executable, "-m", "src.module2.cli", "all", "--root", values["PIPELINE_HDFS_URI"],
-         "--master", "local[2]", "--output", str(output), "--run-id", f"k8s-{values['PIPELINE_RUN_ID']}", "--min-support", "1"],
+         "--master", spark_master, "--output", str(output), "--run-id", f"k8s-{values['PIPELINE_RUN_ID']}", "--min-support", "1"],
         env=env, log_path=output / "orchestrator.log", timeout=step_timeout,
     )
     experiment_summary = json.loads(experiment_path.read_text(encoding="utf-8"))
@@ -313,10 +314,13 @@ def step_module2() -> dict:
 
     from src.module2.executor_benchmark import build_plan, execute_plan
 
-    benchmark_plan = build_plan(
-        root=values["PIPELINE_HDFS_URI"], output=output.parent, run_id=f"executor-k8s-{values['PIPELINE_RUN_ID']}",
-        repetitions=3, warmups=1, shuffle_partitions=8, timeout_seconds=1200,
-    )
+    benchmark_kwargs: dict[str, Any] = {
+        "root": values["PIPELINE_HDFS_URI"], "output": output.parent, "run_id": f"executor-k8s-{values['PIPELINE_RUN_ID']}",
+        "repetitions": 3, "warmups": 1, "shuffle_partitions": 8, "timeout_seconds": 1200,
+    }
+    if spark_master.startswith("spark://"):
+        benchmark_kwargs.update(execution_mode="standalone", master=spark_master)
+    benchmark_plan = build_plan(**benchmark_kwargs)
     benchmark_result = execute_plan(benchmark_plan)
     return {
         "status": "completed", "run_id": values["PIPELINE_RUN_ID"],
@@ -345,9 +349,10 @@ def step_module4() -> dict:
 
     models_cfg = get_models_config()
     als_cfg, graph_cfg = models_cfg["als"], models_cfg["graph"]
+    spark_master = os.environ.get("SPARK_MASTER", "spark://spark-master:7077")
     args = [
         sys.executable, "-m", "src.module4.cli", "all", "--root", values["PIPELINE_HDFS_URI"],
-        "--master", "local[2]", "--output", str(output), "--run-id", f"k8s-{values['PIPELINE_RUN_ID']}",
+        "--master", spark_master, "--output", str(output), "--run-id", f"k8s-{values['PIPELINE_RUN_ID']}",
         "--model-version", als_model_version(values["PIPELINE_RUN_ID"]),
         "--graph-version", graph_version(values["PIPELINE_RUN_ID"]),
         "--graph-min-edge-weight", str(graph_cfg["min_edge_weight"]),
@@ -359,7 +364,7 @@ def step_module4() -> dict:
     database = os.environ.get("MODULE4D_MONGO_DATABASE", "")
     if database != demo_database(values["PIPELINE_RUN_ID"]):
         raise TaskError("Module 4 requires the exact run-scoped Mongo database")
-    env = dict(os.environ, MODULE4_ROOT=values["PIPELINE_HDFS_URI"], SPARK_MASTER="local[2]", MONGODB_URI=uri, MODULE4_MONGO_DATABASE=database)
+    env = dict(os.environ, MODULE4_ROOT=values["PIPELINE_HDFS_URI"], SPARK_MASTER=spark_master, MONGODB_URI=uri, MODULE4_MONGO_DATABASE=database)
     _subprocess(args, env=env, log_path=output / "orchestrator.log", timeout=get_step_timeout("module4", values["PIPELINE_MODE"]))
     return {"status": "completed", "run_id": values["PIPELINE_RUN_ID"], "module4_output": str(output), "artifacts": _artifact_inventory(output)}
 
@@ -431,7 +436,7 @@ def step_replay() -> dict:
 
     config = StreamConfig.from_pipeline_config(
         root=values["PIPELINE_HDFS_URI"],
-        master="local[2]",
+        master=os.environ.get("SPARK_MASTER", "spark://spark-master:7077"),
         bootstrap_servers=os.environ.get("PIPELINE_KAFKA_BOOTSTRAP", ""),
         topic=values["PIPELINE_TOPIC"],
         starting_offsets="earliest",

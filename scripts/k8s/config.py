@@ -35,7 +35,13 @@ def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
             "rank max_iter reg_param alpha strength_col recommendation_k pilot_users max_trials",
         ),
         (config_section(loaded, "models", "graph"), "models.graph", "min_edge_weight reset_probability max_iter"),
-        (config_section(loaded, "models", "reorder"), "models.reorder", "half_life_orders blend_weight"),
+        (config_section(loaded, "models", "reorder"), "models.reorder", "half_life_orders"),
+        (
+            config_section(loaded, "models", "ranker"),
+            "models.ranker",
+            "max_iter max_depth step_size max_train_users history_candidate_k als_candidate_k "
+            "graph_candidate_k graph_anchor_items graph_neighbors_per_item",
+        ),
         (
             result["streaming"],
             "streaming",

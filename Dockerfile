@@ -1,4 +1,4 @@
-# Build a separate image with --target spark, api, ui, or browser.
+# Build a separate image with --target spark, api, browser, k8s-runner, or pipeline.
 
 FROM apache/spark:3.5.5-java17-python3@sha256:96dc2bada923824300e1ece564389258934655ba6f463d6daff8753ff0c639ce AS spark
 USER root
@@ -51,42 +51,6 @@ ENV PYTHONPATH=/workspace
 # The image is exercised with explicit test commands by the validation script.
 CMD ["python3", "-m", "pytest", "-q"]
 
-FROM python:3.14-slim@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170 AS ui
-
-ARG MODULE4D_UI_DEV=0
-ARG MODULE4_COMMIT
-LABEL org.opencontainers.image.source="https://github.com/PQHSGS/instacart-market-basket-analysis" \
-      org.opencontainers.image.revision=${MODULE4_COMMIT}
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PYTHONPATH=/app \
-    HOME=/tmp \
-    STREAMLIT_BROWSER_GATHER_USAGE_STATS=false
-
-WORKDIR /app
-COPY deploy/dashboard/requirements/ui.txt deploy/dashboard/requirements/ui-dev.txt ./
-RUN python -m pip install --no-cache-dir --disable-pip-version-check \
-      -r ui.txt \
-    && if [ "$MODULE4D_UI_DEV" = "1" ]; then \
-      python -m pip install --no-cache-dir --disable-pip-version-check -r ui-dev.txt; \
-    fi \
-    && python -m pip check \
-    && useradd --uid 10001 --create-home --shell /usr/sbin/nologin dashboard
-COPY scripts/k8s/write_python_environment.py /tmp/write-python-environment.py
-RUN python /tmp/write-python-environment.py
-
-COPY src/__init__.py ./src/__init__.py
-COPY src/module4/__init__.py ./src/module4/__init__.py
-COPY src/module4/dashboard/__init__.py ./src/module4/dashboard/__init__.py
-COPY src/module4/dashboard/schemas.py ./src/module4/dashboard/schemas.py
-COPY src/module4/dashboard/ui ./src/module4/dashboard/ui
-COPY src/module3/__init__.py src/module3/metrics.py ./src/module3/
-
-RUN chmod -R a+rX /app
-USER 10001:10001
-EXPOSE 8501
-CMD ["python", "-m", "streamlit", "run", "src/module4/dashboard/ui/app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
-
 FROM mcr.microsoft.com/playwright/python:v1.63.0-noble@sha256:72bd171a9ffc2b4b59532aaa6210e21014d07093120dc25528870c0b840da1f0 AS browser
 
 WORKDIR /opt/module4d-browser
@@ -97,7 +61,7 @@ COPY scripts/dashboard/browser_e2e.py ./module4d_browser_e2e.py
 USER pwuser
 ENTRYPOINT ["python", "module4d_browser_e2e.py"]
 
-# Bounded Kubernetes API runner. Keep the existing spark/api/ui/browser
+# Bounded Kubernetes API and Web Control Room runner. Keep the existing spark/api/browser
 # targets and their defaults unchanged. This target carries only Module 4
 # runtime sources, the Module 3 bundle contract imported by Module 4, the exact
 # files hashed by src.module4.cli.source_digest(), and the API readiness probe.
@@ -151,9 +115,8 @@ USER 10001:10001
 EXPOSE 8000
 CMD ["python3", "-c", "print('Kubernetes runner image; specify an explicit workload command')"]
 
-# B3 Spark pipeline image. It contains the existing module CLIs and the small
-# synthetic six-file fixture. Kubernetes runs Spark in local[2] inside a
-# dedicated Job; it does not create distributed Spark executors.
+# Spark pipeline image containing the module CLIs and synthetic fixture support.
+# Kubernetes executes jobs against the dedicated standalone spark-master/spark-worker cluster.
 FROM spark AS pipeline
 
 ARG MODULE4_COMMIT

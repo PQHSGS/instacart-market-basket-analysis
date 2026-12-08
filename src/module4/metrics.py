@@ -109,7 +109,9 @@ def _ranking_metrics_many(recommendations, truth, ks, catalog_size=None) -> dict
         F.lit(0.0),
         lambda acc, position: acc + 1.0 / F.log2(position + 1.0),
     )
-    evaluated = evaluated.withColumn("ranking", details).cache()
+    from pyspark import StorageLevel
+
+    evaluated = evaluated.withColumn("ranking", details).persist(StorageLevel.DISK_ONLY)
     summaries = evaluated.groupBy("k").agg(
         F.count("*").alias("evaluated_users"),
         F.avg("precision_at_k").alias("precision_at_k"),

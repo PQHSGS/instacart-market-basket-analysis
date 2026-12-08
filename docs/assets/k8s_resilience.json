@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "recorded_at_utc": "2026-12-07T17:03:34.637769+00:00",
+  "run_id": "e2e100000001",
+  "namespace": "it4931-k8s-e2e100000001",
+  "cluster_mode": "minikube_kubernetes_calico",
+  "spark_worker_auto_revive": {
+    "terminated_pod": "spark-worker-6cccb94b6b-mhnn5",
+    "replacement_pod": "spark-worker-6cccb94b6b-xkdd2",
+    "replacement_scheduled_seconds": 0.297,
+    "ready_seconds": 23.406,
+    "status": "revived_and_ready",
+    "spark_master_alive_workers_after": 3,
+    "spark_master_total_cores_after": 6,
+    "total_cluster_reregister_seconds": 25.672
+  },
+  "api_control_room_auto_revive": {
+    "terminated_pod": "module4d-api-76db564cb9-55xb2",
+    "replacement_pod": "module4d-api-76db564cb9-lzwn9",
+    "replacement_scheduled_seconds": 0.703,
+    "ready_seconds": 14.484,
+    "status": "revived_and_ready"
+  }
+}

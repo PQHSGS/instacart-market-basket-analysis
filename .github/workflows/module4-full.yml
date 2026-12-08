@@ -43,25 +43,7 @@ jobs:
           docker compose run --rm --use-aliases --no-deps --entrypoint python3 module4 \
             -m pytest -q \
             --ignore=tests/test_dashboard_api_mongo.py \
-            --ignore=tests/test_dashboard_batch_api_mongo.py \
-            --ignore=tests/test_dashboard_ui_app.py \
-            --ignore=tests/test_dashboard_ui_client.py \
-            --ignore=tests/test_dashboard_ui_evaluation.py 2>&1 | tee results/module4/acceptance-ci/tests.txt
-      - name: Run Streamlit UI regressions in the UI development image
-        run: |
-          image="instacart-module4d-ui-dev:module4-full-${GITHUB_RUN_ID}"
-          docker build --label com.codex.task=module4d-d3-release \
-            --build-arg MODULE4D_UI_DEV=1 -f Dockerfile --target ui -t "$image" .
-          docker run --rm \
-            --label com.codex.task=module4d-d3-release \
-            --label com.codex.resource=ui-regression-tests \
-            -v "$PWD:/workspace:ro" -w /workspace \
-            -e PYTHONPATH=/workspace -e PYTHONDONTWRITEBYTECODE=1 \
-            -e PYTEST_ADDOPTS="-p no:cacheprovider" "$image" \
-            python -m pytest -q \
-            tests/test_dashboard_ui_app.py \
-            tests/test_dashboard_ui_client.py \
-            tests/test_dashboard_ui_evaluation.py
+            --ignore=tests/test_dashboard_batch_api_mongo.py 2>&1 | tee results/module4/acceptance-ci/tests.txt
       - name: Run D1A/D1B API and isolated MongoDB tests
         run: |
           set -o pipefail
@@ -111,5 +93,3 @@ jobs:
         if: always()
         run: |
           docker compose down
-          docker image rm --force "instacart-module4d-ui-dev:module4-full-${GITHUB_RUN_ID}" \
-            >/dev/null 2>&1 || true

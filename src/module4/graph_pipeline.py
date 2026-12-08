@@ -6,7 +6,7 @@ import hashlib
 import json
 import time
 
-from ..common.spark import clear_job_group
+from ..common.spark import clear_job_group, hdfs_exists, materialize_disk
 from .config import Config
 from .graph import (
     build_edges,
@@ -31,7 +31,62 @@ def validate_directed_edges(edges) -> int:
         directed.unpersist(blocking=False)
 
 
-def run_graph(spark, tables, prior, config: Config, graph_version: str) -> dict:
+def _attach_catalog_and_neighbors(spark, config: Config, raw_metrics, edges, products):
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
+
+    catalog = products.select("product_id", "product_name", "aisle_id", "department_id")
+    aisles_path = config.root.rstrip("/") + "/curated/dimensions/aisles"
+    departments_path = config.root.rstrip("/") + "/curated/dimensions/departments"
+    if hdfs_exists(spark, aisles_path):
+        aisles = spark.read.parquet(aisles_path).select("aisle_id", "aisle")
+        catalog = catalog.join(F.broadcast(aisles), "aisle_id", "left")
+    if hdfs_exists(spark, departments_path):
+        departments = spark.read.parquet(departments_path).select("department_id", "department")
+        catalog = catalog.join(F.broadcast(departments), "department_id", "left")
+
+    nbr_win = Window.partitionBy("src").orderBy(F.desc("weight"), F.asc("dst"))
+    top_edges = (
+        directed_edges(edges)
+        .withColumn("_nrank", F.row_number().over(nbr_win))
+        .where(F.col("_nrank") <= 8)
+        .join(
+            F.broadcast(products.select(F.col("product_id").alias("dst"), F.col("product_name").alias("dst_name"))),
+            "dst",
+            "left",
+        )
+        .groupBy(F.col("src").alias("product_id"))
+        .agg(
+            F.sort_array(
+                F.collect_list(
+                    F.struct(
+                        (-F.col("weight")).alias("_neg_w"),
+                        F.col("dst").alias("product_id"),
+                        F.coalesce(F.col("dst_name"), F.concat(F.lit("Product #"), F.col("dst"))).alias("product_name"),
+                        F.col("weight").cast("long").alias("weight"),
+                    )
+                )
+            ).alias("_sorted_nbrs")
+        )
+        .select(
+            "product_id",
+            F.expr("transform(_sorted_nbrs, x -> named_struct('product_id', x.product_id, 'product_name', x.product_name, 'weight', x.weight))").alias(
+                "top_neighbors"
+            ),
+        )
+    )
+    empty_nbrs = F.array().cast("array<struct<product_id:int,product_name:string,weight:bigint>>")
+    return (
+        raw_metrics.select("product_id", "neighbor_count", "weighted_degree", "pagerank")
+        .join(F.broadcast(catalog), "product_id", "inner")
+        .join(top_edges, "product_id", "left")
+        .withColumn("top_neighbors", F.coalesce(F.col("top_neighbors"), empty_nbrs))
+    )
+
+
+def run_graph(
+    spark, tables, prior, config: Config, graph_version: str, *, retain_edges: bool = False
+) -> dict:
     """Build threshold sensitivity trials, PageRank centrality, and validated metrics."""
     from pyspark import StorageLevel
     from pyspark.sql import functions as F
@@ -141,8 +196,8 @@ def run_graph(spark, tables, prior, config: Config, graph_version: str) -> dict:
                     }
                 )
                 if threshold == config.graph_min_edge_weight:
-                    final_edges = edges
                     final_directed_count = validate_directed_edges(edges)
+                    final_edges = materialize_disk(edges)
                 else:
                     edges.unpersist(blocking=False)
             finally:
@@ -155,12 +210,14 @@ def run_graph(spark, tables, prior, config: Config, graph_version: str) -> dict:
         assert final_edges is not None and final_directed_count is not None
         cached.append(final_edges)
         spark.sparkContext.setJobGroup("module4.graph.final_metrics", "Module 4 final GraphFrames metrics", True)
-        raw_metrics = build_metrics(
-            vertices,
-            final_edges,
-            config.graph_reset_probability,
-            config.graph_max_iter,
-        ).persist(StorageLevel.DISK_ONLY)
+        raw_metrics = materialize_disk(
+            build_metrics(
+                vertices,
+                final_edges,
+                config.graph_reset_probability,
+                config.graph_max_iter,
+            )
+        )
         cached.append(raw_metrics)
         validation = validate_metrics(raw_metrics, final_edges, vertices)
         validation.update(
@@ -184,12 +241,11 @@ def run_graph(spark, tables, prior, config: Config, graph_version: str) -> dict:
                 "threshold_selection": "configured prior-only threshold; no official train signal used",
             }
         )
-        metrics = (
-            raw_metrics.select("product_id", "neighbor_count", "weighted_degree", "pagerank")
-            .join(F.broadcast(tables["products"].select("product_id", "product_name")), "product_id", "inner")
-            .persist(StorageLevel.DISK_ONLY)
+        metrics = materialize_disk(
+            _attach_catalog_and_neighbors(
+                spark, config, raw_metrics, final_edges, tables["products"]
+            )
         )
-        metrics.count()
         top20 = {
             metric: [
                 row.asDict()
@@ -199,6 +255,8 @@ def run_graph(spark, tables, prior, config: Config, graph_version: str) -> dict:
         }
         graph_runtime = round((time.perf_counter() - graph_started) * 1000, 3)
         retain_metrics = True
+        if retain_edges:
+            cached.remove(final_edges)
         return {
             "trials": trials,
             "validation": validation,
@@ -206,6 +264,7 @@ def run_graph(spark, tables, prior, config: Config, graph_version: str) -> dict:
             "graph_version": graph_version,
             "mongo": {"published": False, "skipped": True},
             "metrics": metrics,
+            **({"edges": final_edges} if retain_edges else {}),
             "duration_ms": round((time.perf_counter() - started) * 1000, 3),
             "graph_runtime_ms": graph_runtime,
         }

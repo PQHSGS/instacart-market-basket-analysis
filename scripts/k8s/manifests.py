@@ -37,11 +37,12 @@ BASE_DIRECTORY = REPOSITORY_ROOT / "deploy" / "k8s" / "base"
 PIPELINE_MANIFESTS = REPOSITORY_ROOT / "deploy" / "k8s" / "pipeline"
 MANAGED_MARKER = ".it4931-k8s-render-root"
 REQUIRED_SERVING_POLICIES = frozenset(
-    {"default-deny", "allow-dns-egress", "allow-api-to-mongo", "allow-ui-to-api", "allow-api-egress", "allow-ui-egress"}
+    {"default-deny", "allow-dns-egress", "allow-api-to-mongo", "allow-api-egress"}
 )
 PIPELINE_POLICY_NAMES = frozenset(
     {
-        "allow-pipeline-egress", "allow-pipeline-to-hdfs", "allow-pipeline-to-datanode",
+        "allow-pipeline-egress", "allow-spark-cluster", "allow-spark-worker",
+        "allow-pipeline-to-hdfs", "allow-pipeline-to-datanode",
         "allow-datanode-to-namenode", "allow-datanode-egress-to-namenode",
         "allow-kafka-controller-self", "allow-pipeline-to-kafka", "allow-pipeline-to-mongo",
         "allow-acceptance-api-egress", "allow-acceptance-to-api",
@@ -144,7 +145,6 @@ def render_overlay(
             "labels": [{"pairs": labels, "includeSelectors": False, "includeTemplates": True}],
             "patches": [
                 {"path": "api-config-patch.json", "target": {"version": "v1", "kind": "ConfigMap", "name": "module4d-api-config"}},
-                {"path": "ui-config-patch.json", "target": {"version": "v1", "kind": "ConfigMap", "name": "module4d-ui-config"}},
             ],
         },
         "namespace.json": {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": identity.namespace, "labels": labels}},
@@ -153,12 +153,6 @@ def render_overlay(
             "kind": "ConfigMap",
             "metadata": {"name": "module4d-api-config"},
             "data": {"MODULE4D_MONGO_DATABASE": demo_database(identity.run_id), "MODULE4D_TREND_SOURCE_NAMESPACES": trend_namespaces},
-        },
-        "ui-config-patch.json": {
-            "apiVersion": "v1",
-            "kind": "ConfigMap",
-            "metadata": {"name": "module4d-ui-config"},
-            "data": {"MODULE4D_TREND_SOURCE_NAMESPACES": trend_namespaces},
         },
     }
     for name, payload in files.items():
@@ -172,7 +166,6 @@ def _pin_serving_images(base_dir: Path, image_overrides: Mapping[str, str]) -> N
         for k, v in (
             (("StatefulSet", "module4d-mongo"), image_overrides.get("mongo")),
             (("Deployment", "module4d-api"), image_overrides.get("api_application_image")),
-            (("Deployment", "module4d-ui"), image_overrides.get("ui_application_image")),
         )
         if v
     }

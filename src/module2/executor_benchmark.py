@@ -219,6 +219,7 @@ def execute_plan(
     result = {
         "run_id": plan["run_id"],
         "status": "passed",
+        "execution_mode": plan.get("execution_mode", "local"),
         "execution_scope": plan["execution_scope"],
         "executor_scaling_claimed": False,
         "same_source_and_output_verified": True,
@@ -280,8 +281,8 @@ def run_worker(args: argparse.Namespace) -> int:
         report["environment"].update(
             **spark_conf_summary(spark),
             actual_master=spark.sparkContext.master,
-            execution_model="Spark local mode",
-            native_executor_scaling=False,
+            execution_model="Spark standalone" if args.execution_mode == "standalone" else "Spark local mode",
+            native_executor_scaling=args.execution_mode == "standalone",
         )
         tables = read_tables(spark, config)
         validation = validate(spark, config, tables)

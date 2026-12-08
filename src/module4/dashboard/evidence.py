@@ -745,3 +745,65 @@ def evidence_registry(root: str | Path) -> list[dict[str, Any]]:
             item.update(available=True, status="available", sha256=artifact.digest)
         registry.append(item)
     return registry
+
+
+def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
+    """Load verified live or archived Spark/Pandas benchmark JSON artifacts for the Control Room."""
+    base = Path(root).expanduser().resolve()
+    artifacts: dict[str, Any] = {}
+
+    def _safe_load(path: Path) -> Any | None:
+        if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+
+    for key, rel in (
+        ("pandas_vs_spark", "docs/assets/pandas_vs_spark.json"),
+        ("k8s_resilience", "docs/assets/k8s_resilience.json"),
+        ("archived_benchmarks", "docs/assets/current-hardening-2026-10-03.json"),
+        ("archived_analytics", "docs/assets/analytics.json"),
+        ("archived_evaluation", "docs/assets/evaluation.json"),
+    ):
+        loaded = _safe_load(base / rel)
+        if loaded is not None:
+            artifacts[key] = loaded
+
+    m2_dir = base / "results" / "module2"
+    if m2_dir.is_dir():
+        candidates = sorted(
+            [p for p in m2_dir.iterdir() if p.is_dir() and (p / "summary.json").is_file()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if candidates:
+            latest = candidates[0]
+            s = _safe_load(latest / "summary.json")
+            a = _safe_load(latest / "analytics.json")
+            if s is not None:
+                artifacts["live_module2_benchmarks"] = {"run_dir": latest.name, **s}
+            if a is not None:
+                artifacts["live_module2_analytics"] = {"run_dir": latest.name, **a}
+
+    m4_dir = base / "results" / "module4"
+    if m4_dir.is_dir():
+        candidates = sorted(
+            [p for p in m4_dir.iterdir() if p.is_dir() and (p / "evaluation.json").is_file()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if candidates:
+            latest = candidates[0]
+            ev = _safe_load(latest / "evaluation.json")
+            re_ev = _safe_load(latest / "reorder_evaluation.json")
+            rk = _safe_load(latest / "ranker_summary.json")
+            if ev is not None:
+                artifacts["live_module4_evaluation"] = {"run_dir": latest.name, **ev}
+            if re_ev is not None:
+                artifacts["live_module4_reorder_evaluation"] = {"run_dir": latest.name, **re_ev}
+            if rk is not None:
+                artifacts["live_module4_ranker_summary"] = {"run_dir": latest.name, **rk}
+
+    return artifacts

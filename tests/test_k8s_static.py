@@ -72,7 +72,7 @@ class K8sStaticTests(unittest.TestCase):
         validate_network_policy_inventory(base_policies)
         with self.assertRaises(PipelineError):
             validate_network_policy_inventory(base_policies[:-1])
-        self.assertEqual(len(REQUIRED_SERVING_POLICIES), 6)
+        self.assertEqual(len(REQUIRED_SERVING_POLICIES), 4)
 
     def test_api_readiness_uri_identity_and_index_checks(self):
         with self.assertRaises(RuntimeError):

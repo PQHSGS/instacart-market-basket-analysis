@@ -7,7 +7,6 @@ import math
 import re
 
 from .baselines import (  # noqa: F401
-    blend_replenishment_and_als,
     global_popularity,
     personal_frequency,
     popularity_products,
