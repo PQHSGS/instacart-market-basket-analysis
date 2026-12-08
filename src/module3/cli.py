@@ -138,8 +138,20 @@ def main(argv=None):
     parser.add_argument(
         "--feed",
         type=Path,
-        default=Path("data/synthesized/module3_dev"),
-        help="Bounded Module 1 feed used by benchmark producer orchestration",
+        default=Path("data/synthesized/latest"),
+        help="Module 1 feed used by benchmark producer orchestration",
+    )
+    parser.add_argument(
+        "--max-offsets-per-trigger",
+        type=int,
+        default=None,
+        help="Maximum Kafka records processed per micro-batch trigger",
+    )
+    parser.add_argument(
+        "--state-store-provider",
+        choices=("rocksdb", "hdfs"),
+        default=None,
+        help="Spark Structured Streaming state store backend",
     )
     parser.add_argument(
         "--benchmark-events",
@@ -180,6 +192,8 @@ def main(argv=None):
         "topic": args.topic,
         "starting_offsets": args.starting_offsets,
         "fail_on_data_loss": args.fail_on_data_loss,
+        "max_offsets_per_trigger": args.max_offsets_per_trigger,
+        "state_store_provider": args.state_store_provider,
         "window_short": args.window_short,
         "window_long": args.window_long,
         "slide": args.slide,
@@ -196,7 +210,7 @@ def main(argv=None):
         "trend_source_namespace": args.trend_source_namespace,
         "trend_source_scope": args.trend_source_scope,
     }
-    config = Config.environment(**{name: value for name, value in config_options.items() if value is not None})
+    config = Config.from_pipeline_config(**{name: value for name, value in config_options.items() if value is not None})
 
     run_id = args.run_id or new_run_id()
     try:

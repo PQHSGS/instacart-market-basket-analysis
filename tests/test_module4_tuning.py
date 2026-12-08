@@ -18,12 +18,12 @@ def test_trial_grid_preserves_order_parameters_and_prefixes(tmp_path, monkeypatc
     monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     grid = tuning._trial_grid()
     assert [(p.rank, p.reg_param, p.alpha, p.max_iter, p.strength_col) for p in grid] == [
-        (32, 0.1, 10.0, 10, "strength_raw"),
+        (32, 0.1, 10.0, 10, "strength_log"),
         (16, 0.01, 10.0, 5, "strength_raw"),
-        (16, 0.05, 10.0, 10, "strength_raw"),
-        (32, 0.05, 10.0, 10, "strength_raw"),
-        (32, 0.1, 40.0, 10, "strength_raw"),
-        (64, 0.1, 10.0, 10, "strength_raw"),
+        (16, 0.05, 10.0, 10, "strength_log"),
+        (32, 0.05, 10.0, 10, "strength_log"),
+        (32, 0.1, 40.0, 10, "strength_log"),
+        (64, 0.1, 10.0, 10, "strength_log"),
         (16, 0.1, 10.0, 15, "strength_log"),
         (32, 0.05, 40.0, 10, "strength_log"),
         (64, 0.1, 40.0, 10, "strength_log"),
@@ -39,10 +39,10 @@ def test_yaml_trial_is_first_and_duplicate_candidates_are_removed(tmp_path, monk
     monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/pipeline.yaml").write_text(
-        "models:\n  als:\n    rank: 16\n    max_iter: 5\n    reg_param: 0.01\n    alpha: 10\n"
+        "models:\n  als:\n    rank: 16\n    max_iter: 5\n    reg_param: 0.01\n    alpha: 10\n    strength_col: strength_raw\n"
     )
     grid = tuning._trial_grid()
-    assert grid[0] == ALSParams(rank=16, max_iter=5, reg_param=0.01)
+    assert grid[0] == ALSParams(rank=16, max_iter=5, reg_param=0.01, strength_col="strength_raw")
     assert len(grid) == 11
     assert len({tuple(asdict(params).items()) for params in grid}) == 11
     assert grid[1] == ALSParams(rank=16, reg_param=0.05)
@@ -173,8 +173,8 @@ def test_tuning_selects_full_holdout_winner_and_preserves_evidence_and_cleanup(e
     experiment.builds.assert_called_once_with(experiment.split["training"])
     experiment.sampling.assert_called_once_with(experiment.truth, 2, 7)
     assert experiment.fit.call_args_list == [
-        call(experiment.pilot_training, params, 7, 4, validate_interactions=False) for params in experiment.params
-    ] + [call(experiment.training, experiment.params[index], 7, 4, validate_interactions=False) for index in (2, 1, 3)]
+        call(experiment.pilot_training, params, 7, 8, validate_interactions=False) for params in experiment.params
+    ] + [call(experiment.training, experiment.params[index], 7, 8, validate_interactions=False) for index in (2, 1, 3)]
     context = experiment.pilot_training.sparkSession.sparkContext
     assert [args.args[0] for args in context.setJobGroup.call_args_list] == [
         "module4.als.pilot_baseline", *[f"module4.als.pilot.{i}" for i in range(1, 5)],

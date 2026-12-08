@@ -8,7 +8,6 @@ import json
 from pathlib import Path
 import random
 import re
-import threading
 from typing import Any, Callable, Literal
 import uuid
 
@@ -134,8 +133,6 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.api_config = config or ApiConfig.from_environment()
-        app.state.stream_cursor_lock = threading.Lock()
-        app.state.stream_cursor = None
         app.state.parallel_benchmark_runner = ParallelBenchmarkRunner(
             app.state.api_config.application_root,
             spark_master=app.state.api_config.spark_master,
@@ -498,18 +495,43 @@ def create_app(
         from kafka import KafkaProducer
 
         now_utc = datetime.now(timezone.utc)
-        rng = random.Random(int(now_utc.timestamp()))
+        rng = random.Random(int(now_utc.timestamp() * 1000))
         try:
             pointer = request.app.state.database["module4_snapshot_readiness"].find_one(
                 {"_id": "active"}, max_time_ms=2_000
             )
+            sm_doc = request.app.state.database["streaming_metrics"].find_one(
+                {"_id": settings.trend_source_namespaces[0]},
+                projection={"_id": 0, "event_time_watermark": 1},
+                max_time_ms=2_000,
+            )
+            active_wm: datetime | None = None
+            raw_wm = sm_doc.get("event_time_watermark") if isinstance(sm_doc, dict) else None
+            if isinstance(raw_wm, str) and raw_wm.strip():
+                try:
+                    active_wm = _parse_event_time(raw_wm.strip())
+                except ValueError:
+                    active_wm = None
             graph_ver = pointer.get("graph_version") if isinstance(pointer, dict) else None
+            model_ver = pointer.get("model_version") if isinstance(pointer, dict) else None
             g_query = {"graph_version": graph_ver} if graph_ver else {}
             top_docs = list(
                 request.app.state.database["product_graph_metrics"]
-                .find(g_query, projection={"_id": 0, "product_id": 1, "aisle_id": 1, "department_id": 1}, max_time_ms=2_000)
+                .find(
+                    g_query,
+                    projection={"_id": 0, "product_id": 1, "aisle_id": 1, "department_id": 1, "pagerank": 1},
+                    max_time_ms=2_000,
+                )
                 .sort([("pagerank", -1)])
-                .limit(20)
+                .limit(100)
+            )
+            u_query: dict[str, Any] = {"als_rank": 1}
+            if model_ver:
+                u_query["model_version"] = model_ver
+            user_docs = list(
+                request.app.state.database["user_recommendations"]
+                .find(u_query, projection={"_id": 0, "user_id": 1}, max_time_ms=2_000)
+                .limit(500)
             )
             focus_tuple = None
             if focus_product_id is not None:
@@ -540,63 +562,50 @@ def create_app(
             )
             for d in top_docs
         ]
+        weights = [max(0.05, float(d.get("pagerank") or 0.1)) for d in top_docs]
+        cohort_users = [int(d["user_id"]) for d in user_docs if d.get("user_id") is not None] or list(range(1000, 1250))
 
-        with request.app.state.stream_cursor_lock:
-            prev_cursor = request.app.state.stream_cursor
-            if prev_cursor is None:
-                try:
-                    latest = (
-                        request.app.state.database["realtime_trending_windows"]
-                        .find(
-                            {"source_namespace": settings.trend_source_namespaces[0]},
-                            projection={"_id": 0, "window_end": 1},
-                            max_time_ms=2_000,
-                        )
-                        .sort([("window_end", -1)])
-                        .limit(1)
-                    )
-                    docs = list(latest)
-                    if docs and isinstance(docs[0].get("window_end"), datetime):
-                        prev_cursor = docs[0]["window_end"]
-                except Exception:
-                    prev_cursor = None
-            if prev_cursor is not None and prev_cursor.tzinfo is None:
-                prev_cursor = prev_cursor.replace(tzinfo=timezone.utc)
-            slot = max(now_utc, prev_cursor + timedelta(seconds=60)) if prev_cursor else now_utc
-            slot_sec = ((int(slot.timestamp()) + 14) // 15) * 15
-            slot = datetime.fromtimestamp(slot_sec, tz=timezone.utc)
-            request.app.state.stream_cursor = slot
-
+        # True wall-clock event times (<= now_utc): 75% land in the just-closing window
+        # [now - 45s .. now - 31s], while 25% stamp at now_utc to advance Spark's 30s
+        # watermark naturally without ever drifting timestamps into the future.
         late_within = 0
         late_beyond = 0
         dup_count = 0
         events: list[dict[str, Any]] = []
         batch_tag = uuid.uuid4().hex[:8]
         for idx in range(count):
-            if focus_tuple is not None and (scenario == "burst_banana_organic" and idx % 5 != 0):
+            if focus_tuple is not None and scenario == "peak_hour_rush" and idx % 5 != 0:
                 pid, aisle_id, dept_id = focus_tuple
-            elif scenario == "burst_banana_organic" and idx % 4 != 0:
-                pid, aisle_id, dept_id = catalog[idx % min(3, len(catalog))]
+            elif scenario == "peak_hour_rush" and catalog and idx % 4 != 0:
+                pid, aisle_id, dept_id = catalog[idx % min(8, len(catalog))]
+            elif catalog:
+                pid, aisle_id, dept_id = rng.choices(catalog, weights=weights, k=1)[0]
             else:
-                pid, aisle_id, dept_id = rng.choice(catalog or [focus_tuple])
+                pid, aisle_id, dept_id = focus_tuple
             if scenario == "out_of_order_late":
                 if idx % 5 == 0:
-                    # Strictly behind Spark's established watermark so late drop counter increments deterministically.
-                    ev_dt = (prev_cursor - timedelta(seconds=15)) if prev_cursor else (slot - timedelta(seconds=60))
+                    # Strictly behind Spark's active watermark even across idle pauses (never future-dated).
+                    beyond_anchor = (
+                        min(now_utc - timedelta(seconds=75), active_wm - timedelta(seconds=15))
+                        if active_wm is not None
+                        else (now_utc - timedelta(seconds=150))
+                    )
+                    ev_dt = beyond_anchor - timedelta(seconds=(idx % 15))
                     late_beyond += 1
-                elif idx % 2 == 0:
-                    ev_dt = slot - timedelta(seconds=10)
+                elif idx % 5 == 1:
+                    # Late but within the 30s watermark (now - 18s).
+                    ev_dt = now_utc - timedelta(seconds=18)
                     late_within += 1
                 else:
-                    ev_dt = slot + timedelta(seconds=25)
-            elif idx < int(count * 0.7):
-                ev_dt = slot - timedelta(seconds=16 + (idx % 12))
+                    ev_dt = now_utc - timedelta(seconds=idx % 5)
+            elif idx < int(count * 0.75):
+                ev_dt = now_utc - timedelta(seconds=31 + (idx % 14))
             else:
-                ev_dt = slot + timedelta(seconds=25 + (idx % 5))
+                ev_dt = now_utc - timedelta(seconds=idx % 3)
             ev = {
                 "event_id": f"cr-{batch_tag}-{idx}",
                 "order_id": 9_000_000 + (idx // 4),
-                "user_id": 1000 + (idx % 120),
+                "user_id": cohort_users[idx % len(cohort_users)],
                 "product_id": pid,
                 "add_to_cart_order": (idx % 6) + 1,
                 "reordered": idx % 2 == 0,
@@ -674,9 +683,6 @@ def create_app(
         user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
         source_namespace: str | None = Query(None, min_length=1, max_length=256),
         mode: Literal["hybrid", "batch_only"] = Query("hybrid"),
-        w_model: float = Query(0.50, ge=0.0, le=1.0),
-        w_graph: float = Query(0.20, ge=0.0, le=1.0),
-        w_trend: float = Query(0.30, ge=0.0, le=1.0),
     ) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config
         namespace = source_namespace or settings.trend_source_namespaces[0]
@@ -686,9 +692,6 @@ def create_app(
             request.app.state.database,
             user_id=user_id,
             source_namespace=namespace,
-            w_model=w_model,
-            w_graph=w_graph,
-            w_trend=w_trend,
             mode=mode,
             application_root=settings.application_root,
             max_time_ms=settings.max_time_ms,

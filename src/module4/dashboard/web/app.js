@@ -81,9 +81,11 @@
         document.querySelectorAll(".tab-panel").forEach((panel) => {
           panel.classList.toggle("active", panel.id === `tab-${target}`);
         });
-        if (target === "streaming") refreshStreaming();
+        if (target === "streaming") {
+          refreshStreaming();
+          refreshClusterStatus();
+        }
         if (target === "serving") serveHybridUser();
-        if (target === "resilience") refreshClusterStatus();
       });
     });
   }
@@ -163,9 +165,11 @@
     const totalTasks = groups.reduce((acc, g) => acc + Number(g.tasks || 0), 0);
     const failedTasks = groups.reduce((acc, g) => acc + Number(g.failed_task_attempts || 0), 0);
     const totalInput = groups.reduce((acc, g) => acc + Number(g.input_bytes || 0), 0);
+    const totalShuffle = groups.reduce((acc, g) => acc + Number(g.shuffle_read_bytes || 0), 0);
+    const m4Tag = m4Spark.run_dir ? `${m4Spark.run_dir}: ` : "";
     $("kpi-stability").textContent = totalTasks ? `${failedTasks} Fails` : "0 Fails";
     $("kpi-stability-sub").textContent = totalTasks
-      ? `${fmtNum(totalTasks)} tasks · ${fmtBytes(totalInput)} scanned (DISK_ONLY spill)`
+      ? `${m4Tag}${fmtNum(totalTasks)} tasks · ${fmtBytes(totalInput)} read · ${fmtBytes(totalShuffle)} shuffle (DISK_ONLY)`
       : "1g Spark executors verified";
 
     if (bench.run_dir) $("m2-run-tag").textContent = `Run: ${bench.run_dir}`;
@@ -227,6 +231,40 @@
           </tbody>
         </table>`
       : `<p class="muted">No Spark Catalyst benchmark summary found.</p>`;
+
+    const stageWrap = $("spark-stages-wrap");
+    if (stageWrap) {
+      const stageCatalog = [
+        ["module4.input_validation", "HDFS Parquet Scan & Split Validation"],
+        ["module4.als.final", "Distributed Matrix Factorization (8 Blocks)"],
+        ["module4.ranker", "Distributed Feature Join & Candidate Materialization"],
+        ["module4.graph.raw_edges", "Basket Co-Occurrence Pair Expansion"],
+        ["module4.graph.final_metrics", "GraphFrames Iterative PageRank (49,688 Nodes)"],
+        ["module4.mongo.recommendations", "Atomic Staging-Swap Export (Batch Views)"],
+        ["module4.mongo.graph", "Atomic Staging-Swap Export (Graph Nodes)"],
+      ];
+      const stageRows = stageCatalog
+        .filter(([k]) => m4Spark[k] && typeof m4Spark[k] === "object")
+        .map(([k, label]) => [label, m4Spark[k]]);
+      const head = $("spark-stages-heading");
+      if (head && m4Spark.run_dir) {
+        head.textContent = `Distributed Spark Job Execution Telemetry (Run: ${m4Spark.run_dir} · 1 GiB Executors)`;
+      }
+      stageWrap.innerHTML = stageRows.length
+        ? `<table>
+            <thead><tr><th>Distributed Spark Stage</th><th>Tasks (Fails)</th><th>Input Read</th><th>Shuffle R / W</th><th>Executor Time</th></tr></thead>
+            <tbody>${stageRows.map(([label, g]) => `
+              <tr>
+                <td>${esc(label)}</td>
+                <td>${fmtNum(g.tasks)} (<strong>${fmtNum(g.failed_task_attempts || 0)}</strong>)</td>
+                <td>${fmtBytes(g.input_bytes || 0)}</td>
+                <td>${fmtBytes(g.shuffle_read_bytes || 0)} / ${fmtBytes(g.shuffle_write_bytes || 0)}</td>
+                <td><strong>${(Number(g.executor_run_time_ms || 0) / 1000).toFixed(1)}s</strong></td>
+              </tr>`).join("")}
+            </tbody>
+          </table>`
+        : `<p class="muted">No distributed Spark stage event metrics loaded yet.</p>`;
+    }
   }
 
   function renderParallelBox(data) {
@@ -247,7 +285,7 @@
       const pdA = archived.pandas || {};
       const spA = archived.spark || {};
       box.innerHTML = `
-        <p class="muted">Verified container baseline (<code>--memory 2g --memory-swap 2g</code> on ${fmtNum(archived.input_rows || 6024719)} rows) — click <strong>▶ Run Live Parallel Benchmark</strong> above to race live on <strong>32.43M prior + 3.42M orders</strong>:</p>
+        <p class="muted">Archived container baseline (<code>--memory 2g --memory-swap 2g</code> on ${fmtNum(archived.input_rows || 6024719)} rows, 38K cohort) — click <strong>▶ Run Live Parallel Benchmark</strong> above to race live on the full <strong>32.43M prior + 3.42M orders</strong> dataset (Pandas 2.0 GiB RSS vs Spark 512m Driver + 2×768m Executors):</p>
         <div class="replay-track">
           <div class="replay-head"><span>Single-Node Pandas (${lim} MiB)</span><strong style="color:var(--danger)">OOMKilled (exit ${pdA.exit_code ?? 137}) @ ${Number(pdA.wall_seconds || 0).toFixed(2)}s</strong></div>
           <div class="replay-bar"><div class="replay-fill crash" style="width:100%"></div></div>
@@ -264,7 +302,7 @@
     const spPct = Math.min(100, (Number(sp.peak_rss_mib || 0) / lim) * 100);
     const statusBadge = (eng, isSpark) => {
       if (eng.status === "crashed") return `<strong style="color:var(--danger)">CRASHED (exit ${eng.exit_code}) @ ${eng.elapsed_seconds.toFixed(2)}s · Peak ${fmtNum(eng.peak_rss_mib, 0)} MiB RSS</strong>`;
-      if (eng.status === "completed") return `<strong style="color:var(--ok)">COMPLETED @ ${eng.elapsed_seconds.toFixed(2)}s${isSpark ? " (1g Driver + 1g Executor)" : ""}</strong>`;
+      if (eng.status === "completed") return `<strong style="color:var(--ok)">COMPLETED @ ${eng.elapsed_seconds.toFixed(2)}s${isSpark ? " (512m Driver + 2×768m Executors)" : ""}</strong>`;
       if (eng.status === "running") return `<strong style="color:var(--accent)">RUNNING ${eng.elapsed_seconds.toFixed(1)}s · ${fmtNum(eng.current_rss_mib, 0)} MiB ${isSpark ? "Driver JVM" : "RSS"}</strong>`;
       return `<span class="muted">${esc(eng.status)}</span>`;
     };
@@ -277,7 +315,7 @@
           <div id="bench-pd-stage" class="replay-stage"></div>
         </div>
         <div class="replay-track">
-          <div class="replay-head"><span>Distributed Spark (${esc(data.spark_master)} · 1g Driver + 1g Executor)</span><span id="bench-sp-badge"></span></div>
+          <div class="replay-head"><span>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×768m Executors)</span><span id="bench-sp-badge"></span></div>
           <div class="replay-bar"><div id="bench-sp-fill" class="replay-fill spark"></div></div>
           <div id="bench-sp-stage" class="replay-stage"></div>
         </div>
@@ -396,6 +434,33 @@
       if (bulk) chunks.push(`<strong>${fmtNum(bulk.median_proc_eps, 0)} ev/s</strong> uncapped bulk burst (${fmtNum(bulk.median_trigger_ms, 0)} ms)`);
       parts.push(`<strong>Controlled Benchmark:</strong> ${chunks.join(" · ")}`);
     }
+    const kr = state.benchmarks?.artifacts?.k8s_resilience;
+    if (kr?.spark_worker_auto_revive) {
+      const sw = kr.spark_worker_auto_revive;
+      const ap = kr.api_control_room_auto_revive || {};
+      const timeline = (target, item, extra) => {
+        if (Array.isArray(item.phase_timeline) && item.phase_timeline.length) {
+          return item.phase_timeline.map((p) => `<tr><td>${esc(target)}</td><td><code>+${Number(p.t_seconds).toFixed(2)}s</code></td><td><strong>${esc(p.phase)}</strong></td><td><code>${esc(p.pod || "")}</code></td><td>${esc(p.detail || "")}</td></tr>`).join("");
+        }
+        const rows = [
+          ["0.00s", "Killed", item.terminated_pod, "kubectl delete pod --force"],
+          [`+${Number(item.replacement_scheduled_seconds || 0).toFixed(2)}s`, "Scheduled", item.replacement_pod, "ReplicaSet spawns replacement pod"],
+          [`+${Number(item.ready_seconds || 0).toFixed(2)}s`, "Ready", item.replacement_pod, "ReadinessProbe passed"],
+        ];
+        if (extra) rows.push(extra);
+        return rows.map((r) => `<tr><td>${esc(target)}</td><td><code>${r[0]}</code></td><td><strong>${r[1]}</strong></td><td><code>${esc(r[2] || "—")}</code></td><td>${esc(r[3])}</td></tr>`).join("");
+      };
+      const workerExtra = sw.total_cluster_reregister_seconds != null
+        ? [`+${Number(sw.total_cluster_reregister_seconds).toFixed(2)}s`, "Registered", sw.replacement_pod, `Spark Master ALIVE (${sw.spark_master_alive_workers_after} workers, ${sw.spark_master_total_cores_after} cores)`]
+        : null;
+      parts.push(`
+        <strong>K8s Auto-Heal Phase Timeline (${esc(kr.cluster_mode)} · run <code>${esc(kr.run_id)}</code>):</strong>
+        <table style="margin-top:0.4rem">
+          <thead><tr><th>Target</th><th>Elapsed</th><th>Phase</th><th>Pod</th><th>Observed Event</th></tr></thead>
+          <tbody>${timeline("spark-worker", sw, workerExtra)}${ap.terminated_pod ? timeline("module4d-api", ap, null) : ""}</tbody>
+        </table>
+      `);
+    }
     wrap.innerHTML = parts.join("<br/>") || "Stress summary loaded.";
   }
 
@@ -404,9 +469,9 @@
     if (!ns || state.streamInFlight) return;
     state.streamInFlight = true;
     try {
-      const [m, futureIso] = [
+      const [m, nowIso] = [
         await apiGet(`/api/v1/streaming/metrics?source_namespace=${encodeURIComponent(ns)}`),
-        new Date(Date.now() + 86_400_000).toISOString(),
+        new Date().toISOString(),
       ];
       const snap = m.metrics || {};
       const pol = snap.policy || {};
@@ -421,8 +486,8 @@
         : "Awaiting";
       $("stm-rate-sub").textContent = m.available
         ? (procRate > 0
-            ? `Batch #${snap.batch_id} · In ${fmtNum(inputRate, 1)} ev/s · ${pol.watermark || "20s"} WM`
-            : `Idle @ Batch #${snap.batch_id} · Last active Batch #${lastExec?.batch_id ?? snap.batch_id} (${fmtNum(lastExec?.input_rows || 0)} rows) · ${pol.watermark || "20s"} WM`)
+            ? `Batch #${snap.batch_id} · In ${fmtNum(inputRate, 1)} ev/s · ${pol.watermark || "30s"} WM`
+            : `Idle @ Batch #${snap.batch_id} · Last active Batch #${lastExec?.batch_id ?? snap.batch_id} (${fmtNum(lastExec?.input_rows || 0)} rows) · ${pol.watermark || "30s"} WM`)
         : "Waiting for first micro-batch";
 
       const dedupTot = Number(tot.dedup_dropped_rows ?? snap.dedup_dropped_rows ?? 0);
@@ -437,8 +502,8 @@
       const wmText = snap.event_time_watermark ? new Date(snap.event_time_watermark).toLocaleTimeString() : "Priming";
       $("stm-wm-val").textContent = m.available ? wmText : "—";
       $("stm-wm-sub").textContent = m.available
-        ? `Active state: ${fmtNum(snap.state_rows_total)} rows (${fmtBytes(snap.state_memory_bytes)}) · ${fmtNum(tot.bundles_created ?? snap.bundles_created)} bundles`
-        : "Bounded Spark state store";
+        ? `RocksDB state: ${fmtNum(snap.state_rows_total)} rows (${fmtBytes(snap.state_memory_bytes)}) · ${fmtNum(tot.bundles_created ?? snap.bundles_created)} bundles`
+        : "Bounded Spark RocksDB state store";
 
       const ioLat = snap.ingestion_to_output_latency || {};
       const trigMs = snap.trigger_execution_ms ?? lastExec?.trigger_ms;
@@ -451,15 +516,15 @@
       } else if (ioLat.status === "measured") {
         $("stm-updated").textContent = `addBatch: ${fmtNum(addMs)} ms · Window finalized (${ioLat.sample_count} rows across pause)`;
       } else {
-        $("stm-updated").textContent = `addBatch: ${fmtNum(addMs)} ms · Window open (awaiting ${pol.watermark || "20s"} watermark)`;
+        $("stm-updated").textContent = `addBatch: ${fmtNum(addMs)} ms · Window open (awaiting ${pol.watermark || "30s"} watermark)`;
       }
 
       $("stream-spark-pill").textContent = recent.length
-        ? `${recent.length} active batch(es) · Window ${pol.window_short || "15s"}/${pol.window_long || "30s"}`
+        ? `${recent.length} active batch(es) · Window ${pol.window_short || "30s"}/${pol.window_long || "120s"}`
         : `Batch #${snap.batch_id ?? 0} (idle)`;
       renderStreamSparkline(recent);
 
-      const trends = await apiGet(`/api/v1/trends?source_namespace=${encodeURIComponent(ns)}&as_of_event_time=${encodeURIComponent(futureIso)}`);
+      const trends = await apiGet(`/api/v1/trends?source_namespace=${encodeURIComponent(ns)}&as_of_event_time=${encodeURIComponent(nowIso)}`);
       if (trends.available && trends.items?.length) {
         const hashShort = trends.content_sha256 ? ` · SHA ${trends.content_sha256.slice(0, 8)}` : "";
         $("trend-window-pill").textContent = `Window end ${new Date(trends.window_end).toLocaleTimeString()}${hashShort}`;
@@ -492,19 +557,22 @@
     }
   }
 
-  async function dispatchStreamScenario(scenario) {
+  async function dispatchStreamScenario(scenario, count = 600) {
     const log = $("stream-dispatch-log");
-    log.textContent = `Dispatching ${scenario} events to Kafka…`;
+    log.textContent = `Dispatching ${fmtNum(count)} ${scenario} events to Kafka…`;
     try {
       const data = await apiRequest("/api/v1/stream/trigger", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scenario, count: 600 }),
+        body: JSON.stringify({ scenario, count: Number(count) || 600 }),
       });
       state.lastDispatchedText = `${fmtNum(data.events_sent)} sent`;
       state.lastDispatchedSub = `${data.beyond_watermark_events} past-WM · ${data.within_watermark_events} late-OK · ${data.duplicate_events} dups`;
-      log.textContent = `Dispatched ${data.events_sent} events (${data.beyond_watermark_events} past-watermark, ${data.within_watermark_events} in-watermark, ${data.duplicate_events} duplicates) to ${data.topic} at ${new Date(data.dispatched_at).toLocaleTimeString()}.`;
-      [2500, 5500, 9000, 14000].forEach((ms) => setTimeout(refreshStreaming, ms));
+      log.textContent = `Dispatched ${fmtNum(data.events_sent)} events (${data.beyond_watermark_events} past-watermark, ${data.within_watermark_events} in-watermark, ${data.duplicate_events} duplicates) to ${data.topic} at ${new Date(data.dispatched_at).toLocaleTimeString()}.`;
+      [2500, 6000, 10000, 15000].forEach((ms) => setTimeout(() => {
+        refreshStreaming();
+        refreshClusterStatus();
+      }, ms));
     } catch (err) {
       log.textContent = `Scenario trigger: ${err.message}`;
     }
@@ -543,18 +611,18 @@
       if (graphBuyBtn) {
         graphBuyBtn.classList.remove("hidden");
         graphBuyBtn.disabled = false;
-        graphBuyBtn.textContent = "Buy \u2192 Kafka (+200)";
+        graphBuyBtn.textContent = "Stream +200 \u2192 Kafka";
       }
       drawRadialGraph(data);
     } catch {
       $("graph-focus-title").textContent = `${fallbackName ? `${fallbackName} (#${productId})` : `Product #${productId}`}: below Top-N graph degree cutoff`;
-      $("graph-metrics-pill").textContent = "Tail item";
+      $("graph-metrics-pill").textContent = "Tail node";
       if (graphBuyBtn) {
         graphBuyBtn.classList.remove("hidden");
         graphBuyBtn.disabled = false;
-        graphBuyBtn.textContent = "Buy \u2192 Kafka (+200)";
+        graphBuyBtn.textContent = "Stream +200 \u2192 Kafka";
       }
-      $("graph-svg-wrap").innerHTML = `<p class="muted" style="padding:1rem;text-align:center">Tail item outside Top-N co-purchase graph hub index.<br/>Click any hub product or orange <strong>LIVE KAFKA SURGE</strong> card to inspect edges.</p>`;
+      $("graph-svg-wrap").innerHTML = `<p class="muted" style="padding:1rem;text-align:center">Tail product node below graph co-occurrence degree cutoff.<br/>Click any connected node or <strong>SPEED LAYER (KAFKA)</strong> item to inspect edges.</p>`;
       $("graph-neighbors-list").innerHTML = "";
     }
   }
@@ -617,14 +685,14 @@
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          scenario: "burst_banana_organic",
+          scenario: "peak_hour_rush",
           count: 200,
           focus_product_id: productId,
         }),
       });
       $("serving-speed-strip").innerHTML = `
-        <span><span class="metric-hi">Kafka Dispatched: ${res.events_sent} purchase events</span> for <strong>${esc(productName)}</strong> (#${productId})</span>
-        <span>Spark Streaming updates <code>realtime_trending_windows</code> in ~10s &rarr; Module 4C re-ranks naturally</span>
+        <span><span class="metric-hi">Kafka Dispatched: ${res.events_sent} stream events</span> for <strong>${esc(productName)}</strong> (#${productId})</span>
+        <span>Spark Streaming updates <code>realtime_trending_windows</code> (~10s) &rarr; Lambda serving view refreshes live</span>
       `;
       state.activeProductId = productId;
       state.activeProductName = productName;
@@ -637,15 +705,17 @@
     } finally {
       if (cardBtn) {
         cardBtn.disabled = false;
-        cardBtn.textContent = "Buy \u2192 Kafka (+200)";
+        cardBtn.textContent = "Stream +200 \u2192 Kafka";
       }
     }
   }
 
-  async function serveHybridUser() {
-    const uid = Number($("shopper-select").value);
+  async function serveHybridUser(explicitUid = null) {
+    const uid = Number(explicitUid || $("shopper-select").value);
     const mode = $("serve-mode")?.value || "hybrid";
     if (!uid || state.hybridInFlight) return;
+    const inp = $("shopper-id-input");
+    if (inp) inp.value = String(uid);
     state.hybridInFlight = true;
     const ns = $("stream-namespace").value || state.catalog?.trend_namespaces?.[0] || "default";
     const list = $("hybrid-recs-list");
@@ -662,13 +732,10 @@
       const tPill = $("hybrid-trend-pill");
       if (tPill) {
         tPill.textContent = mode === "batch_only"
-          ? "Mode: Offline Batch + Graph Only"
-          : (data.trend_available ? `Kafka Surge Active (${new Date(data.trend_window_end).toLocaleTimeString()})` : "Kafka Surge: Idle");
+          ? "Mode: Batch + Graph Views Only"
+          : (data.trend_available ? `Speed Layer Active (${new Date(data.trend_window_end).toLocaleTimeString()})` : "Speed Layer: Idle");
       }
 
-      const wm = data.weights?.model ?? 0.5;
-      const wg = data.weights?.graph ?? 0.2;
-      const wt = data.weights?.trend ?? 0.3;
       const liftedCount = mode === "hybrid"
         ? data.items.filter((it) => baselineRanks[it.product_id] != null && baselineRanks[it.product_id] > it.rank).length
         : 0;
@@ -676,15 +743,20 @@
         ? data.items.filter((it) => !it.from_model && it.from_trend).length
         : 0;
       const liftSummary = mode === "hybrid" && data.trend_available
-        ? ` · Kafka Impact: <strong>${liftedCount} climbed</strong>, <strong>${newFromKafkaCount} new in Top-20</strong>`
+        ? ` · Speed Delta: <strong>${liftedCount} promoted</strong>, <strong>${newFromKafkaCount} injected</strong>`
         : "";
 
       const perf = state.benchmarks?.artifacts?.live_module4_performance || {};
-      const graphS = perf.graph_ms ? (perf.graph_ms / 1000).toFixed(1) : "250.9";
-      const alsS = perf.als_ms ? fmtNum(perf.als_ms / 1000, 0) : "1,706";
+      const mv = state.benchmarks?.artifacts?.live_module4_mongo_validation || {};
+      const swapDocs = mv.recommendations?.documents && mv.graph?.documents
+        ? ` · Staging Swap: ${fmtNum(mv.recommendations.documents)} batch + ${fmtNum(mv.graph.documents)} graph docs`
+        : "";
+      const batchCompare = perf.graph_ms && perf.als_ms
+        ? `vs. Full Spark Batch Recompute (${esc(perf.run_dir || "batch")}): ${(perf.graph_ms / 1000).toFixed(1)}s GraphFrames + ${fmtNum(perf.als_ms / 1000, 0)}s Batch Pipeline${swapDocs}`
+        : `Indexed O(1) MongoDB lookup${swapDocs}`;
       $("serving-speed-strip").innerHTML = `
-        <span><span class="metric-hi">Live MongoDB Read: ${data.query_latency_ms} ms</span> · Index: <code>${esc(data.index_used)}</code>${liftSummary}</span>
-        <span><span class="metric-batch">vs. Offline Spark Recompute: ${graphS}s GraphFrames + ${alsS}s Batch</span></span>
+        <span><span class="metric-hi">Live MongoDB IXSCAN: ${data.query_latency_ms} ms</span> · Key #${uid} · Index: <code>${esc(data.index_used)}</code>${liftSummary}</span>
+        <span><span class="metric-batch">${batchCompare}</span></span>
       `;
 
       list.innerHTML = "";
@@ -692,7 +764,7 @@
         const baseRank = baselineRanks[item.product_id];
         const delta = mode === "hybrid" && baseRank != null ? baseRank - item.rank : 0;
         const deltaBadge = mode === "hybrid" && !item.from_model && item.from_trend
-          ? `<span class="tag-pill tag-new">&#x2605; NEW FROM KAFKA</span>`
+          ? `<span class="tag-pill tag-new">&#x2605; SPEED-INJECTED</span>`
           : (delta > 0
             ? `<span class="tag-pill tag-climb">&#x25B2; +${delta} vs Batch</span>`
             : (delta < 0 ? `<span class="tag-pill tag-drop">&#x25BC; ${delta} vs Batch</span>` : ""));
@@ -705,12 +777,12 @@
             <span class="rec-title">#${item.rank} · ${esc(item.product_name)}</span>
             <span class="rec-badges">
               ${deltaBadge}
-              ${item.from_model ? `<span class="tag-pill">BATCH</span>` : ""}
-              ${item.from_trend ? `<span class="tag-pill tag-spike">LIVE KAFKA SURGE</span>` : ""}
-              <button type="button" class="btn-buy">Buy &rarr; Kafka (+200)</button>
+              ${item.from_model ? `<span class="tag-pill">BATCH VIEW</span>` : ""}
+              ${item.from_trend ? `<span class="tag-pill tag-spike">SPEED LAYER (KAFKA)</span>` : ""}
+              <button type="button" class="btn-buy">Stream +200 &rarr; Kafka</button>
             </span>
           </div>
-          <div class="muted small-note" style="margin:0">Score ${item.final_score.toFixed(3)} = ${wm.toFixed(2)}&times;${item.cadence_component.toFixed(2)} Batch + ${wg.toFixed(2)}&times;${item.pagerank_norm.toFixed(2)} Graph + ${wt.toFixed(2)}&times;${item.trend_score.toFixed(2)} Trend${item.department ? ` · ${esc(item.department)}` : ""}</div>
+          <div class="muted small-note" style="margin:0">Lambda Composite ${item.final_score.toFixed(3)} · Batch Store: ${item.from_model ? "Indexed" : "—"} · Graph PageRank: ${item.pagerank_norm.toFixed(3)} · Kafka Speed Pulse: ${item.trend_score.toFixed(3)}${item.department ? ` · ${esc(item.department)}` : ""}</div>
         `;
         card.querySelector(".btn-buy").addEventListener("click", (ev) => {
           ev.stopPropagation();
@@ -738,56 +810,13 @@
     serveHybridUser();
   }
 
-  /* ---------------- TAB 4: ATOMICITY & CLUSTER RESILIENCE ---------------- */
+  /* ---------------- LIVE CLUSTER TELEMETRY (WORKSPACE 2) ---------------- */
 
   function updateClusterBadge(cl) {
     const sp = cl?.spark || {};
     $("cluster-pill").textContent = sp.available
-      ? `Workers: ${sp.alive_workers} (${(sp.memory_mib / 1024).toFixed(1)} GiB)`
+      ? `Workers: ${sp.alive_workers} (${sp.cores_used}/${sp.cores_total}c · ${(sp.memory_mib / 1024).toFixed(1)} GiB)`
       : "Workers: Offline";
-  }
-
-  function renderStaticResilienceCards() {
-    const mv = state.benchmarks?.artifacts?.live_module4_mongo_validation;
-    const kr = state.benchmarks?.artifacts?.k8s_resilience;
-
-    if (mv) {
-      const rec = mv.recommendations || {};
-      const gr = mv.graph || {};
-      $("cl-atomic").textContent = `${fmtNum((rec.documents || 0) + (gr.documents || 0))} docs`;
-      $("cl-atomic-sub").textContent = `0 duplicate keys · ${((rec.duration_ms || 0) / 1000).toFixed(1)}s staged write`;
-      $("atomic-audit-box").innerHTML = `
-        <p><strong>Run:</strong> <code>${esc(mv.run_dir)}</code> · Lock: <code>${esc(mv.pair_readiness?.single_writer_policy || "module4_publication_lock")}</code></p>
-        <table>
-          <thead><tr><th>Collection</th><th>Docs Verified</th><th>Duplicates</th><th>Write Time</th><th>Pre/Post Indexes Valid</th></tr></thead>
-          <tbody>
-            <tr><td>user_recommendations</td><td>${fmtNum(rec.documents)}</td><td>${rec.validation_after_promote?.duplicate_keys ?? 0}</td><td>${((rec.duration_ms || 0) / 1000).toFixed(2)}s</td><td>${rec.validation_before_promote?.valid && rec.validation_after_promote?.valid ? "YES (4 indexes)" : "No"}</td></tr>
-            <tr><td>product_graph_metrics</td><td>${fmtNum(gr.documents)}</td><td>${gr.validation_after_promote?.duplicate_keys ?? 0}</td><td>${((gr.duration_ms || 0) / 1000).toFixed(2)}s</td><td>${gr.validation_before_promote?.valid && gr.validation_after_promote?.valid ? "YES (4 indexes)" : "No"}</td></tr>
-          </tbody>
-        </table>
-      `;
-    } else {
-      $("atomic-audit-box").innerHTML = `<p class="muted">No atomic MongoDB publication receipt loaded.</p>`;
-    }
-
-    if (kr) {
-      const sw = kr.spark_worker_auto_revive || {};
-      const ap = kr.api_control_room_auto_revive || {};
-      $("cl-k8s").textContent = `${Number(sw.ready_seconds || 0).toFixed(1)}s Ready`;
-      $("cl-k8s-sub").textContent = `Worker ${sw.replacement_scheduled_seconds}s sched · API ${ap.ready_seconds}s Ready`;
-      $("k8s-audit-box").innerHTML = `
-        <p><strong>Cluster:</strong> <code>${esc(kr.cluster_mode)}</code> · Namespace: <code>${esc(kr.namespace)}</code></p>
-        <table>
-          <thead><tr><th>Pod Killed</th><th>Replacement Scheduled</th><th>Pod Ready</th><th>Cluster Recovery</th></tr></thead>
-          <tbody>
-            <tr><td>${esc(sw.terminated_pod)}</td><td>${sw.replacement_scheduled_seconds}s</td><td><strong>${sw.ready_seconds}s</strong></td><td>${sw.total_cluster_reregister_seconds}s (${sw.spark_master_alive_workers_after} workers / ${sw.spark_master_total_cores_after} cores)</td></tr>
-            <tr><td>${esc(ap.terminated_pod)}</td><td>${ap.replacement_scheduled_seconds}s</td><td><strong>${ap.ready_seconds}s</strong></td><td>API readiness probe passed</td></tr>
-          </tbody>
-        </table>
-      `;
-    } else {
-      $("k8s-audit-box").innerHTML = `<p class="muted">No K8s auto-revive receipt loaded.</p>`;
-    }
   }
 
   async function refreshClusterStatus() {
@@ -806,18 +835,8 @@
       const mg = cl.mongo || {};
       const stm = sm?.metrics || {};
 
-      $("cl-workers").textContent = sp.available ? `${sp.alive_workers} Alive` : "Unavailable";
-      $("cl-workers-sub").textContent = sp.available
-        ? `${sp.cores_used}/${sp.cores_total} cores · ${sp.memory_used_mib}/${sp.memory_mib} MiB allocated`
-        : "Spark Master unreachable";
-
-      $("cl-kafka").textContent = kf.available ? `${fmtNum(kf.total_lag)} lag` : "Unavailable";
-      $("cl-kafka-sub").textContent = kf.available
-        ? `${kf.partitions} partitions · ${fmtNum(kf.total_records)} total offsets`
-        : "Kafka unreachable";
-
       $("cluster-spark-box").innerHTML = sp.available
-        ? `<p><strong>Workers (${sp.workers.length}):</strong></p>
+        ? `<p><strong>Workers (${sp.workers.length}):</strong> ${sp.cores_used}/${sp.cores_total} cores allocated (${sp.cores_total - sp.cores_used} free headroom for Batch Race)</p>
            <table>
              <thead><tr><th>Worker</th><th>Cores</th><th>Memory</th></tr></thead>
              <tbody>${sp.workers.map((w) => `<tr><td>${esc(w.host)}</td><td>${w.cores_used}/${w.cores}</td><td>${w.memory_used_mib}/${w.memory_mib} MiB</td></tr>`).join("")}</tbody>
@@ -832,14 +851,14 @@
       const counts = Object.entries(mg.counts || {});
       const ready = mg.readiness || {};
       const cpInfo = stm.query_id
-        ? `<code>${esc(stm.query_id.slice(0, 12))}…</code> · ${fmtNum(stm.state_rows_total)} state rows (${fmtBytes(stm.state_memory_bytes)}) in <code>/run/checkpoints</code>`
+        ? `<code>${esc(stm.query_id.slice(0, 12))}…</code> · ${fmtNum(stm.state_rows_total)} RocksDB state rows (${fmtBytes(stm.state_memory_bytes)}) in <code>/run/checkpoints</code>`
         : "Persistent volume <code>/run/checkpoints</code> ready";
       $("cluster-kafka-box").innerHTML = `
         <p><strong>Kafka End Offsets:</strong> <code>${esc(JSON.stringify(kf.end_offsets || {}))}</code> · <strong>Lag:</strong> <code>${esc(JSON.stringify(kf.lag_by_partition || {}))}</code></p>
         <p><strong>Stream Checkpoint:</strong> ${cpInfo}</p>
-        <p><strong>Active Live Slice:</strong> run <code>${esc(ready.run_id || "—")}</code> · model <code>${esc(ready.model_version || "—")}</code> · graph <code>${esc(ready.graph_version || "—")}</code></p>
+        <p><strong>Active Live Run:</strong> run <code>${esc(ready.run_id || "—")}</code> · batch view <code>${esc(ready.model_version || "—")}</code> · graph view <code>${esc(ready.graph_version || "—")}</code></p>
         <table>
-          <thead><tr><th>MongoDB Collection (Live Slice)</th><th>Live Docs</th><th>Indexes</th></tr></thead>
+          <thead><tr><th>MongoDB Collection (Active DB)</th><th>Live Docs</th><th>Indexes</th></tr></thead>
           <tbody>${counts.map(([c, n]) => `<tr><td>${esc(c)}</td><td><strong>${fmtNum(n)}</strong></td><td>${(mg.indexes?.[c] || []).length}</td></tr>`).join("")}</tbody>
         </table>
       `;
@@ -857,25 +876,37 @@
     $("btn-live-bench")?.addEventListener("click", triggerParallelBenchmark);
     $("btn-stream-refresh").addEventListener("click", refreshStreaming);
     $("btn-random-user")?.addEventListener("click", pickRandomShopper);
+    $("btn-lookup-user")?.addEventListener("click", () => {
+      const raw = Number($("shopper-id-input")?.value);
+      if (raw > 0) {
+        state.activeProductId = null;
+        state.activeProductName = null;
+        serveHybridUser(raw);
+      }
+    });
+    $("shopper-id-input")?.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") $("btn-lookup-user")?.click();
+    });
     $("btn-cluster-refresh")?.addEventListener("click", refreshClusterStatus);
     $("shopper-select").addEventListener("change", () => {
       state.activeProductId = null;
       state.activeProductName = null;
       serveHybridUser();
     });
-    $("serve-mode")?.addEventListener("change", serveHybridUser);
+    $("serve-mode")?.addEventListener("change", () => serveHybridUser(Number($("shopper-id-input")?.value) || null));
     $("btn-graph-buy")?.addEventListener("click", (ev) => {
       if (!state.activeProductId) return;
       triggerProductPurchase(state.activeProductId, state.activeProductName || `Product #${state.activeProductId}`, ev.currentTarget);
     });
 
     document.querySelectorAll(".stream-trigger").forEach((btn) => {
-      btn.addEventListener("click", () => dispatchStreamScenario(btn.dataset.scenario));
+      btn.addEventListener("click", () => dispatchStreamScenario(btn.dataset.scenario, Number(btn.dataset.count) || 600));
     });
 
     state.streamTimer = setInterval(() => {
       if ($("tab-streaming").classList.contains("active") && $("stream-autopoll").checked) {
         refreshStreaming();
+        refreshClusterStatus();
       }
     }, 5000);
 
@@ -904,6 +935,12 @@
       uSel.innerHTML = cat.sample_user_ids.length
         ? cat.sample_user_ids.map((u) => `<option value="${u}">Shopper #${u}</option>`).join("")
         : `<option value="">None published</option>`;
+      const cohortLbl = $("shopper-cohort-label");
+      if (cohortLbl) {
+        cohortLbl.textContent = cat.total_indexed_users
+          ? `Partition Key (${fmtNum(cat.total_indexed_users)} Users · ${fmtNum(cat.total_graph_products)} Nodes)`
+          : "Partition Key";
+      }
 
       document.querySelectorAll(".stream-trigger").forEach((btn) => {
         btn.disabled = !cat.kafka_trigger_enabled;
@@ -921,7 +958,6 @@
       renderTab1();
       renderM3StressTable();
       renderGraphScaleBanner();
-      renderStaticResilienceCards();
       await refreshParallelBenchmark();
       await refreshClusterStatus();
       if (cat.sample_user_ids.length) serveHybridUser();

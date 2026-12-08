@@ -5,7 +5,15 @@ import os
 from pathlib import Path
 import re
 
-from ..common.runtime import env_float, env_int, finite_number, positive_int
+from ..common.runtime import (
+    REPOSITORY_ROOT,
+    config_section,
+    env_float,
+    env_int,
+    finite_number,
+    positive_int,
+    read_yaml_mapping,
+)
 
 
 TABLES = {
@@ -20,7 +28,7 @@ TABLES = {
 class Config:
     root: str = "hdfs://namenode:8020/instacart"
     master: str = "local[2]"
-    shuffle_partitions: int = 8
+    shuffle_partitions: int = 16
     seed: int = 42
     recommendation_k: int = 20
     graph_min_edge_weight: int = 2
@@ -30,8 +38,8 @@ class Config:
     executor_memory: str = "1g"
     executor_cores: int = 2
     total_cores: int = 2
-    driver_memory: str = "2g"
-    als_blocks: int = 4
+    driver_memory: str = "1536m"
+    als_blocks: int = 8
     mongodb_uri: str = "mongodb://localhost:27017/instacart"
     mongo_database: str = "instacart"
     mongo_recommendation_collection: str = "user_recommendations"
@@ -86,6 +94,26 @@ class Config:
     def features(self) -> str:
         """Return the optional Module 2 user-feature handoff path."""
         return self.root.rstrip("/") + "/features/user_features"
+
+    @classmethod
+    def from_pipeline_config(cls, path: Path | None = None, **overrides):
+        """Load Module 4 model and graph defaults from config/pipeline.yaml."""
+        yaml_path = path if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
+        root_cfg = read_yaml_mapping(yaml_path)
+        als_cfg = config_section(root_cfg, "models", "als")
+        graph_cfg = config_section(root_cfg, "models", "graph")
+        synth_cfg = config_section(root_cfg, "synthesis")
+        yaml_values: dict[str, object] = {
+            "seed": int(synth_cfg["seed"]),
+            "recommendation_k": int(als_cfg["recommendation_k"]),
+            "als_blocks": int(als_cfg.get("als_blocks", cls.als_blocks)),
+            "shuffle_partitions": int(als_cfg.get("shuffle_partitions", cls.shuffle_partitions)),
+            "graph_min_edge_weight": int(graph_cfg["min_edge_weight"]),
+            "graph_reset_probability": float(graph_cfg["reset_probability"]),
+            "graph_max_iter": int(graph_cfg["max_iter"]),
+        }
+        yaml_values.update(overrides)
+        return cls.environment(**yaml_values)
 
     @classmethod
     def environment(cls, **overrides):

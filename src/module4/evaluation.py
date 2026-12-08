@@ -323,6 +323,97 @@ def offline_hybrid_recommendations(
     )
 
 
+def offline_three_way_hybrid_recommendations(
+    model_recommendations,
+    users,
+    trend_products,
+    graph_metrics,
+    *,
+    alpha: float = 0.5,
+    beta: float = 0.2,
+    gamma: float = 0.3,
+    top_k: int = 20,
+    epsilon: float = 1e-12,
+):
+    """Score offline candidates with the exact production 3-way (Model + PageRank + Trend) blend."""
+    from pyspark.sql import Window
+    from pyspark.sql import functions as F
+
+    user_window = Window.partitionBy("user_id")
+    model_norm = (
+        model_recommendations.withColumn("_m_min", F.min("als_score").over(user_window))
+        .withColumn("_m_max", F.max("als_score").over(user_window))
+        .withColumn(
+            "_normalized_model",
+            F.when(
+                F.col("_m_max") > F.col("_m_min"),
+                (F.col("als_score") - F.col("_m_min"))
+                / (F.col("_m_max") - F.col("_m_min") + F.lit(epsilon)),
+            ).otherwise(F.lit(0.0)),
+        )
+        .select("user_id", "product_id", "_normalized_model")
+        .withColumn("_normalized_trend", F.lit(0.0))
+    )
+    max_trend_score = trend_products.agg(F.max("trend_score").alias("max_score")).first().max_score
+    trend_source = trend_products.withColumn(
+        "_normalized_trend",
+        F.col("trend_score") / (F.lit(float(max_trend_score)) + F.lit(epsilon))
+        if max_trend_score is not None and max_trend_score > 0
+        else F.lit(0.0),
+    )
+    trend = (
+        users.select("user_id").distinct().crossJoin(
+            F.broadcast(trend_source.select("product_id", "_normalized_trend"))
+        )
+        .select("user_id", "product_id", F.lit(0.0).alias("_normalized_model"), "_normalized_trend")
+    )
+    if float(gamma) == 0.0:
+        selected = model_norm
+    else:
+        selected = model_norm.unionByName(trend)
+    candidates = selected.groupBy("user_id", "product_id").agg(
+        F.max("_normalized_model").alias("_normalized_model"),
+        F.max("_normalized_trend").alias("_normalized_trend"),
+    )
+    if graph_metrics is not None:
+        pr_bounds = graph_metrics.agg(
+            F.min(F.col("pagerank").cast("double")).alias("lo"),
+            F.max(F.col("pagerank").cast("double")).alias("hi"),
+        ).first()
+        lo = float(pr_bounds.lo) if pr_bounds and pr_bounds.lo is not None else 0.0
+        hi = float(pr_bounds.hi) if pr_bounds and pr_bounds.hi is not None else 0.0
+        if hi > lo:
+            pr_expr = (F.col("pagerank").cast("double") - F.lit(lo)) / F.lit((hi - lo) + epsilon)
+        elif hi > 0.0:
+            pr_expr = F.lit(1.0)
+        else:
+            pr_expr = F.lit(0.0)
+        pr_frame = graph_metrics.select("product_id", pr_expr.alias("_normalized_pr"))
+        candidates = candidates.join(F.broadcast(pr_frame), "product_id", "left").fillna({"_normalized_pr": 0.0})
+    else:
+        candidates = candidates.withColumn("_normalized_pr", F.lit(0.0))
+
+    has_model_users = model_recommendations.select("user_id").distinct().withColumn("_has_model", F.lit(True))
+    scored = (
+        candidates.join(has_model_users, "user_id", "left")
+        .withColumn(
+            "_final_score",
+            F.when(
+                F.coalesce(F.col("_has_model"), F.lit(False)),
+                F.lit(float(alpha)) * F.col("_normalized_model")
+                + F.lit(float(beta)) * F.col("_normalized_pr")
+                + F.lit(float(gamma)) * F.col("_normalized_trend"),
+            ).otherwise(F.col("_normalized_trend")),
+        )
+    )
+    rank_window = Window.partitionBy("user_id").orderBy(F.desc("_final_score"), F.asc("product_id"))
+    return (
+        scored.withColumn("als_rank", F.row_number().over(rank_window))
+        .where(F.col("als_rank") <= top_k)
+        .select("user_id", "product_id", "als_rank")
+    )
+
+
 def evaluate_prior_only_hybrid(
     interactions,
     als_recommendations,
@@ -339,6 +430,9 @@ def evaluate_prior_only_hybrid(
     source_code_sha256,
     als_params,
     ks=PRIOR_ONLY_HYBRID_KS,
+    *,
+    unified_recommendations=None,
+    graph_metrics=None,
 ):
     """Compare fixed Hybrid lambda values using only prior-derived candidates."""
     from pyspark import StorageLevel
@@ -431,6 +525,34 @@ def evaluate_prior_only_hybrid(
                     )
             finally:
                 predictions.unpersist(blocking=False)
+        from .hybrid.config import HybridRankingConfig
+
+        hybrid_cfg = HybridRankingConfig.from_pipeline_config()
+        three_way_sources = [("hybrid_3way_als", als_recommendations)]
+        if unified_recommendations is not None:
+            three_way_sources.append(("hybrid_3way_unified_gbt", unified_recommendations))
+        for method_name, source_frame in three_way_sources:
+            predictions = offline_three_way_hybrid_recommendations(
+                source_frame,
+                all_users,
+                trend_products,
+                graph_metrics,
+                alpha=hybrid_cfg.alpha,
+                beta=hybrid_cfg.beta,
+                gamma=hybrid_cfg.gamma,
+                top_k=max(ks),
+            ).persist(StorageLevel.DISK_ONLY)
+            try:
+                for cohort_name, (cohort_users, cohort_truth) in cohorts.items():
+                    result["cohorts"][cohort_name]["metrics"][method_name] = evaluate_at_k(
+                        predictions.join(cohort_users, "user_id", "inner"),
+                        cohort_truth,
+                        ks,
+                        catalog_size=catalog_size,
+                    )
+            finally:
+                predictions.unpersist(blocking=False)
+
         for cohort in result["cohorts"].values():
             methods = cohort["metrics"]
             personal = methods.get("personal_frequency", {})

@@ -14,7 +14,7 @@ class ALSParams:
     reg_param: float = 0.1
     alpha: float = 10.0
     max_iter: int = 10
-    strength_col: str = "strength_raw"
+    strength_col: str = "strength_log"
 
     def __post_init__(self):
         positive_int(self.rank, "rank")

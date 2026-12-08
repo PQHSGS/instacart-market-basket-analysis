@@ -37,7 +37,7 @@ flowchart LR
 | **4A — ALS & Unified Ranker** | Fit implicit-feedback ALS (`strength_log`) from prior interactions, unite candidates (`History ∪ ALS ∪ 1-Hop Graph ∪ Popularity`), and train a leakage-free Spark GBT ranker with 4-way score attributions. |
 | **4B — Product graph** | Build prior-basket co-purchase relationships, weighted degree, GraphFrames PageRank, and Top-8 `top_neighbors` per vertex while retaining isolated catalog products. |
 | **4C — Hybrid** | Read ready batch generations and eligible immutable trend bundles at an explicit cutoff, rank candidates on demand, and promote versioned snapshots in MongoDB. |
-| **4D — API & Web Control Room** | Expose bounded read/trigger APIs and serve the self-contained 3-tab HTML/CSS/JS Control Room at `/` (Big-Data Proof & Spark Pipeline, Live Kafka Streaming, Shopper & Graph Explorer). |
+| **4D — API & Web Control Room** | Expose bounded read/trigger APIs and serve the self-contained 3-workspace HTML/CSS/JS Control Room at `/` (1. Batch Storage & Engine Race, 2. Streaming Peak Stress & Live Cluster, 3. Lambda Serving & Distributed Graph). |
 
 Module 2's user features are descriptive; they do not feed Hybrid ranking.
 Module 3 also writes mutable `realtime_trending` rows. Hybrid and the trends
@@ -68,7 +68,7 @@ See the [requirements baseline](docs/Proposal.md#4-dataset) and
 All Control Room views run on a single URL: **`http://127.0.0.1:18000/`**. Pick either mode below:
 
 ### Option A — Full Live Stack (HDFS + Kafka + Spark Streaming + Unified GBT + Web UI)
-Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka, HDFS, Spark Master/Worker, MongoDB, a 2,000-shopper live dataset (`~2–3 min` setup), continuous Spark Structured Streaming, and the Web Control Room with live Kafka scenario triggers enabled:
+Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka (4 partitions), HDFS, Spark Master + 2 Workers (`2 × 1c × 768m` RocksDB streaming + 2 free cores for live parallel benchmarks), MongoDB (`0.5 GiB` WiredTiger cache), the calibrated `23,574`-shopper (`15K`-train / `8.6K`-test, `3.73M` prior rows, full `49,688`-product GraphFrames) live dataset persisted in Docker volumes, continuous Spark Structured Streaming, and the 3-Workspace Web Control Room with live Kafka scenario triggers enabled:
 
 ```bash
 python scripts/dashboard/demo.py live-up
@@ -99,21 +99,19 @@ shared resources to clean up a demo.
 The [Kubernetes guide](docs/kubernetes.md) describes a separate run-scoped
 serving tier, distributed Spark cluster (`spark-master` + 2 `spark-worker`
 Pods), processing Jobs, acceptance checks, and explicit teardown. Compose runs a
-standalone Spark master and worker on one host. These development topologies
+standalone Spark master and 2 Spark workers on one host. These development topologies
 do not establish multi-host fault tolerance or production capacity.
 
 ## Configuration and scoring
 
-[`config/pipeline.yaml`](config/pipeline.yaml) is **partially consumed**.
-Its comments distinguish active settings from declarations awaiting runtime
-wiring; changing a value there does not necessarily change a standalone CLI.
+[`config/pipeline.yaml`](config/pipeline.yaml) is the **Single Source of Truth** for synthesis, batch analytics (`min_support`), ALS/GBT/Graph/Hybrid hyperparameters, streaming windows/RocksDB/worker sizing, and named execution profiles (`full` and `live_calibrated`).
 
 | Consumer | Effective configuration |
 |---|---|
-| Module 1 and standalone Module 2/3/4 CLIs | Module-specific arguments and `Config` defaults; supported root, master and MongoDB settings also read environment variables. Explicit options take precedence for those settings. They do not load every pipeline YAML field. |
-| Module 4 ALS tuning | [`tuning.py`](src/module4/tuning.py) reads local `models.als` fit parameters for the first trial candidate. CLI arguments still control trial and pilot limits; YAML `max_trials` alone does not set the standalone CLI budget. |
-| Hybrid serving CLI | Uses `HybridRankingConfig.from_pipeline_config()` from `config/pipeline.yaml` (default `alpha=0.5`, `beta=0.2`, `gamma=0.3`, `output_top_k=20`). Explicit `--alpha`, `--beta`, `--gamma`, and `--output-top-k` flags override YAML. |
-| Kubernetes tasks | [`config.py`](scripts/k8s/config.py) loads operational settings, synthesis/model/streaming parameters, and timeouts from `config/pipeline.yaml`. Job manifests own container CPU/memory allocations. |
+| Module 1, 2, 3, and 4 CLIs | Load defaults directly from `config/pipeline.yaml` (`from_pipeline_config` / `from_pipeline_yaml`), with explicit CLI flags and environment variables taking precedence. |
+| Module 4 ALS & GBT tuning | [`tuning.py`](src/module4/tuning.py), [`ranker.py`](src/module4/ranker.py), and [`cli.py`](src/module4/cli.py) load `models.als` (`strength_log`, `als_blocks=8`, `shuffle_partitions=16`, `pilot_users`, `max_trials=1`) and `models.ranker` (`max_iter=12`, `max_depth=4`, `max_train_users=15000`) from `config/pipeline.yaml`. |
+| Hybrid serving CLI & Live API | Uses `HybridRankingConfig.from_pipeline_config()` from `config/pipeline.yaml` (default `alpha=0.5`, `beta=0.2`, `gamma=0.3`, `output_top_k=20`) with global catalog PageRank bounds. |
+| Kubernetes tasks | [`config.py`](scripts/k8s/config.py) loads operational settings, synthesis/model/streaming parameters, 4-partition Kafka topology, and timeouts from `config/pipeline.yaml`. |
 
 Streaming defaults live in [`config/pipeline.yaml`](config/pipeline.yaml) (loaded by `Config.from_pipeline_config()`): 30-minute short counts within 120-minute
 windows, a five-minute slide, a ten-minute watermark, and a ten-second trigger.

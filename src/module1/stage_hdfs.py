@@ -213,7 +213,7 @@ def print_tree(client: InsecureClient, path: str, depth: int = 0) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    default_feed_dir = REPO_DATA_DIR / "synthesized" / "scatter_3m"
+    default_feed_dir = REPO_DATA_DIR / "synthesized" / "latest"
     parser.add_argument("--feed", default=str(default_feed_dir))
     parser.add_argument("--webhdfs", default=DEFAULT_WEBHDFS_URL)
     parser.add_argument("--user", default=DEFAULT_HDFS_USER)

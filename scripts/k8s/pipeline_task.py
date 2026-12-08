@@ -232,7 +232,7 @@ def step_module1() -> dict:
         sys.executable, "-m", "src.module1.generate", "--data-dir", str(clean_dir), "--output-dir", str(feed_dir),
         "--scenario", synthesis_cfg["scenario"], "--scatter-weeks", str(synthesis_cfg["scatter_weeks"]), "--seed", str(synthesis_cfg["seed"]),
     ]
-    if values["PIPELINE_MODE"] == "fixture":
+    if values["PIPELINE_MODE"] == "fixture" and synthesis_cfg.get("limit_users") is not None:
         generate += ["--limit-users", str(synthesis_cfg["limit_users"])]
     _subprocess(generate, env=env, log_path=work_root / "generate.log", timeout=min(1800, step_timeout))
 
@@ -295,9 +295,16 @@ def step_module2() -> dict:
     step_timeout = get_step_timeout("module2", values["PIPELINE_MODE"])
     spark_master = os.environ.get("SPARK_MASTER", "spark://spark-master:7077")
     env = dict(os.environ, MODULE2_ROOT=values["PIPELINE_HDFS_URI"], SPARK_MASTER=spark_master, MONGODB_URI=uri)
+    from src.common.runtime import REPOSITORY_ROOT, config_section, read_yaml_mapping
+
+    min_support = (
+        1
+        if values["PIPELINE_MODE"] == "fixture"
+        else int(config_section(read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "analytics")["min_support"])
+    )
     _subprocess(
         [sys.executable, "-m", "src.module2.cli", "all", "--root", values["PIPELINE_HDFS_URI"],
-         "--master", spark_master, "--output", str(output), "--run-id", f"k8s-{values['PIPELINE_RUN_ID']}", "--min-support", "1"],
+         "--master", spark_master, "--output", str(output), "--run-id", f"k8s-{values['PIPELINE_RUN_ID']}", "--min-support", str(min_support)],
         env=env, log_path=output / "orchestrator.log", timeout=step_timeout,
     )
     experiment_summary = json.loads(experiment_path.read_text(encoding="utf-8"))
@@ -374,19 +381,21 @@ def _ensure_topic(config) -> None:
     from kafka.admin import NewTopic
     from kafka.errors import TopicAlreadyExistsError
 
+    streaming_cfg = get_streaming_config()
+    expected_partitions = int(streaming_cfg.get("kafka_partitions", 4))
     last_error = None
     for attempt in range(12):
         admin = None
         try:
             admin = KafkaAdminClient(bootstrap_servers=config.bootstrap_servers, request_timeout_ms=5000)
             try:
-                admin.create_topics([NewTopic(config.topic, num_partitions=1, replication_factor=1)])
+                admin.create_topics([NewTopic(config.topic, num_partitions=expected_partitions, replication_factor=1)])
             except TopicAlreadyExistsError:
                 pass
             topics = admin.describe_topics([config.topic])
             record = next((item for item in topics if item.get("name", item.get("topic")) == config.topic), None)
-            if record is None or len(record.get("partitions", [])) != 1:
-                raise TaskError("run-scoped Kafka topic must have exactly one partition")
+            if record is None or len(record.get("partitions", [])) != expected_partitions:
+                raise TaskError(f"run-scoped Kafka topic must have {expected_partitions} partitions")
             return
         except TaskError:
             raise

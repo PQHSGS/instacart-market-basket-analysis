@@ -448,6 +448,10 @@ def run_als(
             model_version=model_version,
             source_code_sha256=code_hash,
             als_params=selected,
+            unified_recommendations=unified_all_users.join(truth_users, "user_id", "inner").select(
+                "user_id", "product_id", "als_score", "als_rank"
+            ),
+            graph_metrics=graph_metrics,
         )
         save_redacted_json(output / "hybrid_evaluation.json", hybrid_evaluation)
         if config.recommendation_k < max(EVALUATION_KS):

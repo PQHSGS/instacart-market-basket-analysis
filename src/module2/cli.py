@@ -35,7 +35,7 @@ def main(argv=None):
     parser.add_argument("--warmups", type=int, default=None)
     parser.add_argument("--output", type=Path, default=Path("results/module2"))
     parser.add_argument("--run-id", help="Stable caller-supplied publication identity for a run-scoped retry")
-    parser.add_argument("--min-support", type=int, default=100)
+    parser.add_argument("--min-support", type=int, default=None)
     parser.add_argument(
         "--source-events", type=Path, help="Also verify current local source against staging receipt"
     )
@@ -43,6 +43,12 @@ def main(argv=None):
         "--skip-serving", action="store_true", help="Explicitly skip MongoDB publication (fixture/local runs)"
     )
     args = parser.parse_args(argv)
+    if args.min_support is None:
+        from ..common.runtime import REPOSITORY_ROOT, config_section, read_yaml_mapping
+
+        args.min_support = int(
+            config_section(read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "analytics")["min_support"]
+        )
     require(args.min_support >= 1, "min-support must be positive")
     config_options = {"root": args.root, "master": args.master, "shuffle_partitions": args.shuffle_partitions,
                       "repetitions": args.repetitions, "warmups": args.warmups}

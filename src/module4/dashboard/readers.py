@@ -883,16 +883,6 @@ def _active_versions(database: Any, *, max_time_ms: int) -> tuple[str | None, st
     return doc.get("model_version"), doc.get("graph_version")
 
 
-def _normalized_map(scores: dict[int, float]) -> dict[int, float]:
-    if not scores:
-        return {}
-    lo, hi = min(scores.values()), max(scores.values())
-    if hi <= lo:
-        return {k: (1.0 if hi > 0 else 0.0) for k in scores}
-    span = hi - lo + 1e-12
-    return {k: (v - lo) / span for k, v in scores.items()}
-
-
 def read_control_room_catalog(
     database: Any,
     trend_namespaces: tuple[str, ...],
@@ -930,13 +920,15 @@ def read_control_room_catalog(
     if model_version:
         user_query["model_version"] = model_version
     sample_users: list[int] = []
+    total_indexed_users = 0
+    total_graph_products = 0
     try:
         seen: set[int] = set()
         cursor = (
             database[ALS_RECOMMENDATIONS_COLLECTION]
             .find(user_query, projection={"_id": 0, "user_id": 1}, max_time_ms=max_time_ms)
             .sort([("user_id", 1)])
-            .limit(2000)
+            .limit(200)
         )
         for row in cursor:
             uid = row.get("user_id")
@@ -945,6 +937,18 @@ def read_control_room_catalog(
                 if val not in seen:
                     seen.add(val)
                     sample_users.append(val)
+        try:
+            total_indexed_users = int(
+                database[ALS_RECOMMENDATIONS_COLLECTION].count_documents(user_query, maxTimeMS=max_time_ms)
+            )
+        except Exception:
+            total_indexed_users = len(sample_users)
+        try:
+            total_graph_products = int(
+                database[GRAPH_METRICS_COLLECTION].count_documents(graph_query, maxTimeMS=max_time_ms)
+            )
+        except Exception:
+            total_graph_products = len(graph_rows)
     except Exception as exc:
         raise DatabaseReadFailure("failed to query sample user catalog") from exc
 
@@ -968,6 +972,8 @@ def read_control_room_catalog(
 
     return {
         "sample_user_ids": sample_users,
+        "total_indexed_users": total_indexed_users,
+        "total_graph_products": total_graph_products,
         "trend_namespaces": list(trend_namespaces),
         "active_model_version": model_version,
         "active_graph_version": graph_version,
@@ -1168,9 +1174,6 @@ def serve_live_hybrid_inspector(
     *,
     user_id: int,
     source_namespace: str,
-    w_model: float,
-    w_graph: float,
-    w_trend: float,
     mode: str = "hybrid",
     application_root: str | Path | None = None,
     max_time_ms: int = 5_000,
@@ -1192,7 +1195,7 @@ def serve_live_hybrid_inspector(
         raise DatabaseReadFailure("failed to query user recommendations") from exc
 
     if not model_rows:
-        raise SnapshotNotFound(f"Shopper #{user_id} was not included in this live 2,000-shopper index.")
+        raise SnapshotNotFound(f"Shopper #{user_id} was not found in the active recommendation index.")
 
     trend_snapshot = TrendSnapshot(available=False, rows=(), unavailable_reason="batch_only_mode")
     trend_window_end = None
@@ -1202,7 +1205,7 @@ def serve_live_hybrid_inspector(
             trend_res = read_trend_snapshot(
                 database,
                 source_namespace=source_namespace,
-                as_of_event_time=datetime.now(timezone.utc) + timedelta(days=1),
+                as_of_event_time=datetime.now(timezone.utc),
                 max_time_ms=max_time_ms,
             )
             if trend_res.available:
@@ -1252,15 +1255,43 @@ def serve_live_hybrid_inspector(
         for pid in all_pids
     ]
 
-    eff_trend = 0.0 if mode == "batch_only" else float(w_trend)
-    total_w = float(w_model) + float(w_graph) + eff_trend
-    if total_w <= 0.0:
-        cfg = HybridRankingConfig()
-    else:
-        a = float(w_model) / total_w
-        b = float(w_graph) / total_w
-        g = max(0.0, 1.0 - a - b)
-        cfg = HybridRankingConfig(alpha=a, beta=b, gamma=g)
+    cfg = HybridRankingConfig.from_pipeline_config()
+    if mode == "batch_only":
+        batch_w = cfg.alpha + cfg.beta
+        cfg = HybridRankingConfig(
+            alpha=cfg.alpha / batch_w,
+            beta=cfg.beta / batch_w,
+            gamma=0.0,
+            als_top_n=cfg.als_top_n,
+            trend_top_m=cfg.trend_top_m,
+            output_top_k=cfg.output_top_k,
+            epsilon=cfg.epsilon,
+        )
+
+    pagerank_bounds: tuple[float, float] | None = None
+    try:
+        pr_query: dict[str, Any] = {"pagerank": {"$ne": None}}
+        if graph_version:
+            pr_query["graph_version"] = graph_version
+        min_doc = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(pr_query, projection={"_id": 0, "pagerank": 1}, max_time_ms=max_time_ms)
+            .sort([("pagerank", 1)])
+            .limit(1)
+        )
+        max_doc = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(pr_query, projection={"_id": 0, "pagerank": 1}, max_time_ms=max_time_ms)
+            .sort([("pagerank", -1)])
+            .limit(1)
+        )
+        if min_doc and max_doc:
+            lo_pr = float(min_doc[0]["pagerank"])
+            hi_pr = float(max_doc[0]["pagerank"])
+            if hi_pr >= lo_pr >= 0.0:
+                pagerank_bounds = (lo_pr, hi_pr)
+    except Exception:
+        pagerank_bounds = None
 
     ranked = rank_hybrid_recommendations(
         user_id,
@@ -1269,6 +1300,7 @@ def serve_live_hybrid_inspector(
         catalog_inputs,
         VerifiedSourceContext(als_available=True, graph_available=True),
         config=cfg,
+        pagerank_bounds=pagerank_bounds,
     )
 
     items = []
@@ -1287,10 +1319,7 @@ def serve_live_hybrid_inspector(
                 "from_trend": rec.from_trend,
                 "ranker_model": str(m.get("ranker_model") or ("unified_gbt_v1" if rec.from_als else "trending_only")),
                 "final_score": round(rec.final_score, 6),
-                "cadence_component": round(rec.normalized_als_score, 6),
-                "als_component": float(m.get("als_component", rec.normalized_als_score if rec.from_als else 0.0)),
-                "graph_component": float(m.get("graph_component", 0.0)),
-                "global_component": float(m.get("global_component", rec.normalized_pagerank_score)),
+                "normalized_model_score": round(rec.normalized_als_score, 6),
                 "trend_score": round(rec.normalized_trend_score, 6),
                 "pagerank_norm": round(rec.normalized_pagerank_score, 6),
             }

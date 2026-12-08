@@ -107,7 +107,7 @@ services:
       target: spark
     image: instacart-spark:3.5.5
     hostname: spark-worker
-    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1g", "spark://spark-master:7077"]
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1536m", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
     depends_on:
@@ -126,7 +126,7 @@ services:
       target: spark
     image: instacart-spark:3.5.5
     hostname: spark-worker-2
-    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1g", "spark://spark-master:7077"]
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1536m", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
     depends_on:
@@ -140,7 +140,7 @@ services:
 
   mongodb:
     image: mongo:7.0.16
-    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25"]
+    command: ["mongod", "--wiredTigerCacheSizeGB", "0.5"]
     volumes:
       - mongodb_data:/data/db
     healthcheck:
@@ -179,7 +179,7 @@ services:
       MODULE3_ROOT: hdfs://namenode:8020/instacart
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       MONGODB_URI: mongodb://mongodb:27017/instacart
-      PYSPARK_SUBMIT_ARGS: --conf spark.driver.host=module3 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
+      PYSPARK_SUBMIT_ARGS: --driver-memory 1g --conf spark.driver.host=module3 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
     volumes:
       - .:/workspace
       - stream_checkpoint_data:/run/checkpoints

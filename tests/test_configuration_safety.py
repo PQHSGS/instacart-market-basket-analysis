@@ -16,11 +16,14 @@ from src.module4 import tuning
 from src.module4.tuning import _trial_grid
 
 
-@pytest.mark.parametrize("config", [BatchConfig(), StreamConfig(), ModelConfig()])
-def test_module_defaults_remain_immutable_and_preserve_storage_contract(config):
+@pytest.mark.parametrize(
+    "config,expected_parts",
+    [(BatchConfig(), 8), (StreamConfig(), 8), (ModelConfig(), 16)],
+)
+def test_module_defaults_remain_immutable_and_preserve_storage_contract(config, expected_parts):
     assert config.root == "hdfs://namenode:8020/instacart"
     assert config.master == "local[2]"
-    assert config.shuffle_partitions == 8
+    assert config.shuffle_partitions == expected_parts
     with pytest.raises(FrozenInstanceError):
         config.root = "file:///changed"
 
@@ -225,7 +228,7 @@ def test_als_constructor_rejects_invalid_numeric_parameters(field, value):
 def test_als_valid_yaml_keeps_selected_parameters_and_missing_file_defaults(tmp_path, monkeypatch):
     monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     assert asdict(_trial_grid(1)[0]) == {
-        "rank": 32, "max_iter": 10, "reg_param": 0.1, "alpha": 10.0, "strength_col": "strength_raw",
+        "rank": 32, "max_iter": 10, "reg_param": 0.1, "alpha": 10.0, "strength_col": "strength_log",
     }
     directory = tmp_path / "config"
     directory.mkdir()

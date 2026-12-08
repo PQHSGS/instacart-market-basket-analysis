@@ -162,13 +162,18 @@ class SyntheticConfig:
             if time_mode is not None
             else (str(section["time_mode"]) if scenario is None else None)
         )
+        resolved_limit = (
+            limit_users
+            if limit_users is not None
+            else (int(section["limit_users"]) if section.get("limit_users") is not None else None)
+        )
         delta_cfg = section.get("delta_sampler")
         config = cls.from_scenario(
             resolved_scenario,
             seed=resolved_seed,
             scatter_window_weeks=resolved_weeks,
             time_mode=resolved_time_mode,
-            limit_users=limit_users,
+            limit_users=resolved_limit,
         )
         if scenario is None and isinstance(delta_cfg, dict):
             kind = str(delta_cfg["kind"])

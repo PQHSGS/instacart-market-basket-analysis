@@ -307,6 +307,8 @@ class ControlRoomProductSummary(StrictResponse):
 
 class ControlRoomCatalogResponse(StrictResponse):
     sample_user_ids: list[StrictInt]
+    total_indexed_users: StrictInt = Field(default=0, ge=0)
+    total_graph_products: StrictInt = Field(default=0, ge=0)
     trend_namespaces: list[StrictStr]
     active_model_version: StrictStr | None
     active_graph_version: StrictStr | None
@@ -325,10 +327,7 @@ class HybridServeItem(StrictResponse):
     from_trend: StrictBool
     ranker_model: StrictStr
     final_score: FiniteFloat = Field(ge=0)
-    cadence_component: FiniteFloat = Field(ge=0)
-    als_component: FiniteFloat = Field(ge=0)
-    graph_component: FiniteFloat = Field(ge=0)
-    global_component: FiniteFloat = Field(ge=0)
+    normalized_model_score: FiniteFloat = Field(default=0.0, ge=0)
     trend_score: FiniteFloat = Field(ge=0)
     pagerank_norm: FiniteFloat = Field(ge=0)
 
@@ -349,7 +348,7 @@ class HybridServeResponse(StrictResponse):
 
 
 class StreamTriggerRequest(StrictResponse):
-    scenario: Literal["normal", "burst_banana_organic", "out_of_order_late"] = "burst_banana_organic"
+    scenario: Literal["normal", "peak_hour_rush", "out_of_order_late"] = "peak_hour_rush"
     count: StrictInt = Field(default=600, ge=50, le=3000)
     focus_product_id: StrictInt | None = Field(default=None, gt=0)
 

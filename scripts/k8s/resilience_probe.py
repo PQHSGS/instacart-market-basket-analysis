@@ -40,8 +40,13 @@ def _wait_for_pod_revive(
     replacement_seen_s: float | None = None
     ready_s: float | None = None
     replacement_name: str | None = None
+    last_state: str | None = None
+    timeline: list[dict[str, Any]] = [
+        {"t_seconds": 0.0, "phase": "Terminated", "pod": terminated_name, "detail": "kubectl delete pod --force"},
+    ]
 
     while time.monotonic() - started < timeout_s:
+        elapsed = round(time.monotonic() - started, 3)
         raw = _run(_kubectl(kubeconfig, context, namespace, "get", "pods", "-l", label_selector, "-o", "json"))
         items = json.loads(raw).get("items", [])
         active = [
@@ -50,8 +55,21 @@ def _wait_for_pod_revive(
             and not p["metadata"].get("deletionTimestamp")
         ]
         if active and replacement_seen_s is None:
-            replacement_seen_s = round(time.monotonic() - started, 3)
+            replacement_seen_s = elapsed
             replacement_name = active[-1]["metadata"]["name"]
+            entry = {"t_seconds": replacement_seen_s, "phase": "Scheduled", "pod": replacement_name, "detail": "ReplicaSet created replacement pod"}
+            timeline.append(entry)
+            print(f"[k8s-probe] +{entry['t_seconds']}s {entry['phase']} {replacement_name}", flush=True)
+        if active:
+            target = next((p for p in active if p["metadata"]["name"] == replacement_name), active[-1])
+            statuses = target.get("status", {}).get("containerStatuses", [])
+            waiting_reason = next((s.get("state", {}).get("waiting", {}).get("reason") for s in statuses if s.get("state", {}).get("waiting")), None)
+            pod_phase = waiting_reason or target.get("status", {}).get("phase") or "Unknown"
+            if pod_phase != last_state and pod_phase not in {"Pending", "Running"}:
+                last_state = pod_phase
+                entry = {"t_seconds": elapsed, "phase": pod_phase, "pod": target["metadata"]["name"], "detail": "Container state transition"}
+                timeline.append(entry)
+                print(f"[k8s-probe] +{elapsed}s {pod_phase} {target['metadata']['name']}", flush=True)
         ready_pods = [
             p for p in active
             if any(
@@ -60,13 +78,17 @@ def _wait_for_pod_revive(
             )
         ]
         if len(ready_pods) >= expected_ready_count:
-            ready_s = round(time.monotonic() - started, 3)
+            ready_s = elapsed
+            rep = replacement_name or ready_pods[-1]["metadata"]["name"]
+            timeline.append({"t_seconds": ready_s, "phase": "Ready", "pod": rep, "detail": "Container running & ReadinessProbe=True"})
+            print(f"[k8s-probe] +{ready_s}s Ready {rep}", flush=True)
             return {
                 "terminated_pod": terminated_name,
-                "replacement_pod": replacement_name or ready_pods[-1]["metadata"]["name"],
+                "replacement_pod": rep,
                 "replacement_scheduled_seconds": replacement_seen_s,
                 "ready_seconds": ready_s,
                 "status": "revived_and_ready",
+                "phase_timeline": timeline,
             }
         time.sleep(1.0)
     raise TimeoutError(f"Pod matching {label_selector} did not recover within {timeout_s}s")
@@ -111,11 +133,19 @@ def run_probe(run_id: str, kubeconfig: str | None, context: str | None, output: 
         if spark_state["alive_workers"] >= 2:
             break
         time.sleep(1.0)
+    rereg_s = round((worker_revive["ready_seconds"] or 0.0) + (time.monotonic() - master_wait_start), 3)
     worker_revive["spark_master_alive_workers_after"] = spark_state["alive_workers"]
     worker_revive["spark_master_total_cores_after"] = spark_state["total_cores"]
-    worker_revive["total_cluster_reregister_seconds"] = round(
-        (worker_revive["ready_seconds"] or 0.0) + (time.monotonic() - master_wait_start), 3
+    worker_revive["total_cluster_reregister_seconds"] = rereg_s
+    worker_revive.setdefault("phase_timeline", []).append(
+        {
+            "t_seconds": rereg_s,
+            "phase": "Registered",
+            "pod": worker_revive["replacement_pod"],
+            "detail": f"Spark Master ALIVE ({spark_state['alive_workers']} workers, {spark_state['total_cores']} cores)",
+        }
     )
+    print(f"[k8s-probe] +{rereg_s}s Registered {worker_revive['replacement_pod']}", flush=True)
 
     api_pods = json.loads(
         _run(_kubectl(kubeconfig, context, namespace, "get", "pods", "-l", "app.kubernetes.io/name=module4d-api", "-o", "json"))

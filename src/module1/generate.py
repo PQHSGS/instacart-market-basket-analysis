@@ -298,6 +298,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Finalize and write in chunks of this many users to bound peak memory")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--format", dest="fmt", default="parquet", choices=("parquet", "jsonl"))
+    parser.add_argument(
+        "--sort-by-event-time",
+        action="store_true",
+        help="Re-order finalized Parquet events chronologically for zero-sort Kafka streaming replay",
+    )
     parser.add_argument("--list-scenarios", action="store_true")
     args = parser.parse_args(argv)
 
@@ -305,16 +310,13 @@ def main(argv: list[str] | None = None) -> int:
         print(preset_summary())
         return 0
 
-    if args.scenario is None and args.scatter_weeks is None and args.time_mode is None and args.seed is None:
-        config = SyntheticConfig.from_pipeline_config(limit_users=args.limit_users)
-    else:
-        config = SyntheticConfig.from_pipeline_config(
-            scenario=args.scenario,
-            seed=args.seed,
-            scatter_window_weeks=args.scatter_weeks,
-            time_mode=args.time_mode,
-            limit_users=args.limit_users,
-        )
+    config = SyntheticConfig.from_pipeline_config(
+        scenario=args.scenario,
+        seed=args.seed,
+        scatter_window_weeks=args.scatter_weeks,
+        time_mode=args.time_mode,
+        limit_users=args.limit_users,
+    )
 
     clean_dir = Path(args.data_dir)
     output_dir = Path(args.output_dir) if args.output_dir else clean_dir.parent / "synthesized"
@@ -373,6 +375,30 @@ def main(argv: list[str] | None = None) -> int:
     writer.close()
     del grouped_orders, order_products, sorted_batch_idx
 
+    event_sort_order = None
+    if args.sort_by_event_time and args.fmt == "parquet":
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+        from .event_reader import SORT_FIELDS, iter_ordered_events
+
+        sorted_tmp = output_dir / "events.sorted.tmp.parquet"
+        src_path = Path(writer.path)
+        schema = pq.ParquetFile(src_path).schema_arrow
+        pq_writer = pq.ParquetWriter(sorted_tmp, schema, compression=PARQUET_COMPRESSION)
+        try:
+            buf: list[dict] = []
+            for row in iter_ordered_events(src_path, input_sorted=False):
+                buf.append(row)
+                if len(buf) >= 65_536:
+                    pq_writer.write_table(pa.Table.from_pylist(buf, schema=schema))
+                    buf.clear()
+            if buf:
+                pq_writer.write_table(pa.Table.from_pylist(buf, schema=schema))
+        finally:
+            pq_writer.close()
+        sorted_tmp.replace(src_path)
+        event_sort_order = [name for name, _ in SORT_FIELDS]
+
     daily_counts = pd.Series(writer.daily_counts, dtype="int64").sort_index()
     stats = {
         "config": config.to_dict(),
@@ -396,6 +422,8 @@ def main(argv: list[str] | None = None) -> int:
         "mean_daily": round(float(daily_counts.mean()), 1) if len(daily_counts) else 0.0,
         "monotonic_violations": writer.violations_count,
     }
+    if event_sort_order is not None:
+        stats["event_sort_order"] = event_sort_order
     (output_dir / "manifest.json").write_text(json.dumps(stats, indent=2, default=str))
 
     print(f"[wrote ] {stats['output']}")

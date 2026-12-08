@@ -29,8 +29,8 @@ UNIFIED_FEATURE_COLS: tuple[str, ...] = (
 @dataclass(frozen=True)
 class RankerConfig:
     half_life_orders: int = 5
-    max_iter: int = 25
-    max_depth: int = 5
+    max_iter: int = 12
+    max_depth: int = 4
     step_size: float = 0.1
     max_train_users: int = 15000
     history_candidate_k: int = 35

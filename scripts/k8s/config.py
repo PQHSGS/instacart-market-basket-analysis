@@ -60,8 +60,10 @@ def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
     for section in ("pipeline_steps", "acceptance", "infrastructure"):
         for name, value in result[section].items():
             positive_int(value, f"{section}.{name}")
-    for name in ("scatter_weeks", "limit_users", "limit_events"):
+    for name in ("scatter_weeks", "limit_events"):
         positive_int(result["synthesis"][name], f"synthesis.{name}")
+    if result["synthesis"]["limit_users"] is not None:
+        positive_int(result["synthesis"]["limit_users"], "synthesis.limit_users")
     for name in ("fixture_duration_seconds", "full_duration_seconds", "mongo_top_k", "full_max_offsets_per_trigger"):
         positive_int(result["streaming"][name], f"streaming.{name}")
     for name in ("fixture_rate", "full_rate"):

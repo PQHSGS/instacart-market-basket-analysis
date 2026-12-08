@@ -261,7 +261,7 @@ def publish_rows(
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--feed", default=str(Path("data/synthesized/scatter_3m")))
+    parser.add_argument("--feed", default=str(Path("data/synthesized/latest")))
     parser.add_argument("--bootstrap", default="localhost:9092")
     parser.add_argument("--topic", default=DEFAULT_TOPIC)
     parser.add_argument("--replay-speed", type=float, default=1.0)

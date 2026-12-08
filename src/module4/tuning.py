@@ -40,7 +40,18 @@ def _trial_grid(max_trials: int = 12) -> list[ALSParams]:
     pipeline_cfg = REPOSITORY_ROOT / "config" / "pipeline.yaml"
     if pipeline_cfg.exists():
         als_cfg = config_section(read_yaml_mapping(pipeline_cfg), "models", "als")
-        if set(als_cfg) - {"rank", "max_iter", "reg_param", "alpha", "strength_col", "recommendation_k", "pilot_users", "max_trials"}:
+        if set(als_cfg) - {
+            "rank",
+            "max_iter",
+            "reg_param",
+            "alpha",
+            "strength_col",
+            "recommendation_k",
+            "als_blocks",
+            "shuffle_partitions",
+            "pilot_users",
+            "max_trials",
+        }:
             raise ValueError("models.als contains unsupported settings")
         if als_cfg:
             integer_params = {}
@@ -62,7 +73,7 @@ def _trial_grid(max_trials: int = 12) -> list[ALSParams]:
                 raise ValueError("models.als reg_param and alpha must be finite numbers") from None
             custom_params = ALSParams(
                 **integer_params, reg_param=reg_param, alpha=alpha,
-                strength_col=str(als_cfg.get("strength_col", "strength_raw")),
+                strength_col=str(als_cfg.get("strength_col", "strength_log")),
             )
 
     candidates = [

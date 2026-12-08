@@ -362,7 +362,7 @@ def _evaluation_group(value: Any, group_name: str) -> dict[str, Any]:
         users = _integer(cohort.get("users"), f"{cohort_name}.users", minimum=1)
         definition = _text(cohort.get("definition"), f"{cohort_name}.definition") if "definition" in cohort else None
         metrics_in = cohort.get("metrics")
-        if not isinstance(metrics_in, dict) or set(metrics_in) != set(_MODEL_KEYS):
+        if not isinstance(metrics_in, dict) or not set(_MODEL_KEYS).issubset(metrics_in):
             raise InvalidEvidence(f"{cohort_name} model metrics are incomplete")
         metrics_out = {}
         for model_name in _MODEL_KEYS:
@@ -811,7 +811,6 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
         ("pandas_vs_spark", "docs/assets/pandas_vs_spark.json"),
         ("k8s_resilience", "docs/assets/k8s_resilience.json"),
         ("archived_benchmarks", "docs/assets/current-hardening-2026-10-03.json"),
-        ("archived_analytics", "docs/assets/analytics.json"),
     ):
         loaded = _safe_load(base / rel)
         if loaded is not None:
@@ -838,23 +837,16 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
-        m2_runs: list[tuple[int, Path, dict[str, Any], dict[str, Any] | None]] = []
+        m2_runs: list[tuple[int, Path, dict[str, Any]]] = []
         for p in candidates:
             s = _safe_load(p / "summary.json")
             a = _safe_load(p / "analytics.json")
             if s is not None:
                 interactions = int(((a or {}).get("counts") or {}).get("interactions") or 0)
-                m2_runs.append((interactions, p, s, a))
+                m2_runs.append((interactions, p, s))
         if m2_runs:
-            _, latest_p, latest_s, latest_a = m2_runs[0]
-            artifacts["live_module2_latest"] = {"run_dir": latest_p.name, **latest_s}
-            full_entry = max(m2_runs, key=lambda item: (item[0], item[1].stat().st_mtime))
-            _, best_p, best_s, best_a = full_entry
+            _, best_p, best_s = max(m2_runs, key=lambda item: (item[0], item[1].stat().st_mtime))
             artifacts["live_module2_benchmarks"] = {"run_dir": best_p.name, **best_s}
-            if best_a is not None:
-                artifacts["live_module2_analytics"] = {"run_dir": best_p.name, **best_a}
-            elif latest_a is not None:
-                artifacts["live_module2_analytics"] = {"run_dir": latest_p.name, **latest_a}
 
     m4_dir = base / "results" / "module4"
     if m4_dir.is_dir():

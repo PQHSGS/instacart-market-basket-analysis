@@ -187,7 +187,20 @@ def start_demo(run_id: str | None = None, env_file: Path | None = None) -> str:
     return run_id
 
 
-def _prepare_live_slice(users: int) -> Path:
+def _load_live_profile() -> tuple[dict[str, object], dict[str, object]]:
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from src.common.runtime import config_section, read_yaml_mapping
+
+    root_cfg = read_yaml_mapping(ROOT / "config" / "pipeline.yaml")
+    return (
+        config_section(root_cfg, "profiles", "live_calibrated"),
+        config_section(root_cfg, "streaming"),
+    )
+
+
+def _prepare_live_slice(users: int, scatter_weeks: int) -> Path:
+    """Build a proportional train+test cohort slice (matching full 63.6%/36.4% split) for HDFS staging."""
     import numpy as np
     import pandas as pd
 
@@ -196,7 +209,7 @@ def _prepare_live_slice(users: int) -> Path:
         raise DemoError(
             "data/clean/orders.parquet not found; run `python -m src.module1.clean` first or use `demo.py up` for synthetic fixture UI."
         )
-    out_root = ROOT / "data" / "synthesized" / f"demo_live_{users}"
+    out_root = ROOT / "data" / "synthesized" / f"demo_calibrated_{users}"
     clean_dst = out_root / "clean"
     feed_dst = out_root / "feed"
     if clean_dst.exists():
@@ -206,10 +219,10 @@ def _prepare_live_slice(users: int) -> Path:
     clean_dst.mkdir(parents=True, exist_ok=True)
 
     orders = pd.read_parquet(clean_src / "orders.parquet")
-    train_users = np.sort(orders.loc[orders["eval_set"] == "train", "user_id"].unique())
-    sampled = np.sort(np.random.default_rng(42).choice(train_users, size=min(users, len(train_users)), replace=False))
+    all_users = np.sort(orders["user_id"].unique())
+    sampled = np.sort(np.random.default_rng(42).choice(all_users, size=min(users, len(all_users)), replace=False))
     user_set = set(sampled.tolist())
-    sub_orders = orders[orders["user_id"].isin(user_set) & orders["eval_set"].isin(["prior", "train"])].copy()
+    sub_orders = orders[orders["user_id"].isin(user_set) & orders["eval_set"].isin(["prior", "train", "test"])].copy()
     sub_orders.to_parquet(clean_dst / "orders.parquet", index=False)
 
     prior_oids = set(sub_orders.loc[sub_orders["eval_set"] == "prior", "order_id"].tolist())
@@ -226,7 +239,7 @@ def _prepare_live_slice(users: int) -> Path:
             sys.executable, "-m", "src.module1.generate",
             "--data-dir", str(clean_dst),
             "--output-dir", str(feed_dst),
-            "--scatter-weeks", "1",
+            "--scatter-weeks", str(scatter_weeks),
             "--limit-users", str(users),
             "--batch-users", str(min(users, 20000)),
         ]
@@ -234,55 +247,90 @@ def _prepare_live_slice(users: int) -> Path:
     return out_root
 
 
-def start_live_demo() -> None:
-    """Start the complete live Docker Compose stack (HDFS + Kafka + Spark Streaming + Unified GBT + Web Control Room)."""
-    users = 2000
+def _active_run_is_ready(expected_run_id: str) -> bool:
+    check = subprocess.run(
+        [
+            "docker", "compose", "exec", "-T", "mongodb", "mongosh", "--quiet", "instacart", "--eval",
+            (
+                f"const d = db.module4_snapshot_readiness.findOne({{_id:'active'}}); "
+                f"print(d && d.ready === true && d.run_id === '{expected_run_id}' ? 'READY' : 'MISSING');"
+            ),
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return check.returncode == 0 and "READY" in check.stdout
+
+
+def start_live_demo(*, rebuild: bool = False) -> None:
+    """Start the complete live Docker Compose stack driven by config/pipeline.yaml profiles.live_calibrated."""
+    profile, streaming_cfg = _load_live_profile()
+    users = int(profile["limit_users"])
+    scatter_weeks = int(profile["scatter_weeks"])
+    min_support = int(profile["min_support"])
+    pilot_users = int(profile["pilot_users"])
+    graph_min_edge = int(profile["graph_min_edge_weight"])
+    shuffle_parts = int(profile["shuffle_partitions"])
+    als_blocks = int(profile["als_blocks"])
+    kafka_partitions = int(streaming_cfg.get("kafka_partitions", 4))
+    state_provider = str(streaming_cfg.get("state_store_provider", "rocksdb"))
+    run_id = "live-calibrated-v1"
     port = 18000
+
     stop_live_demo(down_compose=False)
     slice_root: Path | None = None
     try:
-        slice_root = _prepare_live_slice(users)
         run(["docker", "compose", "build", "spark-master"])
         run(["docker", "build", "--target", "api", "-t", LIVE_API_IMAGE, "."])
         run(["docker", "compose", "up", "-d", "--wait", "kafka", "namenode", "datanode", "spark-master", "spark-worker", "spark-worker-2", "mongodb"])
 
-        run(["docker", "compose", "exec", "-T", "namenode", "hdfs", "dfsadmin", "-safemode", "wait"])
-        rel_slice = slice_root.relative_to(ROOT).as_posix()
-        run(
-            [
-                "docker", "compose", "exec", "-T", "spark-master", "python3", "-c",
-                (
-                    "from pathlib import Path; from hdfs import InsecureClient; "
-                    "from src.module1.stage_hdfs import stage_curated, stage_places, stage_interactions; "
-                    "c = InsecureClient('http://namenode:9870', user='root'); "
-                    f"stage_curated(c, 'http://namenode:9870', 'root', clean_dir=Path('{rel_slice}/clean'), rewrite_datanode_to_localhost=False); "
-                    "stage_places(c); "
-                    f"stage_interactions(c, Path('{rel_slice}/feed'), 'http://namenode:9870', 'root', rewrite_datanode_to_localhost=False)"
-                ),
-            ]
-        )
-        shutil.rmtree(slice_root, ignore_errors=True)
-        slice_root = None
+        need_batch = rebuild or not _active_run_is_ready(run_id)
+        if need_batch:
+            slice_root = _prepare_live_slice(users, scatter_weeks)
+            run(["docker", "compose", "exec", "-T", "namenode", "hdfs", "dfsadmin", "-safemode", "wait"])
+            rel_slice = slice_root.relative_to(ROOT).as_posix()
+            run(
+                [
+                    "docker", "compose", "exec", "-T", "spark-master", "python3", "-c",
+                    (
+                        "from pathlib import Path; from hdfs import InsecureClient; "
+                        "from src.module1.stage_hdfs import stage_curated, stage_places, stage_interactions; "
+                        "c = InsecureClient('http://namenode:9870', user='root'); "
+                        f"stage_curated(c, 'http://namenode:9870', 'root', clean_dir=Path('{rel_slice}/clean'), rewrite_datanode_to_localhost=False); "
+                        "stage_places(c); "
+                        f"stage_interactions(c, Path('{rel_slice}/feed'), 'http://namenode:9870', 'root', rewrite_datanode_to_localhost=False)"
+                    ),
+                ]
+            )
+            shutil.rmtree(slice_root, ignore_errors=True)
+            slice_root = None
 
-        preserve_m2 = (ROOT / "results" / "module2").exists()
-        preserve_m4 = (ROOT / "results" / "module4").exists()
-        run(
-            [
-                "docker", "compose", "run", "--rm", "module2", "stats",
-                "--run-id", "live-demo-v1", "--output", "/tmp/m2-live" if preserve_m2 else "results/module2",
-                "--min-support", "5", "--shuffle-partitions", "8",
-            ]
-        )
-        run(
-            [
-                "docker", "compose", "run", "--rm", "module4", "all",
-                "--run-id", "live-demo-v1", "--output", "/tmp/m4-live" if preserve_m4 else "results/module4",
-                "--model-version", "als-live-demo-v1", "--graph-version", "graph-live-demo-v1",
-                "--pilot-users", "500", "--max-trials", "1",
-                "--graph-top-products", "2500", "--graph-min-edge-weight", "3",
-                "--shuffle-partitions", "8", "--executor-memory", "1g",
-            ]
-        )
+            m2_out = ROOT / "results" / "module2" / run_id
+            m4_out = ROOT / "results" / "module4" / run_id
+            if m2_out.exists():
+                shutil.rmtree(m2_out)
+            if m4_out.exists():
+                shutil.rmtree(m4_out)
+            run(
+                [
+                    "docker", "compose", "run", "--rm", "module2", "stats",
+                    "--run-id", run_id, "--output", "results/module2",
+                    "--min-support", str(min_support), "--shuffle-partitions", str(shuffle_parts),
+                ]
+            )
+            run(
+                [
+                    "docker", "compose", "run", "--rm", "module4", "all",
+                    "--run-id", run_id, "--output", "results/module4",
+                    "--model-version", f"als-{run_id}", "--graph-version", f"graph-{run_id}",
+                    "--pilot-users", str(pilot_users), "--max-trials", "1",
+                    "--graph-min-edge-weight", str(graph_min_edge),
+                    "--als-blocks", str(als_blocks),
+                    "--shuffle-partitions", str(shuffle_parts), "--executor-memory", "1g",
+                ]
+            )
         run(
             [
                 "docker", "compose", "exec", "-T", "mongodb", "mongosh", "--quiet", "instacart", "--eval",
@@ -296,7 +344,12 @@ def start_live_demo() -> None:
         run(
             [
                 "docker", "compose", "run", "--rm", "--entrypoint", "python3", "module3", "-c",
-                "from src.module3.kafka_utils import create_topic; create_topic('kafka:29092', 'instacart-purchase-events', partitions=2, reset=True)",
+                (
+                    "import shutil; from pathlib import Path; "
+                    "from src.module3.kafka_utils import create_topic; "
+                    "shutil.rmtree(Path('/run/checkpoints/stream-live-v1'), ignore_errors=True); "
+                    f"create_topic('kafka:29092', 'instacart-purchase-events', partitions={kafka_partitions}, reset=True)"
+                ),
             ]
         )
         run(
@@ -307,9 +360,13 @@ def start_live_demo() -> None:
                 "--checkpoint-id", "stream-live-v1", "--checkpoint-root", "/run/checkpoints",
                 "--master", "spark://spark-master:7077", "--bootstrap-servers", "kafka:29092",
                 "--topic", "instacart-purchase-events", "--starting-offsets", "earliest",
-                "--window-short", "15 seconds", "--window-long", "30 seconds",
-                "--slide", "15 seconds", "--watermark", "20 seconds",
-                "--trigger-interval", "5 seconds", "--publish-trend-bundles",
+                "--window-short", str(profile["streaming_window_short"]),
+                "--window-long", str(profile["streaming_window_long"]),
+                "--slide", str(profile["streaming_slide"]),
+                "--watermark", str(profile["streaming_watermark"]),
+                "--trigger-interval", str(profile["trigger_interval"]),
+                "--state-store-provider", state_provider,
+                "--publish-trend-bundles",
                 "--trend-source-namespace", "instacart-live", "--trend-source-scope", "live_control_room",
                 "--duration-seconds", "7200",
             ]
@@ -379,7 +436,8 @@ def main(argv: list[str] | None = None) -> int:
     up.add_argument("--env-file", type=Path, help="write the private environment file here")
     down = commands.add_parser("down", help="stop a fixture demo session and discard its data")
     down.add_argument("run_id", help="the 12 hexadecimal run identifier")
-    commands.add_parser("live-up", help="start the full live Compose stack (Kafka + Spark Streaming + GBT + Web Control Room)")
+    live_up = commands.add_parser("live-up", help="start the full live Compose stack (Kafka + Spark Streaming + GBT + Web Control Room)")
+    live_up.add_argument("--rebuild", action="store_true", help="force fresh HDFS staging and Module 2/4 calibrated rebuild")
     commands.add_parser("live-down", help="stop the full live Compose stack")
     arguments = parser.parse_args(argv)
     if arguments.command == "up":
@@ -387,7 +445,7 @@ def main(argv: list[str] | None = None) -> int:
     elif arguments.command == "down":
         stop_demo(arguments.run_id)
     elif arguments.command == "live-up":
-        start_live_demo()
+        start_live_demo(rebuild=arguments.rebuild)
     else:
         stop_live_demo(down_compose=True)
     return 0

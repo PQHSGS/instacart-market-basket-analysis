@@ -178,8 +178,8 @@ def build_parser():
     parser.add_argument("--executor-cores", type=int)
     parser.add_argument("--total-cores", type=int)
     parser.add_argument("--als-blocks", type=int)
-    parser.add_argument("--pilot-users", type=int, default=5000)
-    parser.add_argument("--max-trials", type=int, default=12)
+    parser.add_argument("--pilot-users", type=int, default=None)
+    parser.add_argument("--max-trials", type=int, default=None)
     parser.add_argument("--output", type=Path, default=Path("results/module4"))
     parser.add_argument("--scope", choices=["staged_curated", "staged_fixture", "full_data"], default="staged_curated")
     parser.add_argument("--source-receipt", type=Path)
@@ -247,7 +247,14 @@ def main(argv=None):
         )
         if getattr(args, key) is not None
     }
-    config = Config.environment(**overrides)
+    config = Config.from_pipeline_config(**overrides)
+    from ..common.runtime import config_section, read_yaml_mapping
+
+    als_yaml = config_section(read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "models", "als")
+    if args.pilot_users is None:
+        args.pilot_users = int(als_yaml.get("pilot_users", 5000))
+    if args.max_trials is None:
+        args.max_trials = int(als_yaml.get("max_trials", 1))
 
     if args.scope == "full_data" and args.source_receipt is None:
         raise ValueError("full_data scope requires --source-receipt from the verified source download")

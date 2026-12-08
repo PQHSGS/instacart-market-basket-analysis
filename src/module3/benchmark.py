@@ -142,7 +142,6 @@ def _run_trial(
         config,
         topic=topic,
         starting_offsets="earliest",
-        trigger_interval="3 seconds",
     )
 
     def start_producer(_query):

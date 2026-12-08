@@ -47,28 +47,26 @@ def run() -> dict[str, Any]:
         expect(page.locator("#health-pill")).to_have_text("API Online", timeout=15_000)
         expect(page.locator("#pipeline-flow-box .pipe-step").first).to_be_visible(timeout=15_000)
         expect(page.locator("#catalyst-table-wrap table")).to_be_visible(timeout=15_000)
+        expect(page.locator("#spark-stages-wrap table")).to_be_visible(timeout=15_000)
         expect(page.locator("#pandas-vs-spark-box")).to_contain_text("Pandas", timeout=10_000)
         expect(page.locator("#btn-live-bench")).to_be_visible(timeout=10_000)
 
-        page.get_by_role("tab", name="2. Live Kafka Streaming").click()
-        expect(page.get_by_role("heading", name="Kafka → Spark Structured Streaming Scenario Console")).to_be_visible()
+        page.get_by_role("tab", name="2. Streaming Peak Stress & Live Cluster").click()
+        expect(page.get_by_role("heading", name="Kafka → Spark Structured Streaming Peak-Stress & Cluster Console")).to_be_visible()
         page.locator("#btn-stream-refresh").click()
         page.wait_for_timeout(500)
         expect(page.locator("#kafka-lag-strip")).to_be_visible(timeout=10_000)
+        expect(page.get_by_role("heading", name="Live Spark Cluster & Running Applications")).to_be_visible()
 
-        page.get_by_role("tab", name="3. GraphFrames & O(1) Serving").click()
-        expect(page.get_by_role("heading", name="GraphFrames Scale & O(1) Serving (Exact Module 4C Formula)")).to_be_visible()
-        expect(page.locator("#serving-speed-strip")).to_contain_text("Live MongoDB Read", timeout=15_000)
+        page.get_by_role("tab", name="3. Lambda Serving & Distributed Graph").click()
+        expect(page.get_by_role("heading", name="Lambda Architecture Serving Layer & Full-Catalog GraphFrames")).to_be_visible()
+        expect(page.locator("#serving-speed-strip")).to_contain_text("Live MongoDB IXSCAN", timeout=15_000)
+        expect(page.locator("#shopper-id-input")).to_be_visible(timeout=10_000)
         if catalog["sample_user_ids"]:
             expect(page.locator("#hybrid-recs-list .rec-item").first).to_be_visible(timeout=15_000)
             expect(page.locator("#hybrid-recs-list .rec-item .btn-buy").first).to_be_visible(timeout=15_000)
             page.locator("#hybrid-recs-list .rec-item").first.click()
             expect(page.locator("#graph-svg-wrap svg")).to_be_visible(timeout=15_000)
-
-        page.get_by_role("tab", name="4. Atomicity & Cluster Resilience").click()
-        expect(page.get_by_role("heading", name="Live Spark Cluster & Running Applications")).to_be_visible()
-        expect(page.locator("#atomic-audit-box")).to_contain_text("user_recommendations", timeout=10_000)
-        expect(page.locator("#k8s-audit-box")).to_contain_text("spark-worker", timeout=10_000)
 
         rendered = page.locator("body").inner_text(timeout=5_000)
         if re.search(r"(?i)(mongodb(?:\+srv)?://|password|passwd|secret)", rendered):
@@ -83,12 +81,13 @@ def run() -> dict[str, Any]:
         "chromium_version": chromium_version,
         "url": UI_URL,
         "tabs_verified": [
-            "1. Batch Scale & Spark Engine",
-            "2. Live Kafka Streaming",
-            "3. GraphFrames & O(1) Serving",
-            "4. Atomicity & Cluster Resilience",
+            "1. Batch Storage & Engine Race",
+            "2. Streaming Peak Stress & Live Cluster",
+            "3. Lambda Serving & Distributed Graph",
         ],
         "sample_users_found": len(catalog["sample_user_ids"]),
+        "total_indexed_users": catalog.get("total_indexed_users", 0),
+        "total_graph_products": catalog.get("total_graph_products", 0),
         "top_products_found": len(catalog["top_products"]),
         "javascript_exceptions": page_errors,
     }

@@ -15,7 +15,7 @@ from typing import Any
 
 MEMORY_LIMIT_MIB = 2048
 _PANDAS_LIMIT_BYTES = MEMORY_LIMIT_MIB * 1024 * 1024
-_PANDAS_TIMEOUT_S = 35.0
+_PANDAS_TIMEOUT_S = 60.0
 _SPARK_TIMEOUT_S = 180.0
 
 _PANDAS_SCRIPT = """
@@ -49,19 +49,21 @@ from pyspark.sql import SparkSession, functions as F
 
 prior_path, orders_path, master = sys.argv[1], sys.argv[2], sys.argv[3]
 t0 = time.monotonic()
-print(f"[{time.monotonic()-t0:.2f}s] Starting Spark ({master}, driver=1g, executor=1g -> 2 GiB total)...", flush=True)
+print(f"[{time.monotonic()-t0:.2f}s] Starting Spark ({master}, driver=512m + 2x768m cluster executors -> 2.0 GiB total)...", flush=True)
 builder = (
     SparkSession.builder.master(master)
     .appName("live-parallel-benchmark")
-    .config("spark.driver.memory", "1g")
-    .config("spark.sql.shuffle.partitions", "16")
+    .config("spark.driver.memory", "512m")
+    .config("spark.sql.shuffle.partitions", "32")
+    .config("spark.sql.autoBroadcastJoinThreshold", "-1")
+    .config("spark.sql.adaptive.autoBroadcastJoinThreshold", "-1")
     .config("spark.ui.enabled", "false")
 )
 if master.startswith("spark://"):
     builder = (
-        builder.config("spark.executor.memory", "1g")
+        builder.config("spark.executor.memory", "768m")
         .config("spark.cores.max", "2")
-        .config("spark.executor.cores", "2")
+        .config("spark.executor.cores", "1")
         .config("spark.driver.host", socket.gethostname())
     )
 spark = builder.getOrCreate()

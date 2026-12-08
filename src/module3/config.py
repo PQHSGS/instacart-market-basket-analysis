@@ -82,6 +82,10 @@ class Config:
     shuffle_partitions: int = 8
     repetitions: int = 3
     warmups: int = 1
+    spark_total_cores: int = 2
+    spark_executor_cores: int = 1
+    spark_executor_memory: str = "768m"
+    state_store_provider: str = "rocksdb"
 
     # Kafka source
     bootstrap_servers: str = "kafka:29092"
@@ -118,8 +122,20 @@ class Config:
     def __post_init__(self) -> None:
         if self.max_offsets_per_trigger is not None:
             positive_int(self.max_offsets_per_trigger, "max_offsets_per_trigger")
-        for name, value in (("shuffle_partitions", self.shuffle_partitions), ("repetitions", self.repetitions), ("warmups", self.warmups)):
+        for name, value in (
+            ("shuffle_partitions", self.shuffle_partitions),
+            ("repetitions", self.repetitions),
+            ("warmups", self.warmups),
+            ("spark_total_cores", self.spark_total_cores),
+            ("spark_executor_cores", self.spark_executor_cores),
+        ):
             positive_int(value, name)
+        if not isinstance(self.spark_executor_memory, str) or not re.fullmatch(
+            r"[1-9][0-9]*[mgMG]", self.spark_executor_memory
+        ):
+            raise ValueError("spark_executor_memory must be a positive Spark memory size")
+        if self.state_store_provider not in {"rocksdb", "hdfs"}:
+            raise ValueError("state_store_provider must be 'rocksdb' or 'hdfs'")
         if self.repetitions < 3:
             raise ValueError("Require positive partitions, >=3 measured runs and >=1 warm-up")
         if not isinstance(self.root, str) or not self.root.strip() or "\x00" in self.root or self.root.rstrip("/") in ("", "hdfs:", "file:"):
@@ -184,13 +200,24 @@ class Config:
 
     @classmethod
     def from_pipeline_config(cls, path: Path | None = None, **overrides) -> "Config":
-        """Load streaming window and trigger defaults from config/pipeline.yaml."""
+        """Load streaming window, trigger, and Spark resource defaults from config/pipeline.yaml."""
         yaml_path = path if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
         section = config_section(read_yaml_mapping(yaml_path), "streaming")
         yaml_values: dict[str, object] = {}
-        for key in ("window_short", "window_long", "slide", "watermark", "trigger_interval"):
+        for key in (
+            "window_short",
+            "window_long",
+            "slide",
+            "watermark",
+            "trigger_interval",
+            "spark_executor_memory",
+            "state_store_provider",
+        ):
             if key in section:
                 yaml_values[key] = str(section[key])
+        for key in ("spark_total_cores", "spark_executor_cores"):
+            if key in section:
+                yaml_values[key] = int(section[key])
         if "mongo_top_k" in section:
             yaml_values["mongo_top_k_per_window"] = int(section["mongo_top_k"])
         yaml_values.update(overrides)
@@ -233,12 +260,17 @@ def session(config: Config, event_dir: Path | None = None):
     """Create the Module 3 Spark session."""
     from ..common.spark import build_session
 
+    extra_config = {"spark.sql.streaming.metricsEnabled": "true"}
+    if config.state_store_provider == "rocksdb":
+        extra_config["spark.sql.streaming.stateStore.providerClass"] = (
+            "org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider"
+        )
     return build_session(
         config,
         event_dir,
         app_name="instacart-module3",
-        total_cores=2,
-        executor_memory="1g",
-        executor_cores=2,
-        extra_config={"spark.sql.streaming.metricsEnabled": "true"},
+        total_cores=config.spark_total_cores,
+        executor_memory=config.spark_executor_memory,
+        executor_cores=config.spark_executor_cores,
+        extra_config=extra_config,
     )

@@ -243,7 +243,7 @@ def render_pipeline_assets(
         tokens = {
             **base_tokens,
             "__STEP__": step,
-            "__BACKOFF_LIMIT__": "0" if step in {"replay", "hybrid"} else "1",
+            "__BACKOFF_LIMIT__": "2" if step == "replay" else ("0" if step == "hybrid" else "1"),
             "__DEADLINE_SECONDS__": str(get_step_timeout(step, mode)),
         }
         docs = _substitute_tokens(job_template, tokens)

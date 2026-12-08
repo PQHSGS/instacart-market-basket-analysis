@@ -319,11 +319,11 @@ def build_snapshot(
     finalized_rows = max(0, int(sink_result.get("finalized_rows") or 0))
     bundles_created = max(0, int(sink_result.get("bundles_created") or 0))
     default_policy = {
-        "window_short": "15 seconds",
-        "window_long": "30 seconds",
-        "slide": "15 seconds",
-        "watermark": "20 seconds",
-        "trigger_interval": "5 seconds",
+        "window_short": "30 minutes",
+        "window_long": "120 minutes",
+        "slide": "5 minutes",
+        "watermark": "10 minutes",
+        "trigger_interval": "10 seconds",
     }
     resolved_policy = {k: str((policy or {}).get(k, default_policy[k])) for k in _POLICY_KEYS}
     default_totals = {

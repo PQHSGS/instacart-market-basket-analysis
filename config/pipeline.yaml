@@ -4,13 +4,51 @@ synthesis:
   scatter_weeks: 4                 # 1, 4, 13, 26, 52
   seed: 42
   time_mode: "hash"                # uniform or hash
-  limit_users: 50                  # null for full run, integer for sample/fixture
+  limit_users: null                # null for full 206,209-user run, integer for calibrated slice
   limit_events: 5000
+  batch_users: 20000
   delta_sampler:
     kind: "exponential"            # exponential or uniform
     mean_s: 30.0
     lo_s: 5.0
     hi_s: 120.0
+
+# 1b. Batch Analytics Knobs
+analytics:
+  min_support: 100                 # Minimum prior purchases for Top Reordered leaderboard (full data)
+
+# 1c. Named Execution Profiles (Derived from Dataset & Hardware Constraints)
+profiles:
+  full:
+    scatter_weeks: 4
+    limit_users: null
+    min_support: 100
+    pilot_users: 5000
+    graph_top_products: null       # Full 49,688-product catalog
+    graph_min_edge_weight: 2
+    shuffle_partitions: 16
+    als_blocks: 8
+    streaming_window_short: "30 minutes"
+    streaming_window_long: "120 minutes"
+    streaming_slide: "5 minutes"
+    streaming_watermark: "10 minutes"
+    trigger_interval: "10 seconds"
+  live_calibrated:
+    # Derived: max_train_users (15,000) / full warm ratio (131,209 / 206,209 = 0.6363) = 23,574 users
+    # Covers 3.73M prior rows & 85.6% (42,523/49,688) catalog while publishing all 49,688 graph nodes.
+    scatter_weeks: 1
+    limit_users: 23574
+    min_support: 15                # Proportional to 100 * (23,574 / 206,209)
+    pilot_users: 3180              # Proportional pilot cohort (~13.5% of slice)
+    graph_top_products: null       # Full 49,688-product catalog (zero tail exclusion)
+    graph_min_edge_weight: 2
+    shuffle_partitions: 16
+    als_blocks: 8
+    streaming_window_short: "30 seconds"
+    streaming_window_long: "120 seconds"
+    streaming_slide: "10 seconds"
+    streaming_watermark: "30 seconds"
+    trigger_interval: "5 seconds"
 
 # 2. Recommendation Models Hyperparameters
 models:
@@ -21,6 +59,8 @@ models:
     alpha: 10.0
     strength_col: "strength_log"   # strength_raw or strength_log
     recommendation_k: 20
+    als_blocks: 8
+    shuffle_partitions: 16
     pilot_users: 5000
     max_trials: 1                  # 1 for explicit params above; >1 for grid search
   reorder:
@@ -40,10 +80,9 @@ models:
     reset_probability: 0.15
     max_iter: 10
   hybrid:
-    alpha: 0.5                     # ALS weight
+    alpha: 0.5                     # Model (Unified GBT / ALS) weight
     beta: 0.2                      # Graph / PageRank weight
     gamma: 0.3                     # Real-time Trend weight
-    window_minutes: 30
     output_top_k: 20
 
 # 3. Streaming & Replay Knobs
@@ -54,11 +93,16 @@ streaming:
   window_long: "120 minutes"
   slide: "5 minutes"
   fixture_rate: 100                # events/sec
-  full_rate: 4000                  # paced full-feed target, events/sec
+  full_rate: 2500                  # cluster-verified sustainable replay rate, events/sec
   fixture_duration_seconds: 90
   full_duration_seconds: 18000     # includes producer and terminal-offset drain
   mongo_top_k: 20
-  full_max_offsets_per_trigger: 40000
+  full_max_offsets_per_trigger: 25000
+  kafka_partitions: 4
+  spark_total_cores: 2             # 2 executors x 1 core x 768m across BOTH workers; leaves 2c free for Workspace 1
+  spark_executor_cores: 1
+  spark_executor_memory: "768m"
+  state_store_provider: "rocksdb"
 
 # 4. Operational Deadlines & Timeouts
 timeouts:

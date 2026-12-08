@@ -440,7 +440,7 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
         assert hybrid.status_code == 200
         assert hybrid.json()["items"][0]["ranker_model"] == "unified_gbt_v1"
 
-        trig = client.post("/api/v1/stream/trigger", json={"scenario": "burst_banana_organic", "count": 100})
+        trig = client.post("/api/v1/stream/trigger", json={"scenario": "peak_hour_rush", "count": 100})
         assert trig.status_code == 503
         assert trig.json()["error"]["code"] == "streaming_trigger_disabled"
 
@@ -528,10 +528,15 @@ def test_hybrid_serve_matches_canonical_ranker_and_reranks_from_trend_snapshot()
         assert batch_only["items"][0]["product_id"] == 501
         assert all(item["from_trend"] is False and item["trend_score"] == 0.0 for item in batch_only["items"])
 
+        cat = client.get("/api/v1/control-room/catalog").json()
+        assert cat["total_indexed_users"] >= 1
+        assert cat["total_graph_products"] >= 3
+
         hybrid = client.get(f"/api/v1/hybrid/serve/71?source_namespace={NAMESPACE}&mode=hybrid").json()
         assert hybrid["trend_available"] is True
         assert hybrid["items"][0]["product_id"] == 503
         assert hybrid["items"][0]["from_trend"] is True
+        assert hybrid["items"][0]["normalized_model_score"] >= 0.0
 
         expected = rank_hybrid_recommendations(
             71,
