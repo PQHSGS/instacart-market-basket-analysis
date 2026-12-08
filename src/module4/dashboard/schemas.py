@@ -119,6 +119,9 @@ class ALSRecommendationResponse(StrictResponse):
 
 class TrendItem(StrictResponse):
     product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr | None = Field(default=None, max_length=512)
+    purchase_count_30m: StrictInt = Field(default=0, ge=0)
+    purchase_count_120m: StrictInt = Field(default=0, ge=0)
     trend_score: FiniteFloat = Field(ge=0, le=1)
     trend_rank: StrictInt = Field(ge=1, le=20)
 
@@ -286,6 +289,7 @@ class GraphNeighborsResponse(StrictResponse):
     weighted_degree: StrictInt = Field(ge=0)
     neighbor_count: StrictInt = Field(ge=0)
     top_neighbors: list[GraphNeighborItem]
+    query_latency_ms: FiniteFloat = Field(default=0.0, ge=0)
     observed_at: datetime
 
 
@@ -319,6 +323,8 @@ class HybridServeItem(StrictResponse):
     department: StrictStr | None = None
     from_model: StrictBool
     from_trend: StrictBool
+    bought_in_session: StrictBool = False
+    co_bought_boost: FiniteFloat = Field(default=0.0, ge=0)
     ranker_model: StrictStr
     final_score: FiniteFloat = Field(ge=0)
     cadence_component: FiniteFloat = Field(ge=0)
@@ -331,11 +337,15 @@ class HybridServeItem(StrictResponse):
 
 class HybridServeResponse(StrictResponse):
     user_id: StrictInt = Field(gt=0)
+    mode: StrictStr = "hybrid"
     model_version: StrictStr | None
     graph_version: StrictStr | None
     source_namespace: StrictStr
     trend_available: StrictBool
     trend_window_end: datetime | None
+    query_latency_ms: FiniteFloat = Field(default=0.0, ge=0)
+    index_used: StrictStr = "IXSCAN uq_model_user_rank"
+    session_cart_ids: list[StrictInt] = Field(default_factory=list)
     weights: dict[str, FiniteFloat]
     items: list[HybridServeItem]
     observed_at: datetime
@@ -344,6 +354,7 @@ class HybridServeResponse(StrictResponse):
 class StreamTriggerRequest(StrictResponse):
     scenario: Literal["normal", "burst_banana_organic", "out_of_order_late"] = "burst_banana_organic"
     count: StrictInt = Field(default=600, ge=50, le=3000)
+    focus_product_id: StrictInt | None = Field(default=None, gt=0)
 
 
 class StreamTriggerResponse(StrictResponse):
@@ -351,9 +362,36 @@ class StreamTriggerResponse(StrictResponse):
     scenario: StrictStr
     topic: StrictStr
     events_sent: StrictInt = Field(ge=1)
+    base_events: StrictInt = Field(ge=0)
     late_events: StrictInt = Field(ge=0)
+    within_watermark_events: StrictInt = Field(ge=0)
+    beyond_watermark_events: StrictInt = Field(ge=0)
     duplicate_events: StrictInt = Field(ge=0)
     dispatched_at: datetime
+
+
+class SessionCheckoutRequest(StrictResponse):
+    user_id: StrictInt = Field(gt=0)
+    product_id: StrictInt = Field(gt=0)
+    burst_count: StrictInt = Field(default=200, ge=1, le=1000)
+
+
+class SessionCheckoutResponse(StrictResponse):
+    status: Literal["checked_out"]
+    user_id: StrictInt = Field(gt=0)
+    product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr
+    mongo_write_ms: FiniteFloat = Field(ge=0)
+    kafka_dispatched: StrictBool
+    kafka_events_sent: StrictInt = Field(ge=0)
+    checked_out_at: datetime
+
+
+class ClusterStatusResponse(StrictResponse):
+    spark: dict[str, Any]
+    kafka: dict[str, Any]
+    mongo: dict[str, Any]
+    observed_at: datetime
 
 
 class ControlRoomBenchmarksResponse(StrictResponse):

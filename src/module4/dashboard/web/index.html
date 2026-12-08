@@ -3,59 +3,62 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Instacart Big-Data Control Room</title>
+  <title>Instacart Big-Data Systems Control Room</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="shell">
     <header class="topbar">
       <div>
-        <p class="eyebrow">Spark 3.5 · GraphFrames · GBT Ranker · Kafka Structured Streaming · MongoDB</p>
-        <h1>Instacart Recommendation &amp; Streaming Control Room</h1>
+        <p class="eyebrow">HDFS · Snappy Parquet · Spark 3.5.5 · GraphFrames · Kafka Structured Streaming · MongoDB · Kubernetes</p>
+        <h1>Instacart Big-Data Systems Control Room</h1>
       </div>
       <div class="status-cluster">
         <span id="health-pill" class="pill pill-muted">API Connecting</span>
-        <span id="model-pill" class="pill pill-info">Model: —</span>
-        <span id="graph-pill" class="pill pill-info">Graph: —</span>
+        <span id="model-pill" class="pill pill-info">Snapshot: —</span>
+        <span id="cluster-pill" class="pill pill-info">Workers: —</span>
       </div>
     </header>
 
     <nav class="tabbar" role="tablist" aria-label="Control Room Views">
-      <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="architecture">
-        1. Big-Data Proof &amp; Spark Pipeline
+      <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="batch">
+        1. Batch Scale &amp; Spark Engine
       </button>
       <button type="button" class="tab" role="tab" aria-selected="false" data-tab="streaming">
         2. Live Kafka Streaming
       </button>
-      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="inference">
-        3. Shopper &amp; Graph Explorer
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="serving">
+        3. GraphFrames &amp; O(1) Serving
+      </button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="resilience">
+        4. Atomicity &amp; Cluster Resilience
       </button>
     </nav>
 
     <div id="global-banner" class="banner hidden" role="status"></div>
 
-    <!-- VIEW 1: BIG-DATA ARCHITECTURE & UNIFIED MODEL -->
-    <section id="tab-architecture" class="tab-panel active" role="tabpanel">
+    <!-- TAB 1: BATCH SCALE & SPARK ENGINE -->
+    <section id="tab-batch" class="tab-panel active" role="tabpanel">
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">Public Source Scale</span>
-          <strong id="kpi-scale" class="kpi-value">—</strong>
-          <span id="kpi-scale-sub" class="kpi-sub">Total prior &amp; train purchases</span>
+          <span class="kpi-label">Parquet Storage Compression</span>
+          <strong id="kpi-compression" class="kpi-value">—</strong>
+          <span id="kpi-compression-sub" class="kpi-sub">Raw CSV vs Snappy Parquet on HDFS</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Broadcast Join Speedup</span>
           <strong id="kpi-join" class="kpi-value">—</strong>
-          <span id="kpi-join-sub">vs Sort-Merge Join on 1g executors</span>
+          <span id="kpi-join-sub">vs Sort-Merge Join (shuffle bytes)</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Partition Pruning Gain</span>
+          <span class="kpi-label">Hive Partition Pruning</span>
           <strong id="kpi-prune" class="kpi-value">—</strong>
-          <span id="kpi-prune-sub">Filtered vs full Parquet scan</span>
+          <span id="kpi-prune-sub">Matched rows · bytes scanned reduction</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">K8s Fault Tolerance</span>
-          <strong id="kpi-ndcg" class="kpi-value">—</strong>
-          <span id="kpi-ndcg-sub">Measured Pod kill → Ready</span>
+          <span class="kpi-label">Spark Execution Reliability</span>
+          <strong id="kpi-stability" class="kpi-value">—</strong>
+          <span id="kpi-stability-sub">Task failures across Spark event log</span>
         </div>
       </div>
 
@@ -63,22 +66,22 @@
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Big-Data Transform Pipeline &amp; Unified GBT Model</h2>
-              <p class="muted">One distributed Spark ML ranker trained over 6.02M-row feature engineering, ALS, and GraphFrames PageRank.</p>
+              <h2>Ingestion Veracity, Storage &amp; Catalyst Optimizer</h2>
+              <p class="muted">Measured execution from Module 1 (33.82M events) and Module 2 (1g Spark executors).</p>
             </div>
-            <span class="badge-tag" id="ranker-tag">Measured Artifact</span>
+            <span class="badge-tag" id="m2-run-tag">Full Public Run</span>
           </div>
           <div id="pipeline-flow-box" class="pipeline-steps"></div>
           <hr class="sep" />
-          <h3 class="subhead">Stage-2 GBT Signal Importances</h3>
-          <div id="feature-importance-chart" class="bars-container"></div>
+          <h3 class="subhead">Spark Plan Benchmarks (Measured Wall Time, Bytes &amp; Shuffle)</h3>
+          <div id="catalyst-table-wrap" class="table-wrap"></div>
         </article>
 
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Live Parallel Benchmark: Pandas vs Spark (Both 2 GiB Limit)</h2>
-              <p class="muted">Launches BOTH engines simultaneously on identical 32.43M prior + 3.42M orders Parquet files.</p>
+              <h2>Live Parallel Benchmark: Pandas vs. Spark (Both 2.0 GiB Limit)</h2>
+              <p class="muted">Launches BOTH engines concurrently on 32.43M prior + 3.42M orders Parquet files.</p>
             </div>
             <div class="controls-inline">
               <a id="spark-ui-link" class="btn btn-secondary btn-sm hidden" href="#" target="_blank" rel="noopener">Spark Master UI ↗</a>
@@ -88,33 +91,15 @@
           <div id="pandas-vs-spark-box" class="proof-box">Loading benchmark status…</div>
         </article>
       </div>
-
-      <div class="two-col">
-        <article class="panel">
-          <div class="panel-head">
-            <h2>Instacart Orders by Hour of Day</h2>
-            <span id="orders-total-badge" class="badge-tag">—</span>
-          </div>
-          <div id="orders-hour-chart" class="svg-wrap"></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-head">
-            <h2>Top Graph-Central Catalog Products</h2>
-            <span class="badge-tag">Live MongoDB</span>
-          </div>
-          <div id="catalog-table-wrap" class="table-wrap"></div>
-        </article>
-      </div>
     </section>
 
-    <!-- VIEW 2: LIVE KAFKA STREAMING THEATER -->
+    <!-- TAB 2: LIVE KAFKA STREAMING -->
     <section id="tab-streaming" class="tab-panel" role="tabpanel">
       <article class="panel theater-controls">
         <div class="panel-head">
           <div>
             <h2>Kafka → Spark Structured Streaming Scenario Console</h2>
-            <p class="muted">Each click dispatches 600+ live Kafka events into a fresh 30s window; rapid clicks stack Spark micro-batch throughput cleanly.</p>
+            <p class="muted">Live micro-batches with watermark eviction, event_id deduplication, and SHA-256 immutable bundles.</p>
           </div>
           <div class="controls-inline">
             <label class="toggle-label">
@@ -131,114 +116,176 @@
             Launch Organic Surge (600 events)
           </button>
           <button type="button" class="btn btn-warn stream-trigger" data-scenario="out_of_order_late">
-            Inject Late &amp; Duplicate Chaos (600 events)
+            Inject Late &amp; Duplicate Chaos (600 + 60 dups)
           </button>
           <button type="button" class="btn btn-secondary stream-trigger" data-scenario="normal">
             Normal Purchase Stream (600 events)
           </button>
         </div>
-        <div id="stream-dispatch-log" class="dispatch-log muted">Ready to inspect live streaming window metrics.</div>
+        <div id="stream-dispatch-log" class="dispatch-log muted">Ready to inspect live Spark Structured Streaming telemetry.</div>
       </article>
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">Window Output / Batch Rows</span>
-          <strong id="stm-processed" class="kpi-value">—</strong>
-          <span id="stm-rate" class="kpi-sub">Ingestion rate</span>
+          <span class="kpi-label">Pipeline Throughput</span>
+          <strong id="stm-rate-val" class="kpi-value">—</strong>
+          <span id="stm-rate-sub" class="kpi-sub">Latest Spark batch &amp; trigger policy</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Spark Processing Rate</span>
-          <strong id="stm-dups" class="kpi-value">—</strong>
-          <span id="stm-proc-sub" class="kpi-sub">Peak &amp; latest rows/sec</span>
+          <span class="kpi-label">Dedup &amp; Watermark Drops</span>
+          <strong id="stm-dedup-val" class="kpi-value">—</strong>
+          <span id="stm-dedup-sub" class="kpi-sub">Spark consumer-side cumulative filter</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Latest Kafka Dispatch</span>
-          <strong id="stm-late" class="kpi-value">—</strong>
-          <span id="stm-late-sub" class="kpi-sub">5m watermark policy</span>
+          <span class="kpi-label">Watermark &amp; State Store</span>
+          <strong id="stm-wm-val" class="kpi-value">—</strong>
+          <span id="stm-wm-sub" class="kpi-sub">Bounded active state &amp; SHA-256 bundles</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Ingestion → Sink Latency</span>
+          <span class="kpi-label">Batch Compute vs Window Wait</span>
           <strong id="stm-latency" class="kpi-value">—</strong>
-          <span id="stm-updated" class="kpi-sub">Measured window completion</span>
+          <span id="stm-updated" class="kpi-sub">Measured triggerExecution vs event-time hold</span>
         </div>
       </div>
 
       <div class="two-col">
         <article class="panel">
           <div class="panel-head">
-            <h2>Throughput &amp; Latency Stress Sparkline (Last 24 Polls)</h2>
-            <span id="stream-spark-pill" class="badge-tag">Live Window Feed</span>
+            <h2>Executed Batch Throughput &amp; Compute Time</h2>
+            <span id="stream-spark-pill" class="badge-tag">Awaiting Batches</span>
           </div>
           <div id="stream-sparkline" class="svg-wrap"></div>
+          <hr class="sep" />
+          <h3 class="subhead">Live Kafka Partition Offsets &amp; Consumer Lag</h3>
+          <div id="kafka-lag-strip" class="proof-box">Querying Kafka topic metadata…</div>
         </article>
 
         <article class="panel">
           <div class="panel-head">
-            <h2>Active Sliding-Window Trend Bundle (Top-20 Products)</h2>
+            <h2>Active Sliding-Window Top-20 Bundle</h2>
             <span id="trend-window-pill" class="badge-tag">Waiting for window…</span>
           </div>
           <div id="trend-bars" class="bars-container"></div>
+          <hr class="sep" />
+          <h3 class="subhead">Measured Kafka Partition &amp; Throughput Stress Scaling</h3>
+          <div id="m3-stress-table" class="table-wrap"></div>
         </article>
       </div>
     </section>
 
-    <!-- VIEW 3: SHOPPER INFERENCE & GRAPH EXPLORER -->
-    <section id="tab-inference" class="tab-panel" role="tabpanel">
+    <!-- TAB 3: GRAPHFRAMES SCALE & O(1) SERVING -->
+    <section id="tab-serving" class="tab-panel" role="tabpanel">
       <article class="panel">
         <div class="panel-head">
           <div>
-            <h2>On-Demand Hybrid Shopper Simulator</h2>
-            <p class="muted">Adjust decision weights dynamically over Unified GBT Ranker outputs, GraphFrames PageRank, and active Kafka sliding-window trends.</p>
+            <h2>GraphFrames Scale &amp; O(1) Indexed Serving + Closed-Loop Buy</h2>
+            <p class="muted">Compare offline Spark batch cost against millisecond MongoDB lookups, or click <strong>Buy / Checkout</strong> on any product to watch instant personal cart updates and Kafka streaming surges together.</p>
           </div>
           <div class="controls-inline">
             <label>Active Shopper (2,000 Sample)
               <select id="shopper-select"></select>
             </label>
             <button type="button" id="btn-random-user" class="btn btn-primary">Random Shopper</button>
+            <label>Serving Mode
+              <select id="serve-mode">
+                <option value="hybrid">Batch + Live Kafka Stream + Cart</option>
+                <option value="batch_only">Offline Batch Snapshot Only</option>
+              </select>
+            </label>
+            <button type="button" id="btn-clear-cart" class="btn btn-secondary hidden">Clear Session Cart</button>
             <span id="hybrid-trend-pill" class="badge-tag">Trends: checking…</span>
           </div>
         </div>
-        <div class="slider-grid">
-          <label class="slider-box">
-            <span>Unified Ranker Weight: <strong id="lbl-w-model">0.50</strong></span>
-            <input type="range" id="w-model" min="0" max="1" step="0.05" value="0.50" />
-          </label>
-          <label class="slider-box">
-            <span>Graph PageRank Weight: <strong id="lbl-w-graph">0.20</strong></span>
-            <input type="range" id="w-graph" min="0" max="1" step="0.05" value="0.20" />
-          </label>
-          <label class="slider-box">
-            <span>Live Trend Surge Weight: <strong id="lbl-w-trend">0.30</strong></span>
-            <input type="range" id="w-trend" min="0" max="1" step="0.05" value="0.30" />
-          </label>
-        </div>
+        <div id="serving-speed-strip" class="speed-strip proof-box">Measuring MongoDB IXSCAN lookup latency…</div>
       </article>
 
       <div class="two-col inference-split">
         <article class="panel">
           <div class="panel-head">
-            <h2>Ranked Recommendations &amp; Signal Attribution</h2>
+            <h2>Served Top-20 List &amp; Live Checkout Loop</h2>
             <div class="legend-inline">
-              <span class="dot c-cadence"></span>Cadence
-              <span class="dot c-als"></span>ALS
-              <span class="dot c-graph"></span>Graph
-              <span class="dot c-trend"></span>Trend/Global
+              <span class="tag-pill">BATCH</span>
+              <span class="tag-pill tag-spike">LIVE KAFKA SURGE</span>
+              <span class="tag-pill tag-comp">GRAPH COMPLEMENT</span>
             </div>
           </div>
-          <p class="muted small-note">Click any recommended item below to inspect its real GraphFrames co-purchase network.</p>
+          <p class="muted small-note">Click any card to inspect its GraphFrames network, or click <strong>Buy / Checkout</strong> for instant cart suppression + complement boost + live Kafka surge.</p>
           <div id="hybrid-recs-list" class="rec-list"></div>
         </article>
 
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Co-Purchase Graph Neighborhood Explorer</h2>
-              <p id="graph-focus-title" class="muted">Select a product from recommendations or top catalog.</p>
+              <h2>Co-Purchase GraphFrames Explorer</h2>
+              <p id="graph-focus-title" class="muted">Select a product from the recommendations list.</p>
             </div>
             <span id="graph-metrics-pill" class="badge-tag">PageRank: —</span>
           </div>
+          <div id="graph-scale-banner" class="proof-box small-note">Loading GraphFrames scale telemetry…</div>
           <div id="graph-svg-wrap" class="graph-canvas"></div>
           <div id="graph-neighbors-list" class="neighbor-list"></div>
+        </article>
+      </div>
+    </section>
+
+    <!-- TAB 4: ATOMICITY, CLUSTER TOPOLOGY & K8S RESILIENCE -->
+    <section id="tab-resilience" class="tab-panel" role="tabpanel">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Spark Worker Pool</span>
+          <strong id="cl-workers" class="kpi-value">—</strong>
+          <span id="cl-workers-sub" class="kpi-sub">Distributed Spark standalone workers</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Kafka Stream Lag</span>
+          <strong id="cl-kafka" class="kpi-value">—</strong>
+          <span id="cl-kafka-sub" class="kpi-sub">Partition offsets vs Spark checkpoint</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Atomic Swap Verification</span>
+          <strong id="cl-atomic" class="kpi-value">—</strong>
+          <span id="cl-atomic-sub" class="kpi-sub">Out-of-band staging &amp; zero duplicate keys</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">K8s Pod Auto-Recovery</span>
+          <strong id="cl-k8s" class="kpi-value">—</strong>
+          <span id="cl-k8s-sub" class="kpi-sub">Measured Minikube Pod-kill → Ready</span>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Live Spark Cluster &amp; Running Applications</h2>
+            <button type="button" id="btn-cluster-refresh" class="btn btn-secondary btn-sm">Refresh Cluster</button>
+          </div>
+          <div id="cluster-spark-box" class="proof-box">Querying Spark Master…</div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Kafka Offsets, Persistent Checkpoints &amp; MongoDB</h2>
+            <span id="checkpoint-tag" class="badge-tag">Live Telemetry</span>
+          </div>
+          <div id="cluster-kafka-box" class="proof-box">Querying Kafka &amp; MongoDB…</div>
+        </article>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Atomic Staging-Collection Swap &amp; Index Integrity</h2>
+            <span class="badge-tag">Zero Partial Reads</span>
+          </div>
+          <div id="atomic-audit-box" class="proof-box">Loading publication audit…</div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Kubernetes Self-Healing Proof (Minikube + Calico)</h2>
+            <span class="badge-tag">Live-Verified Receipt</span>
+          </div>
+          <div id="k8s-audit-box" class="proof-box">Loading K8s resilience receipt…</div>
         </article>
       </div>
     </section>

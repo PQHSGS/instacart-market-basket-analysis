@@ -160,7 +160,15 @@ def _validate_document(
             raise TrendSnapshotIntegrityError("trend_score must be a stored finite float")
         if not math.isfinite(trend_score) or not 0.0 <= trend_score <= 1.0:
             raise TrendSnapshotIntegrityError("trend_score must be finite and within [0, 1]")
-        recommendations.append(TrendRecommendation(product_id=product_id, trend_score=trend_score, trend_rank=rank))
+        recommendations.append(
+            TrendRecommendation(
+                product_id=product_id,
+                trend_score=trend_score,
+                trend_rank=rank,
+                purchase_count_30m=c30,
+                purchase_count_120m=c120,
+            )
+        )
 
     if ranks != list(range(1, len(items) + 1)):
         raise TrendSnapshotIntegrityError("items must be ordered by contiguous ranks starting at 1")

@@ -107,7 +107,26 @@ services:
       target: spark
     image: instacart-spark:3.5.5
     hostname: spark-worker
-    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "4", "--memory", "2g", "spark://spark-master:7077"]
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1g", "spark://spark-master:7077"]
+    volumes:
+      - .:/workspace
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/json/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  spark-worker-2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: spark
+    image: instacart-spark:3.5.5
+    hostname: spark-worker-2
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1g", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
     depends_on:
@@ -163,6 +182,7 @@ services:
       PYSPARK_SUBMIT_ARGS: --conf spark.driver.host=module3 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
     volumes:
       - .:/workspace
+      - stream_checkpoint_data:/run/checkpoints
     depends_on:
       spark-worker:
         condition: service_healthy
@@ -193,3 +213,4 @@ volumes:
   namenode_data:
   datanode_data:
   mongodb_data:
+  stream_checkpoint_data:

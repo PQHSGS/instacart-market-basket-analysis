@@ -875,3 +875,46 @@ def test_database_failure_is_sanitized():
         response = client.get("/api/v1/streaming/metrics", params={"source_namespace": "test/replay"})
     assert response.status_code == 503
     assert "private detail" not in response.text
+
+
+def test_spark_state_operators_dedup_and_watermark_telemetry_survives_bson():
+    doc = build_snapshot(
+        {
+            "id": "query-chaos",
+            "batchId": 4,
+            "numInputRows": 660,
+            "inputRowsPerSecond": 132.0,
+            "processedRowsPerSecond": 240.0,
+            "durationMs": {"triggerExecution": 2750, "addBatch": 2400},
+            "eventTime": {"watermark": "2026-12-08T05:00:00.000Z"},
+            "observedMetrics": {"record_quality": {"input_records": 660, "valid_records": 658, "invalid_records": 2}},
+            "stateOperators": [
+                {"numRowsTotal": 1400, "numRowsRemoved": 320, "numRowsDroppedByWatermark": 115, "memoryUsedBytes": 2048000, "customMetrics": {}},
+                {"numRowsTotal": 600, "numRowsRemoved": 0, "numRowsDroppedByWatermark": 5, "memoryUsedBytes": 512000, "customMetrics": {"numDroppedDuplicateRows": 60}},
+            ],
+            "sources": [{"endOffset": {"instacart-purchase-events": {"0": 400, "1": 380}}}],
+        },
+        {
+            "batch_id": 4,
+            "finalized_rows": 20,
+            "bundles_created": 1,
+            "ingestion_to_output_latency": summarize_ingestion_to_output(
+                {"count": 20, "sum": 20 * 1_792_348_795_000, "min": 1_792_348_790_000, "max": 1_792_348_799_000},
+                1_792_348_800_000,
+            ),
+        },
+        source_namespace="test/replay",
+        source_scope="live",
+        run_id="run-chaos",
+    )
+    wire = BSONDatabase(doc)
+    res = read_streaming_metrics(wire, "test/replay", max_time_ms=5000)
+    m = res["metrics"]
+    assert m["dedup_dropped_rows"] == 60
+    assert m["watermark_dropped_rows"] == 120
+    assert m["invalid_records"] == 2
+    assert m["valid_records"] == 658
+    assert m["state_rows_total"] == 1400
+    assert m["trigger_execution_ms"] == 2750
+    assert m["event_time_watermark"] == "2026-12-08T05:00:00.000Z"
+    assert m["kafka_end_offsets"] == {"instacart-purchase-events": {"0": 400, "1": 380}}

@@ -55,12 +55,16 @@ from .readers import (
     ALSModelNotReady,
     ALSSnapshotChanged,
     InvalidALSSnapshot,
+    catalog_name_lookup,
+    clear_session_checkouts,
     read_als_snapshot,
+    read_cluster_status,
     read_control_room_catalog,
     read_graph_neighbors,
     read_hybrid_snapshot,
     read_streaming_metrics,
     read_trend_snapshot,
+    record_session_checkout,
     serve_live_hybrid_inspector,
 )
 from .schemas import (
@@ -69,6 +73,7 @@ from .schemas import (
     ALSRecommendationResponse,
     BatchDepartmentsResponse,
     BatchProductsResponse,
+    ClusterStatusResponse,
     ControlRoomBenchmarksResponse,
     ControlRoomCatalogResponse,
     EvidenceRegistryResponse,
@@ -77,6 +82,8 @@ from .schemas import (
     HealthResponse,
     HybridServeResponse,
     ParallelBenchmarkResponse,
+    SessionCheckoutRequest,
+    SessionCheckoutResponse,
     StreamingMetricsResponse,
     StreamTriggerRequest,
     StreamTriggerResponse,
@@ -148,6 +155,8 @@ def create_app(
 
         factory = client_factory or MongoClient
         settings = app.state.api_config
+        if settings.application_root:
+            catalog_name_lookup(str(settings.application_root))
         client = factory(
             settings.mongodb_uri,
             serverSelectionTimeoutMS=settings.server_selection_timeout_ms,
@@ -305,8 +314,16 @@ def create_app(
             max_event_age_seconds=max_event_age_seconds,
             max_time_ms=settings.max_time_ms,
         )
+        name_lookup = catalog_name_lookup(str(settings.application_root)) if settings.application_root else {}
         items = [
-            {"product_id": row.product_id, "trend_score": row.trend_score, "trend_rank": row.trend_rank}
+            {
+                "product_id": row.product_id,
+                "product_name": name_lookup.get(row.product_id, (None, None))[0],
+                "purchase_count_30m": int(row.purchase_count_30m),
+                "purchase_count_120m": int(row.purchase_count_120m),
+                "trend_score": row.trend_score,
+                "trend_rank": row.trend_rank,
+            }
             for row in result.trend_recommendations
         ]
         return {
@@ -467,44 +484,13 @@ def create_app(
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
-    @app.get(
-        "/api/v1/hybrid/serve/{user_id}",
-        response_model=HybridServeResponse,
-        responses={404: {"model": ErrorEnvelope}, 422: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
-        tags=["control-room"],
-    )
-    def hybrid_serve_inspector(
+    def _dispatch_kafka_events(
         request: Request,
-        user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
-        source_namespace: str | None = Query(None, min_length=1, max_length=256),
-        w_model: float = Query(0.50, ge=0.0, le=1.0),
-        w_graph: float = Query(0.20, ge=0.0, le=1.0),
-        w_trend: float = Query(0.30, ge=0.0, le=1.0),
-    ) -> dict[str, Any]:
-        settings: ApiConfig = request.app.state.api_config
-        namespace = source_namespace or settings.trend_source_namespaces[0]
-        if namespace not in settings.trend_source_namespaces:
-            return _error(request, 422, "invalid_namespace", "Trend source namespace is not configured.")
-        result = serve_live_hybrid_inspector(
-            request.app.state.database,
-            user_id=user_id,
-            source_namespace=namespace,
-            w_model=w_model,
-            w_graph=w_graph,
-            w_trend=w_trend,
-            application_root=settings.application_root,
-            max_time_ms=settings.max_time_ms,
-        )
-        result["observed_at"] = datetime.now(timezone.utc)
-        return result
-
-    @app.post(
-        "/api/v1/stream/trigger",
-        response_model=StreamTriggerResponse,
-        responses={503: {"model": ErrorEnvelope}},
-        tags=["control-room"],
-    )
-    def trigger_kafka_scenario(request: Request, payload: StreamTriggerRequest) -> dict[str, Any]:
+        *,
+        scenario: str,
+        count: int,
+        focus_product_id: int | None = None,
+    ) -> dict[str, Any] | JSONResponse:
         settings: ApiConfig = request.app.state.api_config
         if not settings.kafka_bootstrap_servers:
             return _error(
@@ -529,9 +515,21 @@ def create_app(
                 .sort([("pagerank", -1)])
                 .limit(20)
             )
+            focus_tuple = None
+            if focus_product_id is not None:
+                fdoc = request.app.state.database["product_graph_metrics"].find_one(
+                    {"product_id": focus_product_id, **g_query},
+                    projection={"_id": 0, "product_id": 1, "aisle_id": 1, "department_id": 1},
+                    max_time_ms=2_000,
+                )
+                focus_tuple = (
+                    focus_product_id,
+                    int((fdoc or {}).get("aisle_id") or 24),
+                    int((fdoc or {}).get("department_id") or 4),
+                )
         except Exception as exc:
             raise DatabaseReadFailure("failed to query product catalog for scenario dispatch") from exc
-        if not top_docs:
+        if not top_docs and focus_tuple is None:
             return _error(
                 request,
                 503,
@@ -573,29 +571,31 @@ def create_app(
             slot = datetime.fromtimestamp(slot_sec, tz=timezone.utc)
             request.app.state.stream_cursor = slot
 
-        late_count = 0
+        late_within = 0
+        late_beyond = 0
         dup_count = 0
         events: list[dict[str, Any]] = []
         batch_tag = uuid.uuid4().hex[:8]
-        for idx in range(payload.count):
-            if payload.scenario == "burst_banana_organic" and idx % 4 != 0:
+        for idx in range(count):
+            if focus_tuple is not None and (scenario == "burst_banana_organic" and idx % 5 != 0):
+                pid, aisle_id, dept_id = focus_tuple
+            elif scenario == "burst_banana_organic" and idx % 4 != 0:
                 pid, aisle_id, dept_id = catalog[idx % min(3, len(catalog))]
             else:
-                pid, aisle_id, dept_id = rng.choice(catalog)
-            if payload.scenario == "out_of_order_late":
+                pid, aisle_id, dept_id = rng.choice(catalog or [focus_tuple])
+            if scenario == "out_of_order_late":
                 if idx % 5 == 0:
-                    ev_dt = slot - timedelta(seconds=60)  # beyond 20s watermark -> dropped late
-                    late_count += 1
+                    # Strictly behind Spark's established watermark so late drop counter increments deterministically.
+                    ev_dt = (prev_cursor - timedelta(seconds=15)) if prev_cursor else (slot - timedelta(seconds=60))
+                    late_beyond += 1
                 elif idx % 2 == 0:
-                    ev_dt = slot - timedelta(seconds=10)  # within 20s watermark -> accepted
-                    late_count += 1
+                    ev_dt = slot - timedelta(seconds=10)
+                    late_within += 1
                 else:
-                    ev_dt = slot + timedelta(seconds=25)  # advances watermark past [slot-30s, slot]
-            elif idx < int(payload.count * 0.7):
-                # Stamp main burst into a fresh closed [slot-30s, slot] window.
+                    ev_dt = slot + timedelta(seconds=25)
+            elif idx < int(count * 0.7):
                 ev_dt = slot - timedelta(seconds=16 + (idx % 12))
             else:
-                # Trailing ticks at slot+25s advance Spark watermark to slot+5s (> slot), finalizing cleanly.
                 ev_dt = slot + timedelta(seconds=25 + (idx % 5))
             ev = {
                 "event_id": f"cr-{batch_tag}-{idx}",
@@ -613,7 +613,7 @@ def create_app(
                 "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
             }
             events.append(ev)
-            if payload.scenario == "out_of_order_late" and idx % 10 == 0:
+            if scenario == "out_of_order_late" and idx % 10 == 0:
                 events.append(dict(ev))
                 dup_count += 1
 
@@ -638,13 +638,137 @@ def create_app(
             )
         return {
             "status": "dispatched",
-            "scenario": payload.scenario,
+            "scenario": scenario,
             "topic": settings.kafka_topic,
             "events_sent": len(events),
-            "late_events": late_count,
+            "base_events": count,
+            "late_events": late_within + late_beyond,
+            "within_watermark_events": late_within,
+            "beyond_watermark_events": late_beyond,
             "duplicate_events": dup_count,
             "dispatched_at": now_utc,
         }
+
+    @app.get(
+        "/api/v1/cluster/status",
+        response_model=ClusterStatusResponse,
+        tags=["control-room"],
+    )
+    def cluster_status(request: Request) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        result = read_cluster_status(
+            request.app.state.database,
+            spark_master_ui_url=settings.spark_master_ui_url,
+            kafka_bootstrap=settings.kafka_bootstrap_servers,
+            kafka_topic=settings.kafka_topic,
+            source_namespace=settings.trend_source_namespaces[0],
+            max_time_ms=settings.max_time_ms,
+        )
+        result["observed_at"] = datetime.now(timezone.utc)
+        return result
+
+    @app.get(
+        "/api/v1/hybrid/serve/{user_id}",
+        response_model=HybridServeResponse,
+        responses={404: {"model": ErrorEnvelope}, 422: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def hybrid_serve_inspector(
+        request: Request,
+        user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
+        source_namespace: str | None = Query(None, min_length=1, max_length=256),
+        mode: Literal["hybrid", "batch_only"] = Query("hybrid"),
+        w_model: float = Query(0.50, ge=0.0, le=1.0),
+        w_graph: float = Query(0.20, ge=0.0, le=1.0),
+        w_trend: float = Query(0.30, ge=0.0, le=1.0),
+    ) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        namespace = source_namespace or settings.trend_source_namespaces[0]
+        if namespace not in settings.trend_source_namespaces:
+            return _error(request, 422, "invalid_namespace", "Trend source namespace is not configured.")
+        result = serve_live_hybrid_inspector(
+            request.app.state.database,
+            user_id=user_id,
+            source_namespace=namespace,
+            w_model=w_model,
+            w_graph=w_graph,
+            w_trend=w_trend,
+            mode=mode,
+            application_root=settings.application_root,
+            max_time_ms=settings.max_time_ms,
+        )
+        result["observed_at"] = datetime.now(timezone.utc)
+        return result
+
+    @app.post(
+        "/api/v1/session/checkout",
+        response_model=SessionCheckoutResponse,
+        responses={503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def session_checkout(request: Request, payload: SessionCheckoutRequest) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        name_lookup = catalog_name_lookup(str(settings.application_root)) if settings.application_root else {}
+        gdoc = request.app.state.database["product_graph_metrics"].find_one(
+            {"product_id": payload.product_id},
+            projection={"_id": 0, "product_name": 1},
+            max_time_ms=settings.max_time_ms,
+        )
+        prod_name = str((gdoc or {}).get("product_name") or name_lookup.get(payload.product_id, (None,))[0] or f"Product #{payload.product_id}")
+        write_ms, checked_at = record_session_checkout(
+            request.app.state.database,
+            user_id=payload.user_id,
+            product_id=payload.product_id,
+            product_name=prod_name,
+            max_time_ms=settings.max_time_ms,
+        )
+        kafka_ok = False
+        kafka_sent = 0
+        if settings.kafka_bootstrap_servers:
+            dispatched = _dispatch_kafka_events(
+                request,
+                scenario="burst_banana_organic",
+                count=payload.burst_count,
+                focus_product_id=payload.product_id,
+            )
+            if isinstance(dispatched, dict):
+                kafka_ok = True
+                kafka_sent = int(dispatched["events_sent"])
+        return {
+            "status": "checked_out",
+            "user_id": payload.user_id,
+            "product_id": payload.product_id,
+            "product_name": prod_name,
+            "mongo_write_ms": write_ms,
+            "kafka_dispatched": kafka_ok,
+            "kafka_events_sent": kafka_sent,
+            "checked_out_at": checked_at,
+        }
+
+    @app.delete(
+        "/api/v1/session/checkout/{user_id}",
+        tags=["control-room"],
+    )
+    def reset_session_checkout(
+        request: Request,
+        user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
+    ) -> dict[str, Any]:
+        deleted = clear_session_checkouts(request.app.state.database, user_id=user_id)
+        return {"status": "cleared", "user_id": user_id, "cleared": deleted}
+
+    @app.post(
+        "/api/v1/stream/trigger",
+        response_model=StreamTriggerResponse,
+        responses={503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def trigger_kafka_scenario(request: Request, payload: StreamTriggerRequest) -> dict[str, Any] | JSONResponse:
+        return _dispatch_kafka_events(
+            request,
+            scenario=payload.scenario,
+            count=payload.count,
+            focus_product_id=payload.focus_product_id,
+        )
 
     @app.get(
         "/api/v1/benchmark/parallel",

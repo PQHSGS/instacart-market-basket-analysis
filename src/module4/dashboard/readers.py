@@ -11,7 +11,10 @@ import math
 from numbers import Real
 from pathlib import Path
 import re
+import time
 from typing import Any
+import urllib.request
+import json
 
 from src.module3.trend_bundle import BUNDLE_COLLECTION_NAME
 from src.module4.hybrid.trend_reader import (
@@ -27,6 +30,7 @@ FINAL_RECOMMENDATIONS_COLLECTION = "final_recommendations"
 ALS_RECOMMENDATIONS_COLLECTION = "user_recommendations"
 GRAPH_METRICS_COLLECTION = "product_graph_metrics"
 TREND_BUNDLE_COLLECTION = BUNDLE_COLLECTION_NAME
+SESSION_CHECKOUTS_COLLECTION = "session_checkouts"
 SERVING_SCHEMA_VERSION = 1
 MAX_RECOMMENDATIONS = 20
 MAX_ALS_RECOMMENDATIONS = 20
@@ -967,6 +971,7 @@ def read_control_room_catalog(
 
 def read_graph_neighbors(database: Any, product_id: int, *, max_time_ms: int = 5_000) -> dict[str, Any]:
     """Return GraphFrames metrics and Top-8 co-purchase neighbors for a single product."""
+    t0 = time.perf_counter()
     _, graph_version = _active_versions(database, max_time_ms=max_time_ms)
     query: dict[str, Any] = {"product_id": product_id}
     if graph_version:
@@ -1001,11 +1006,12 @@ def read_graph_neighbors(database: Any, product_id: int, *, max_time_ms: int = 5
         "weighted_degree": int(doc.get("weighted_degree", 0)),
         "neighbor_count": int(doc.get("neighbor_count", 0)),
         "top_neighbors": neighbors,
+        "query_latency_ms": round((time.perf_counter() - t0) * 1000, 2),
     }
 
 
 @lru_cache(maxsize=4)
-def _catalog_name_lookup(application_root: str) -> dict[int, tuple[str, str | None]]:
+def catalog_name_lookup(application_root: str) -> dict[int, tuple[str, str | None]]:
     """Best-effort cached lookup of full Instacart product names & departments when data/clean exists."""
     clean_dir = Path(application_root) / "data" / "clean"
     products_path = clean_dir / "products.parquet"
@@ -1028,6 +1034,168 @@ def _catalog_name_lookup(application_root: str) -> dict[int, tuple[str, str | No
         return {}
 
 
+def record_session_checkout(
+    database: Any,
+    *,
+    user_id: int,
+    product_id: int,
+    product_name: str,
+    max_time_ms: int = 5_000,
+) -> tuple[float, datetime]:
+    """Persist one live shopper checkout into MongoDB operational state and return write time."""
+    t0 = time.perf_counter()
+    now_utc = datetime.now(timezone.utc)
+    try:
+        database[SESSION_CHECKOUTS_COLLECTION].replace_one(
+            {"_id": f"{user_id}:{product_id}"},
+            {
+                "_id": f"{user_id}:{product_id}",
+                "user_id": user_id,
+                "product_id": product_id,
+                "product_name": product_name,
+                "checked_out_at": now_utc,
+            },
+            upsert=True,
+        )
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to persist live session checkout") from exc
+    return round((time.perf_counter() - t0) * 1000, 2), now_utc
+
+
+def clear_session_checkouts(database: Any, *, user_id: int) -> int:
+    """Reset one shopper's live session checkouts for demo repeatability."""
+    try:
+        res = database[SESSION_CHECKOUTS_COLLECTION].delete_many({"user_id": user_id})
+        return int(getattr(res, "deleted_count", 0))
+    except KeyError:
+        return 0
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to clear live session checkouts") from exc
+
+
+def read_cluster_status(
+    database: Any,
+    *,
+    spark_master_ui_url: str | None,
+    kafka_bootstrap: str | None,
+    kafka_topic: str | None,
+    source_namespace: str,
+    max_time_ms: int = 5_000,
+) -> dict[str, Any]:
+    """Read live cluster topology, Kafka partition lag, and MongoDB collection counts."""
+    spark_info: dict[str, Any] = {"available": False, "workers": [], "active_apps": [], "alive_workers": 0, "cores_total": 0, "cores_used": 0, "memory_mib": 0, "memory_used_mib": 0}
+    candidates = []
+    if spark_master_ui_url:
+        candidates.append(spark_master_ui_url.rstrip("/") + "/json/")
+    candidates.extend(("http://spark-master:8080/json/", "http://127.0.0.1:8080/json/"))
+    for url in dict.fromkeys(candidates):
+        try:
+            with urllib.request.urlopen(url, timeout=1.5) as resp:
+                if resp.status == 200:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    workers = [w for w in (payload.get("workers") or []) if w.get("state") == "ALIVE"]
+                    apps = list(payload.get("activeapps") or [])
+                    spark_info = {
+                        "available": True,
+                        "status": payload.get("status", "ALIVE"),
+                        "alive_workers": len(workers),
+                        "cores_total": sum(int(w.get("cores") or 0) for w in workers),
+                        "cores_used": sum(int(w.get("coresused") or 0) for w in workers),
+                        "memory_mib": sum(int(w.get("memory") or 0) for w in workers),
+                        "memory_used_mib": sum(int(w.get("memoryused") or 0) for w in workers),
+                        "workers": [
+                            {
+                                "id": w.get("id"),
+                                "host": w.get("host"),
+                                "cores": int(w.get("cores") or 0),
+                                "cores_used": int(w.get("coresused") or 0),
+                                "memory_mib": int(w.get("memory") or 0),
+                                "memory_used_mib": int(w.get("memoryused") or 0),
+                            }
+                            for w in workers
+                        ],
+                        "active_apps": [
+                            {
+                                "id": a.get("id"),
+                                "name": a.get("name"),
+                                "cores": int(a.get("cores") or 0),
+                                "memory_per_executor_mib": int(a.get("memoryperslave") or 0),
+                                "state": a.get("state"),
+                            }
+                            for a in apps
+                        ],
+                    }
+                    break
+        except Exception:
+            continue
+
+    kafka_info: dict[str, Any] = {"available": False, "topic": kafka_topic, "partitions": 0, "end_offsets": {}, "consumed_offsets": {}, "lag_by_partition": {}, "total_lag": 0}
+    consumed_offsets: dict[str, int] = {}
+    try:
+        from src.module3.metrics import COLLECTION as METRICS_COLLECTION
+
+        m_doc = database[METRICS_COLLECTION].find_one({"_id": source_namespace}, projection={"_id": 0, "kafka_end_offsets": 1}, max_time_ms=max_time_ms)
+        if isinstance(m_doc, Mapping) and isinstance(m_doc.get("kafka_end_offsets"), Mapping):
+            consumed_offsets = {
+                str(p): int(o)
+                for p, o in (m_doc["kafka_end_offsets"].get(kafka_topic or "", {}) or {}).items()
+            }
+    except Exception:
+        consumed_offsets = {}
+
+    if kafka_bootstrap and kafka_topic:
+        try:
+            from src.module3.kafka_utils import topic_metadata
+
+            meta = topic_metadata(kafka_bootstrap, kafka_topic)
+            end_offsets = {str(p): int(o) for p, o in (meta.get("end_offsets") or {}).items()}
+            lag_map = {
+                p: max(0, end_offsets[p] - consumed_offsets.get(p, 0))
+                for p in end_offsets
+            }
+            kafka_info = {
+                "available": True,
+                "topic": kafka_topic,
+                "partitions": int(meta.get("partitions") or 0),
+                "total_records": int(meta.get("total_records") or 0),
+                "end_offsets": end_offsets,
+                "consumed_offsets": consumed_offsets,
+                "lag_by_partition": lag_map,
+                "total_lag": sum(lag_map.values()),
+            }
+        except Exception:
+            pass
+
+    counts: dict[str, int] = {}
+    indexes: dict[str, list[str]] = {}
+    for coll in (
+        ALS_RECOMMENDATIONS_COLLECTION,
+        GRAPH_METRICS_COLLECTION,
+        "batch_product_metrics",
+        TREND_BUNDLE_COLLECTION,
+        SESSION_CHECKOUTS_COLLECTION,
+    ):
+        try:
+            counts[coll] = int(database[coll].count_documents({}, maxTimeMS=max_time_ms))
+            indexes[coll] = sorted(str(k) for k in database[coll].index_information())
+        except Exception:
+            continue
+
+    readiness = None
+    try:
+        r_doc = database[READINESS_COLLECTION].find_one({"_id": "active"}, projection={"_id": 0}, max_time_ms=max_time_ms)
+        if isinstance(r_doc, Mapping):
+            readiness = dict(r_doc)
+    except Exception:
+        readiness = None
+
+    return {
+        "spark": spark_info,
+        "kafka": kafka_info,
+        "mongo": {"counts": counts, "indexes": indexes, "readiness": readiness},
+    }
+
+
 def serve_live_hybrid_inspector(
     database: Any,
     *,
@@ -1036,10 +1204,12 @@ def serve_live_hybrid_inspector(
     w_model: float,
     w_graph: float,
     w_trend: float,
+    mode: str = "hybrid",
     application_root: str | Path | None = None,
     max_time_ms: int = 5_000,
 ) -> dict[str, Any]:
-    """Dynamically blend stored ranker scores, Graph PageRank, and live Kafka trends for inspection."""
+    """Dynamically blend stored ranker scores, Graph PageRank, session cart, and live Kafka trends."""
+    t0 = time.perf_counter()
     model_version, graph_version = _active_versions(database, max_time_ms=max_time_ms)
     rec_query: dict[str, Any] = {"user_id": user_id}
     if model_version:
@@ -1057,30 +1227,66 @@ def serve_live_hybrid_inspector(
     trend_items: list[Any] = []
     trend_window_end = None
     trend_available = False
-    try:
-        trend_res = read_trend_snapshot(
-            database,
-            source_namespace=source_namespace,
-            as_of_event_time=datetime.now(timezone.utc) + timedelta(days=1),
-            max_time_ms=max_time_ms,
-        )
-        if trend_res.available:
-            trend_available = True
-            trend_window_end = trend_res.window_end
-            trend_items = list(trend_res.trend_recommendations)
-    except (TrendSnapshotIndexUnavailable, TrendSnapshotQueryError, TrendSnapshotIntegrityError):
-        trend_available = False
+    if mode != "batch_only":
+        try:
+            trend_res = read_trend_snapshot(
+                database,
+                source_namespace=source_namespace,
+                as_of_event_time=datetime.now(timezone.utc) + timedelta(days=1),
+                max_time_ms=max_time_ms,
+            )
+            if trend_res.available:
+                trend_available = True
+                trend_window_end = trend_res.window_end
+                trend_items = list(trend_res.trend_recommendations)
+        except (TrendSnapshotIndexUnavailable, TrendSnapshotQueryError, TrendSnapshotIntegrityError):
+            trend_available = False
 
     if not model_rows:
         raise SnapshotNotFound(f"Shopper #{user_id} was not included in this live 2,000-shopper index.")
 
+    session_cart_ids: list[int] = []
+    try:
+        cart_docs = list(
+            database[SESSION_CHECKOUTS_COLLECTION]
+            .find({"user_id": user_id}, projection={"_id": 0, "product_id": 1}, max_time_ms=max_time_ms)
+        )
+        session_cart_ids = [int(d["product_id"]) for d in cart_docs if "product_id" in d]
+    except KeyError:
+        session_cart_ids = []
+    except Exception:
+        session_cart_ids = []
+    session_cart_set = set(session_cart_ids)
+
     model_scores = {int(r["product_id"]): float(r.get("als_score", 0.0)) for r in model_rows}
     model_meta = {int(r["product_id"]): r for r in model_rows}
-    trend_scores = {int(r.product_id): float(r.trend_score) for r in trend_items}
+    trend_scores = {int(r.product_id): float(r.trend_score) for r in trend_items} if mode != "batch_only" else {}
     norm_model = _normalized_map(model_scores)
     norm_trend = _normalized_map(trend_scores)
 
-    all_pids = sorted(set(model_scores) | set(trend_scores))
+    co_bought_boost: dict[int, float] = {}
+    if session_cart_set:
+        cart_query: dict[str, Any] = {"product_id": {"$in": list(session_cart_set)}}
+        if graph_version:
+            cart_query["graph_version"] = graph_version
+        try:
+            cart_graph_docs = list(database[GRAPH_METRICS_COLLECTION].find(cart_query, projection={"_id": 0}, max_time_ms=max_time_ms))
+        except Exception:
+            cart_graph_docs = []
+        for cdoc in cart_graph_docs:
+            nbrs = cdoc.get("top_neighbors") or []
+            max_w = max((int(n.get("weight", 0)) for n in nbrs if isinstance(n, Mapping)), default=1)
+            for n in nbrs:
+                if not isinstance(n, Mapping) or "product_id" not in n:
+                    continue
+                npid = int(n["product_id"])
+                if npid in session_cart_set:
+                    continue
+                boost = 0.45 * (float(n.get("weight", 0)) / max(max_w, 1))
+                if boost > co_bought_boost.get(npid, 0.0):
+                    co_bought_boost[npid] = round(boost, 6)
+
+    all_pids = sorted(set(model_scores) | set(trend_scores) | set(co_bought_boost))
     graph_query: dict[str, Any] = {"product_id": {"$in": all_pids}}
     if graph_version:
         graph_query["graph_version"] = graph_version
@@ -1096,9 +1302,10 @@ def serve_live_hybrid_inspector(
     pr_raw = {pid: float(graph_meta[pid].get("pagerank", 0.0)) if pid in graph_meta else 0.0 for pid in all_pids}
     norm_pr = _normalized_map(pr_raw)
 
-    weight_sum = max(w_model + w_graph + w_trend, 1e-9)
-    wm, wg, wt = w_model / weight_sum, w_graph / weight_sum, w_trend / weight_sum
-    name_lookup = _catalog_name_lookup(str(application_root)) if application_root else {}
+    eff_trend = 0.0 if mode == "batch_only" else w_trend
+    weight_sum = max(w_model + w_graph + eff_trend, 1e-9)
+    wm, wg, wt = w_model / weight_sum, w_graph / weight_sum, eff_trend / weight_sum
+    name_lookup = catalog_name_lookup(str(application_root)) if application_root else {}
 
     combined = []
     for pid in all_pids:
@@ -1108,7 +1315,8 @@ def serve_live_hybrid_inspector(
         m_norm = norm_model.get(pid, 0.0)
         p_norm = norm_pr.get(pid, 0.0)
         t_norm = norm_trend.get(pid, 0.0)
-        final_score = wm * m_norm + wg * p_norm + wt * t_norm
+        c_boost = co_bought_boost.get(pid, 0.0)
+        final_score = wm * m_norm + wg * p_norm + wt * t_norm + c_boost
         combined.append(
             {
                 "product_id": pid,
@@ -1116,25 +1324,32 @@ def serve_live_hybrid_inspector(
                 "department": str(g["department"]) if g.get("department") else fallback_dept,
                 "from_model": pid in model_scores,
                 "from_trend": pid in trend_scores,
-                "ranker_model": str(m.get("ranker_model") or ("unified_gbt_v1" if pid in model_scores else "trending_only")),
+                "bought_in_session": pid in session_cart_set,
+                "co_bought_boost": round(c_boost, 6),
+                "ranker_model": str(m.get("ranker_model") or ("graph_complement" if c_boost > 0 else ("unified_gbt_v1" if pid in model_scores else "trending_only"))),
                 "final_score": round(final_score, 6),
                 "cadence_component": float(m.get("cadence_component", 0.0)),
                 "als_component": float(m.get("als_component", m_norm if pid in model_scores else 0.0)),
-                "graph_component": float(m.get("graph_component", 0.0)),
+                "graph_component": max(float(m.get("graph_component", 0.0)), c_boost),
                 "global_component": float(m.get("global_component", p_norm)),
                 "trend_score": round(trend_scores.get(pid, 0.0), 6),
                 "pagerank_norm": round(p_norm, 6),
             }
         )
-    combined.sort(key=lambda item: (-item["final_score"], item["product_id"]))
+    combined.sort(key=lambda item: (item["bought_in_session"], -item["final_score"], item["product_id"]))
     items = [{**item, "rank": idx} for idx, item in enumerate(combined[:20], start=1)]
+    query_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     return {
         "user_id": user_id,
+        "mode": mode,
         "model_version": model_version,
         "graph_version": graph_version,
         "source_namespace": source_namespace,
         "trend_available": trend_available,
         "trend_window_end": trend_window_end,
+        "query_latency_ms": query_latency_ms,
+        "index_used": "IXSCAN uq_model_user_rank + idx_source_namespace_window_end_desc",
+        "session_cart_ids": sorted(session_cart_set),
         "weights": {"model": round(wm, 4), "graph": round(wg, 4), "trend": round(wt, 4)},
         "items": items,
     }

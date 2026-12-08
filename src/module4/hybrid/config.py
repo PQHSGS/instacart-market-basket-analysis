@@ -95,11 +95,13 @@ class ALSRecommendation:
 
 @dataclass(frozen=True, slots=True)
 class TrendRecommendation:
-    """One Module 3 row's ranking fields."""
+    """One Module 3 row's ranking and window-count fields."""
 
     product_id: int
     trend_score: float
     trend_rank: int
+    purchase_count_30m: int = 0
+    purchase_count_120m: int = 0
 
 
 @dataclass(frozen=True, slots=True)

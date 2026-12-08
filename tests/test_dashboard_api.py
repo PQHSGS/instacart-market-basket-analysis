@@ -209,7 +209,14 @@ def test_trend_route_preserves_c5_metadata_and_scores():
     assert body["source_scope"] == "historical_api_test"
     assert body["content_sha256"]
     assert body["row_count"] == 1
-    assert body["items"] == [{"product_id": 991, "trend_score": 0.875, "trend_rank": 1}]
+    assert len(body["items"]) == 1
+    item = body["items"][0]
+    assert item["product_id"] == 991
+    assert item["purchase_count_30m"] == 2
+    assert item["purchase_count_120m"] == 4
+    assert item["trend_score"] == 0.875
+    assert item["trend_rank"] == 1
+    assert item["product_name"] is None or isinstance(item["product_name"], str)
     assert database.trends.find_calls[0][0] == {
         "source_namespace": NAMESPACE,
         "window_end": {"$lte": BASE_TIME},
@@ -356,7 +363,7 @@ def test_openapi_routes_and_no_wildcard_cors():
         health = client.get("/health")
         index = client.get("/")
     assert index.status_code == 200
-    assert "Instacart Recommendation &amp; Streaming Control Room" in index.text
+    assert "Instacart Big-Data Systems Control Room" in index.text
     assert set(schema["paths"]) == {
         "/health",
         "/api/v1/recommendations/{user_id}",
@@ -373,12 +380,17 @@ def test_openapi_routes_and_no_wildcard_cors():
         "/api/v1/control-room/benchmarks",
         "/api/v1/graph/neighbors/{product_id}",
         "/api/v1/hybrid/serve/{user_id}",
+        "/api/v1/cluster/status",
+        "/api/v1/session/checkout",
+        "/api/v1/session/checkout/{user_id}",
         "/api/v1/stream/trigger",
         "/api/v1/benchmark/parallel",
     }
     for path, item in schema["paths"].items():
-        if path == "/api/v1/stream/trigger":
+        if path in {"/api/v1/stream/trigger", "/api/v1/session/checkout"}:
             assert set(item) == {"post"}
+        elif path == "/api/v1/session/checkout/{user_id}":
+            assert set(item) == {"delete"}
         elif path == "/api/v1/benchmark/parallel":
             assert set(item) == {"get", "post"}
         else:
@@ -439,6 +451,59 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
         bench_get = client.get("/api/v1/benchmark/parallel")
         assert bench_get.status_code == 200
         assert bench_get.json()["memory_limit_mib"] == 2048
+
+        cluster = client.get("/api/v1/cluster/status")
+        assert cluster.status_code == 200
+        assert "mongo" in cluster.json()
+
+
+def test_session_checkout_suppresses_bought_item_and_boosts_graph_complement():
+    from types import SimpleNamespace
+    from tests.test_dashboard_readers import Collection
+
+    class WritableCheckouts(Collection):
+        def replace_one(self, query, doc, upsert=False):
+            self.documents = [d for d in self.documents if d.get("_id") != query.get("_id")]
+            self.documents.append(doc)
+
+        def delete_many(self, query):
+            before = len(self.documents)
+            self.documents = [d for d in self.documents if d.get("user_id") != query.get("user_id")]
+            return SimpleNamespace(deleted_count=before - len(self.documents))
+
+    db = ALSDatabase(
+        recommendations=[
+            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
+            {"user_id": 71, "product_id": 503, "als_rank": 2, "als_score": 0.40, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
+        ],
+        products=[
+            {
+                "_id": "graph-v42__501", "graph_version": "graph-v42", "run_id": "run-42",
+                "product_id": 501, "product_name": "Organic Banana", "department": "produce",
+                "pagerank": 0.9, "weighted_degree": 42, "neighbor_count": 1,
+                "top_neighbors": [{"product_id": 502, "product_name": "Whole Milk", "weight": 42}],
+            },
+            {
+                "_id": "graph-v42__502", "graph_version": "graph-v42", "run_id": "run-42",
+                "product_id": 502, "product_name": "Whole Milk", "department": "dairy eggs",
+                "pagerank": 0.7, "weighted_degree": 30, "neighbor_count": 1, "top_neighbors": [],
+            },
+        ],
+    )
+    db.collections["session_checkouts"] = WritableCheckouts((), "session_checkouts")
+    with TestClient(_app(db)) as client:
+        co = client.post("/api/v1/session/checkout", json={"user_id": 71, "product_id": 501, "burst_count": 50})
+        assert co.status_code == 200
+        assert co.json()["product_id"] == 501
+        served = client.get("/api/v1/hybrid/serve/71").json()
+        assert 501 in served["session_cart_ids"]
+        by_pid = {it["product_id"]: it for it in served["items"]}
+        assert by_pid[501]["bought_in_session"] is True
+        assert served["items"][-1]["product_id"] == 501
+        assert by_pid[502]["co_bought_boost"] > 0
+        clr = client.delete("/api/v1/session/checkout/71")
+        assert clr.status_code == 200
+        assert clr.json()["cleared"] == 1
 
 
 def test_parallel_benchmark_returns_503_when_clean_dataset_absent(tmp_path):

@@ -4,6 +4,7 @@ Designed for the `run` and `late-demo` CLI subcommands and reused by benchmark
 orchestration with finite durations.
 """
 
+from collections import deque
 import json
 import time
 from dataclasses import asdict
@@ -136,14 +137,63 @@ def run_stream(
     sink_log = output_dir / "sink_batches.jsonl"
     metrics_errors = []
     stop_event = Event()
+    session_totals = {
+        "input_rows": 0,
+        "valid_records": 0,
+        "invalid_records": 0,
+        "dedup_dropped_rows": 0,
+        "watermark_dropped_rows": 0,
+        "finalized_rows": 0,
+        "bundles_created": 0,
+    }
+    recent_batches: deque[dict] = deque(maxlen=24)
+    stream_policy = {
+        "window_short": config.window_short,
+        "window_long": config.window_long,
+        "slide": config.slide,
+        "watermark": config.watermark,
+        "trigger_interval": config.trigger_interval or "continuous",
+    }
 
     def _publish_progress(progress, sink_result):
+        single = build_snapshot(
+            progress,
+            sink_result,
+            source_namespace=config.trend_source_namespace,
+            source_scope=config.trend_source_scope,
+            run_id=run_id,
+            policy=stream_policy,
+        )
+        session_totals["input_rows"] += single["num_input_rows"]
+        session_totals["valid_records"] += single["valid_records"]
+        session_totals["invalid_records"] += single["invalid_records"]
+        session_totals["dedup_dropped_rows"] += single["dedup_dropped_rows"]
+        session_totals["watermark_dropped_rows"] += single["watermark_dropped_rows"]
+        session_totals["finalized_rows"] += single["finalized_rows"]
+        session_totals["bundles_created"] += single["bundles_created"]
+        if single["num_input_rows"] > 0 or single["finalized_rows"] > 0:
+            recent_batches.append(
+                {
+                    "batch_id": single["batch_id"],
+                    "input_rows": single["num_input_rows"],
+                    "input_rate": round(float(single["input_rows_per_second"] or 0.0), 2),
+                    "proc_rate": round(float(single["processed_rows_per_second"] or 0.0), 2),
+                    "trigger_ms": single["trigger_execution_ms"],
+                    "dedup_dropped": single["dedup_dropped_rows"],
+                    "watermark_dropped": single["watermark_dropped_rows"],
+                    "finalized_rows": single["finalized_rows"],
+                    "ts": single["captured_at"],
+                }
+            )
         document = build_snapshot(
             progress,
             sink_result,
             source_namespace=config.trend_source_namespace,
             source_scope=config.trend_source_scope,
             run_id=run_id,
+            policy=stream_policy,
+            session_totals=session_totals,
+            recent_batches=list(recent_batches),
         )
         publish_snapshot(config, document)
 
@@ -176,6 +226,8 @@ def run_stream(
                 batch_id,
                 {
                     "batch_id": batch_id,
+                    "finalized_rows": int(result.get("rows") or 0),
+                    "bundles_created": int((result.get("trend_bundles") or {}).get("bundles_created") or 0),
                     "ingestion_to_output_latency": result["ingestion_to_output_latency"],
                 },
             )

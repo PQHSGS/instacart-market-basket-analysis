@@ -79,15 +79,46 @@ spark.stop()
 """.strip()
 
 
-def _proc_rss_mib(pid: int) -> float | None:
+def _proc_tree_rss_mib(root_pid: int) -> float | None:
+    """Sum resident memory across root_pid and its descendant processes (captures Spark's Driver JVM)."""
+    children: dict[int, list[int]] = {}
+    rss_by_pid: dict[int, float] = {}
     try:
-        with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
-            for line in fh:
-                if line.startswith("VmRSS:"):
-                    return round(int(line.split()[1]) / 1024.0, 1)
+        entries = os.listdir("/proc")
     except OSError:
         return None
-    return None
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        try:
+            with open(f"/proc/{pid}/status", encoding="utf-8") as fh:
+                ppid: int | None = None
+                rss_kb: int | None = None
+                for line in fh:
+                    if line.startswith("PPid:"):
+                        ppid = int(line.split()[1])
+                    elif line.startswith("VmRSS:"):
+                        rss_kb = int(line.split()[1])
+                if ppid is not None:
+                    children.setdefault(ppid, []).append(pid)
+                if rss_kb is not None:
+                    rss_by_pid[pid] = rss_kb / 1024.0
+        except (OSError, ValueError):
+            continue
+    if root_pid not in rss_by_pid:
+        return None
+    total = 0.0
+    stack = [root_pid]
+    visited: set[int] = set()
+    while stack:
+        cur = stack.pop()
+        if cur in visited:
+            continue
+        visited.add(cur)
+        total += rss_by_pid.get(cur, 0.0)
+        stack.extend(children.get(cur, ()))
+    return round(total, 1)
 
 
 @dataclass
@@ -224,7 +255,7 @@ class ParallelBenchmarkRunner:
     ) -> None:
         while proc.poll() is None:
             now = time.monotonic()
-            rss = _proc_rss_mib(proc.pid)
+            rss = _proc_tree_rss_mib(proc.pid)
             with self._lock:
                 st = self._state_for(name)
                 elapsed = max(0.0, now - (st.started_at or now))

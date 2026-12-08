@@ -244,8 +244,9 @@ def start_live_demo() -> None:
         slice_root = _prepare_live_slice(users)
         run(["docker", "compose", "build", "spark-master"])
         run(["docker", "build", "--target", "api", "-t", LIVE_API_IMAGE, "."])
-        run(["docker", "compose", "up", "-d", "--wait", "kafka", "namenode", "datanode", "spark-master", "spark-worker", "mongodb"])
+        run(["docker", "compose", "up", "-d", "--wait", "kafka", "namenode", "datanode", "spark-master", "spark-worker", "spark-worker-2", "mongodb"])
 
+        run(["docker", "compose", "exec", "-T", "namenode", "hdfs", "dfsadmin", "-safemode", "wait"])
         rel_slice = slice_root.relative_to(ROOT).as_posix()
         run(
             [
@@ -279,7 +280,7 @@ def start_live_demo() -> None:
                 "--model-version", "als-live-demo-v1", "--graph-version", "graph-live-demo-v1",
                 "--pilot-users", "500", "--max-trials", "1",
                 "--graph-top-products", "2500", "--graph-min-edge-weight", "3",
-                "--shuffle-partitions", "8", "--executor-memory", "1536m",
+                "--shuffle-partitions", "8", "--executor-memory", "1g",
             ]
         )
         run(
@@ -303,6 +304,7 @@ def start_live_demo() -> None:
                 "docker", "compose", "run", "-d", "--name", LIVE_STREAM_CONTAINER, "--entrypoint", "python3",
                 "module3", "-m", "src.module3.cli", "run",
                 "--run-id", "stream-live-v1", "--output", "/tmp/m3-live",
+                "--checkpoint-id", "stream-live-v1", "--checkpoint-root", "/run/checkpoints",
                 "--master", "spark://spark-master:7077", "--bootstrap-servers", "kafka:29092",
                 "--topic", "instacart-purchase-events", "--starting-offsets", "earliest",
                 "--window-short", "15 seconds", "--window-long", "30 seconds",
@@ -338,6 +340,17 @@ def start_live_demo() -> None:
                 time.sleep(1)
         else:
             raise DemoError(f"Live Control Room did not respond healthy on http://127.0.0.1:{port}/health")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/stream/trigger",
+            data=b'{"scenario":"normal","count":120}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=10):
+                pass
+        except Exception:
+            pass
     except Exception:
         stop_live_demo(down_compose=False)
         if slice_root is not None:
