@@ -26,22 +26,36 @@ def browser_checks():
     return module
 
 
-def test_chart_readiness_survives_rerender_between_visibility_and_count(browser_checks, monkeypatch):
+def test_browser_e2e_requires_loopback_urls(browser_checks, monkeypatch):
+    monkeypatch.setattr(browser_checks, "UI_URL", "https://example.com")
+    monkeypatch.setattr(browser_checks, "API_URL", "http://127.0.0.1:18000")
+    with pytest.raises(RuntimeError, match="loopback"):
+        browser_checks.run()
+
+    monkeypatch.setattr(browser_checks, "UI_URL", "http://127.0.0.1:18000")
+    monkeypatch.setattr(browser_checks, "API_URL", "https://api.example.com")
+    with pytest.raises(RuntimeError, match="loopback"):
+        browser_checks.run()
+
+
+def test_browser_e2e_rejects_credential_leaks_in_rendered_dom(browser_checks, monkeypatch):
+    monkeypatch.setattr(browser_checks, "UI_URL", "http://127.0.0.1:18000")
+    monkeypatch.setattr(browser_checks, "API_URL", "http://127.0.0.1:18000")
+    monkeypatch.setattr(
+        browser_checks,
+        "_json_get",
+        lambda url: {"status": "ok"} if url.endswith("/health") else {"sample_user_ids": [], "top_products": []},
+    )
     page = Mock()
-    charts = page.locator.return_value
-    charts.count.side_effect = [4, 7]
-    monkeypatch.setattr(browser_checks, "time", types.SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 1])))
+    page.locator.return_value.inner_text.return_value = "leaked mongodb://user:pass@host"
+    browser = Mock(version="153.0")
+    browser.new_page.return_value = page
+    pw = Mock()
+    pw.chromium.launch.return_value = browser
+    ctx = Mock()
+    ctx.__enter__ = Mock(return_value=pw)
+    ctx.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(browser_checks, "sync_playwright", lambda: ctx)
 
-    assert browser_checks._wait_for_chart_minimum(page, 5, "evaluation", "required charts") == 7
-    assert charts.nth.call_args_list[0].args == charts.nth.call_args_list[1].args == (4,)
-    assert browser_checks.expect.return_value.to_be_visible.call_args_list[1].kwargs == {"timeout": 19000}
-
-
-def test_chart_readiness_still_fails_if_rerender_never_restores_required_minimum(browser_checks, monkeypatch):
-    page = Mock()
-    charts = page.locator.return_value
-    charts.count.return_value = 4
-    monkeypatch.setattr(browser_checks, "time", types.SimpleNamespace(monotonic=Mock(side_effect=[0, 0, 21])))
-
-    with pytest.raises(RuntimeError, match="minimum=5, observed=4"):
-        browser_checks._wait_for_chart_minimum(page, 5, "evaluation", "required charts")
+    with pytest.raises(RuntimeError, match="credential-like"):
+        browser_checks.run()

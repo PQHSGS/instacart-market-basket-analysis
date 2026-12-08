@@ -24,9 +24,8 @@ from src.module3.metrics import (
 from src.module3.progress_log import CompletedBatchPublisher, progress_logger
 from src.module4.dashboard.api import create_app
 from src.module4.dashboard.config import ApiConfig
-from src.module4.dashboard.readers import InvalidSnapshot
-from src.module4.dashboard.readers import read_streaming_metrics
-from src.module4.dashboard.ui.api_client import _validate_response
+from src.module4.dashboard.readers import InvalidSnapshot, read_streaming_metrics
+from src.module4.dashboard.schemas import StreamingMetricsResponse
 
 
 def snapshot():
@@ -738,7 +737,7 @@ def test_bson_round_trip_reaches_fastapi_and_existing_ui_validator():
         "mean": 3_000_000_001,
         "maximum": 3_000_000_002,
     }
-    assert _validate_response("streaming_metrics", body) == body
+    assert StreamingMetricsResponse.model_validate(body).model_dump(mode="json") == body
 
 
 @pytest.mark.parametrize("change", [
@@ -794,7 +793,7 @@ def test_valid_unavailable_zero_round_trips_through_reader_api_and_ui(sample_cou
         response = client.get("/api/v1/streaming/metrics", params={"source_namespace": "test/replay"})
     assert response.status_code == 200
     assert type(response.json()["metrics"]["ingestion_to_output_latency"]["sample_count"]) is int
-    assert _validate_response("streaming_metrics", response.json()) == response.json()
+    assert StreamingMetricsResponse.model_validate(response.json()).model_dump(mode="json") == response.json()
 
 
 @pytest.mark.parametrize(
@@ -865,7 +864,7 @@ def test_read_api_is_allowlisted_bounded_and_client_validated(document, status):
         response = client.get("/api/v1/streaming/metrics", params={"source_namespace": "test/replay"})
         assert response.status_code == status
         if status == 200:
-            _validate_response("streaming_metrics", response.json())
+            StreamingMetricsResponse.model_validate(response.json())
         assert database.queries[0][0] == {"_id": "test/replay"}
         assert 0 < database.queries[0][2]["max_time_ms"] <= 5000
 
