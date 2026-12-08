@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import random
 import re
+import threading
 from typing import Any, Callable, Literal
 import uuid
 
@@ -130,6 +131,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.api_config = config or ApiConfig.from_environment()
+        app.state.stream_cursor_lock = threading.Lock()
+        app.state.stream_cursor = None
         app.state.parallel_benchmark_runner = ParallelBenchmarkRunner(
             app.state.api_config.application_root,
             spark_master=app.state.api_config.spark_master,
@@ -544,6 +547,32 @@ def create_app(
             for d in top_docs
         ]
 
+        with request.app.state.stream_cursor_lock:
+            prev_cursor = request.app.state.stream_cursor
+            if prev_cursor is None:
+                try:
+                    latest = (
+                        request.app.state.database["realtime_trending_windows"]
+                        .find(
+                            {"source_namespace": settings.trend_source_namespaces[0]},
+                            projection={"_id": 0, "window_end": 1},
+                            max_time_ms=2_000,
+                        )
+                        .sort([("window_end", -1)])
+                        .limit(1)
+                    )
+                    docs = list(latest)
+                    if docs and isinstance(docs[0].get("window_end"), datetime):
+                        prev_cursor = docs[0]["window_end"]
+                except Exception:
+                    prev_cursor = None
+            if prev_cursor is not None and prev_cursor.tzinfo is None:
+                prev_cursor = prev_cursor.replace(tzinfo=timezone.utc)
+            slot = max(now_utc, prev_cursor + timedelta(seconds=60)) if prev_cursor else now_utc
+            slot_sec = ((int(slot.timestamp()) + 14) // 15) * 15
+            slot = datetime.fromtimestamp(slot_sec, tz=timezone.utc)
+            request.app.state.stream_cursor = slot
+
         late_count = 0
         dup_count = 0
         events: list[dict[str, Any]] = []
@@ -555,20 +584,19 @@ def create_app(
                 pid, aisle_id, dept_id = rng.choice(catalog)
             if payload.scenario == "out_of_order_late":
                 if idx % 5 == 0:
-                    delay_seconds = 1080  # 18m -> late beyond 5m/10m watermark
+                    ev_dt = slot - timedelta(seconds=60)  # beyond 20s watermark -> dropped late
                     late_count += 1
                 elif idx % 2 == 0:
-                    delay_seconds = 240  # 4m -> within 5m/10m watermark
+                    ev_dt = slot - timedelta(seconds=10)  # within 20s watermark -> accepted
                     late_count += 1
                 else:
-                    delay_seconds = 0
-                ev_dt = now_utc - timedelta(seconds=delay_seconds)
+                    ev_dt = slot + timedelta(seconds=25)  # advances watermark past [slot-30s, slot]
             elif idx < int(payload.count * 0.7):
-                # Populate an immediately finalizable 60s window behind the 5m watermark,
-                # while the trailing 30% up to now_utc advances the watermark to publish it.
-                ev_dt = now_utc - timedelta(seconds=370 + (idx % 50))
+                # Stamp main burst into a fresh closed [slot-30s, slot] window.
+                ev_dt = slot - timedelta(seconds=16 + (idx % 12))
             else:
-                ev_dt = now_utc - timedelta(seconds=(idx % 45))
+                # Trailing ticks at slot+25s advance Spark watermark to slot+5s (> slot), finalizing cleanly.
+                ev_dt = slot + timedelta(seconds=25 + (idx % 5))
             ev = {
                 "event_id": f"cr-{batch_tag}-{idx}",
                 "order_id": 9_000_000 + (idx // 4),

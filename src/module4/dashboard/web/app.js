@@ -411,7 +411,7 @@
       }
       renderStreamSparkline();
 
-      const futureIso = new Date(Date.now() + 120_000).toISOString();
+      const futureIso = new Date(Date.now() + 86_400_000).toISOString();
       const trends = await apiGet(`/api/v1/trends?source_namespace=${encodeURIComponent(ns)}&as_of_event_time=${encodeURIComponent(futureIso)}`);
       const prodLookup = new Map((state.catalog?.top_products || []).map((p) => [p.product_id, p.product_name]));
       if (trends.available && trends.items?.length) {

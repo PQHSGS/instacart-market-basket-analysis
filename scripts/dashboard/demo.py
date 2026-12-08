@@ -284,6 +284,16 @@ def start_live_demo() -> None:
         )
         run(
             [
+                "docker", "compose", "exec", "-T", "mongodb", "mongosh", "--quiet", "instacart", "--eval",
+                (
+                    "db.realtime_trending_windows.deleteMany({source_namespace:'instacart-live'}); "
+                    "db.realtime_trending.deleteMany({source_namespace:'instacart-live'}); "
+                    "db.streaming_metrics.deleteMany({_id:'instacart-live'});"
+                ),
+            ]
+        )
+        run(
+            [
                 "docker", "compose", "run", "--rm", "--entrypoint", "python3", "module3", "-c",
                 "from src.module3.kafka_utils import create_topic; create_topic('kafka:29092', 'instacart-purchase-events', partitions=2, reset=True)",
             ]
@@ -295,8 +305,8 @@ def start_live_demo() -> None:
                 "--run-id", "stream-live-v1", "--output", "/tmp/m3-live",
                 "--master", "spark://spark-master:7077", "--bootstrap-servers", "kafka:29092",
                 "--topic", "instacart-purchase-events", "--starting-offsets", "earliest",
-                "--window-short", "30 seconds", "--window-long", "1 minute",
-                "--slide", "15 seconds", "--watermark", "5 minutes",
+                "--window-short", "15 seconds", "--window-long", "30 seconds",
+                "--slide", "15 seconds", "--watermark", "20 seconds",
                 "--trigger-interval", "5 seconds", "--publish-trend-bundles",
                 "--trend-source-namespace", "instacart-live", "--trend-source-scope", "live_control_room",
                 "--duration-seconds", "7200",

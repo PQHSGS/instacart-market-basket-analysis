@@ -1060,7 +1060,7 @@ def serve_live_hybrid_inspector(
         trend_res = read_trend_snapshot(
             database,
             source_namespace=source_namespace,
-            as_of_event_time=datetime.now(timezone.utc) + timedelta(minutes=2),
+            as_of_event_time=datetime.now(timezone.utc) + timedelta(days=1),
             max_time_ms=max_time_ms,
         )
         if trend_res.available:
