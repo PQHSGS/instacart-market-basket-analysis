@@ -48,7 +48,7 @@ def run() -> dict[str, Any]:
         expect(page.locator("#orders-hour-chart svg")).to_be_visible(timeout=15_000)
         expect(page.locator("#pipeline-flow-box .pipe-step").first).to_be_visible(timeout=15_000)
         expect(page.locator("#pandas-vs-spark-box")).to_contain_text("Pandas", timeout=10_000)
-        expect(page.locator("#btn-live-crash")).to_be_visible(timeout=10_000)
+        expect(page.locator("#btn-live-bench")).to_be_visible(timeout=10_000)
 
         page.get_by_role("tab", name="2. Live Kafka Streaming").click()
         expect(page.get_by_role("heading", name="Kafka → Spark Structured Streaming Scenario Console")).to_be_visible()

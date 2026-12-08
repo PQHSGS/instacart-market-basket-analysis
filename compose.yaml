@@ -107,7 +107,7 @@ services:
       target: spark
     image: instacart-spark:3.5.5
     hostname: spark-worker
-    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "2g", "spark://spark-master:7077"]
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "4", "--memory", "3g", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
     depends_on:

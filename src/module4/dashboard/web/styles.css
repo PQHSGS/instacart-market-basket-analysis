@@ -344,15 +344,21 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .replay-fill.spark { background: linear-gradient(90deg, #0284c7, #22c55e); }
 .replay-stage { font-size: 0.77rem; color: var(--muted); margin-top: 0.2rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .crash-log {
-  margin-top: 0.55rem;
+  margin-top: 0.4rem;
   background: #070c18;
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 0.5rem 0.65rem;
+  padding: 0.45rem 0.6rem;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.74rem;
+  font-size: 0.72rem;
   color: #cbd5e1;
-  max-height: 145px;
+  height: 120px;
   overflow-y: auto;
   white-space: pre-wrap;
+}
+.bench-logs-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.65rem;
+  margin-top: 0.65rem;
 }

@@ -304,13 +304,16 @@ def start_live_demo() -> None:
         )
         run(
             [
-                "docker", "run", "-d", "--name", LIVE_WEB_CONTAINER, "--network", "instacart_default",
+                "docker", "run", "-d", "--name", LIVE_WEB_CONTAINER, "--hostname", LIVE_WEB_CONTAINER,
+                "--network", "instacart_default",
                 "-p", f"127.0.0.1:{port}:8000", "-v", f"{ROOT}:/workspace", "-w", "/workspace",
                 "-e", "MODULE4D_MONGODB_URI=mongodb://mongodb:27017/instacart",
                 "-e", "MODULE4D_MONGO_DATABASE=instacart",
                 "-e", "MODULE4D_TREND_SOURCE_NAMESPACES=instacart-live",
                 "-e", "MODULE4D_KAFKA_BOOTSTRAP=kafka:29092",
                 "-e", "MODULE4D_KAFKA_TOPIC=instacart-purchase-events",
+                "-e", "MODULE4D_SPARK_MASTER=spark://spark-master:7077",
+                "-e", "MODULE4D_SPARK_MASTER_UI=http://127.0.0.1:8080/",
                 LIVE_API_IMAGE, "uvicorn", "src.module4.dashboard.api:create_app", "--factory",
                 "--host", "0.0.0.0", "--port", "8000",
             ]

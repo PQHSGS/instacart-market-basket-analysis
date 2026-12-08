@@ -307,6 +307,7 @@ class ControlRoomCatalogResponse(StrictResponse):
     active_model_version: StrictStr | None
     active_graph_version: StrictStr | None
     kafka_trigger_enabled: StrictBool
+    spark_master_ui_url: StrictStr | None = None
     top_products: list[ControlRoomProductSummary]
     observed_at: datetime
 
@@ -365,15 +366,23 @@ class PandasRssSample(StrictResponse):
     rss_mib: FiniteFloat = Field(ge=0)
 
 
-class PandasCrashResponse(StrictResponse):
+class BenchmarkEngineStatus(StrictResponse):
     status: Literal["idle", "running", "crashed", "completed", "unavailable"]
-    dataset_available: StrictBool
-    memory_limit_mib: StrictInt = Field(gt=0)
     elapsed_seconds: FiniteFloat = Field(ge=0)
     current_rss_mib: FiniteFloat = Field(ge=0)
     peak_rss_mib: FiniteFloat = Field(ge=0)
     exit_code: StrictInt | None
-    error_summary: StrictStr | None
+    summary: StrictStr | None
     rss_samples: list[PandasRssSample]
     logs: list[StrictStr]
+
+
+class ParallelBenchmarkResponse(StrictResponse):
+    running: StrictBool
+    dataset_available: StrictBool
+    memory_limit_mib: StrictInt = Field(gt=0)
+    spark_master: StrictStr
+    workload: StrictStr
+    pandas: BenchmarkEngineStatus
+    spark: BenchmarkEngineStatus
     observed_at: datetime

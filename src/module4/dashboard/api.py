@@ -42,7 +42,7 @@ from .evidence import (
     read_evidence,
     read_orders_distribution,
 )
-from .pandas_crash import PandasCrashRunner
+from .parallel_benchmark import ParallelBenchmarkRunner
 from .readers import (
     DatabaseReadFailure,
     InvalidSnapshot,
@@ -75,7 +75,7 @@ from .schemas import (
     GraphNeighborsResponse,
     HealthResponse,
     HybridServeResponse,
-    PandasCrashResponse,
+    ParallelBenchmarkResponse,
     StreamingMetricsResponse,
     StreamTriggerRequest,
     StreamTriggerResponse,
@@ -130,7 +130,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.api_config = config or ApiConfig.from_environment()
-        app.state.pandas_crash_runner = PandasCrashRunner(app.state.api_config.application_root)
+        app.state.parallel_benchmark_runner = ParallelBenchmarkRunner(
+            app.state.api_config.application_root,
+            spark_master=app.state.api_config.spark_master,
+        )
         if database is not None:
             app.state.database = database
             app.state.mongo_client = None
@@ -428,6 +431,7 @@ def create_app(
             bool(settings.kafka_bootstrap_servers),
             max_time_ms=settings.max_time_ms,
         )
+        result["spark_master_ui_url"] = settings.spark_master_ui_url
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
@@ -615,24 +619,24 @@ def create_app(
         }
 
     @app.get(
-        "/api/v1/benchmark/pandas-crash",
-        response_model=PandasCrashResponse,
+        "/api/v1/benchmark/parallel",
+        response_model=ParallelBenchmarkResponse,
         tags=["control-room"],
     )
-    def pandas_crash_status(request: Request) -> dict[str, Any]:
-        snapshot = request.app.state.pandas_crash_runner.snapshot()
+    def parallel_benchmark_status(request: Request) -> dict[str, Any]:
+        snapshot = request.app.state.parallel_benchmark_runner.snapshot()
         snapshot["observed_at"] = datetime.now(timezone.utc)
         return snapshot
 
     @app.post(
-        "/api/v1/benchmark/pandas-crash",
-        response_model=PandasCrashResponse,
+        "/api/v1/benchmark/parallel",
+        response_model=ParallelBenchmarkResponse,
         responses={503: {"model": ErrorEnvelope}},
         tags=["control-room"],
     )
-    def start_pandas_crash(request: Request) -> dict[str, Any]:
+    def start_parallel_benchmark(request: Request) -> dict[str, Any]:
         try:
-            snapshot = request.app.state.pandas_crash_runner.start()
+            snapshot = request.app.state.parallel_benchmark_runner.start()
         except FileNotFoundError:
             return _error(
                 request,

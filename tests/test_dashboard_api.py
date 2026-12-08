@@ -374,12 +374,12 @@ def test_openapi_routes_and_no_wildcard_cors():
         "/api/v1/graph/neighbors/{product_id}",
         "/api/v1/hybrid/serve/{user_id}",
         "/api/v1/stream/trigger",
-        "/api/v1/benchmark/pandas-crash",
+        "/api/v1/benchmark/parallel",
     }
     for path, item in schema["paths"].items():
         if path == "/api/v1/stream/trigger":
             assert set(item) == {"post"}
-        elif path == "/api/v1/benchmark/pandas-crash":
+        elif path == "/api/v1/benchmark/parallel":
             assert set(item) == {"get", "post"}
         else:
             assert set(item) == {"get"}
@@ -436,12 +436,12 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
         assert trig.status_code == 503
         assert trig.json()["error"]["code"] == "streaming_trigger_disabled"
 
-        crash_get = client.get("/api/v1/benchmark/pandas-crash")
-        assert crash_get.status_code == 200
-        assert crash_get.json()["memory_limit_mib"] == 2048
+        bench_get = client.get("/api/v1/benchmark/parallel")
+        assert bench_get.status_code == 200
+        assert bench_get.json()["memory_limit_mib"] == 2048
 
 
-def test_pandas_crash_returns_503_when_clean_dataset_absent(tmp_path):
+def test_parallel_benchmark_returns_503_when_clean_dataset_absent(tmp_path):
     cfg = ApiConfig(
         "mongodb://demo-user:demo-secret@mongo.invalid:27017/d1a_test",
         "d1a_test",
@@ -449,12 +449,13 @@ def test_pandas_crash_returns_503_when_clean_dataset_absent(tmp_path):
         application_root=tmp_path,
     )
     with TestClient(create_app(cfg, database=Database())) as client:
-        get_resp = client.get("/api/v1/benchmark/pandas-crash")
+        get_resp = client.get("/api/v1/benchmark/parallel")
         assert get_resp.status_code == 200
-        assert get_resp.json()["status"] == "unavailable"
         assert get_resp.json()["dataset_available"] is False
+        assert get_resp.json()["pandas"]["status"] == "unavailable"
+        assert get_resp.json()["spark"]["status"] == "unavailable"
 
-        post_resp = client.post("/api/v1/benchmark/pandas-crash")
+        post_resp = client.post("/api/v1/benchmark/parallel")
         assert post_resp.status_code == 503
         assert post_resp.json()["error"]["code"] == "dataset_unavailable"
 

@@ -77,12 +77,15 @@
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Live 2 GiB Pandas Crash vs Distributed Spark</h2>
-              <p class="muted">Execute a real 2 GiB-capped Pandas process on 32.4M prior rows and watch live RSS until it crashes.</p>
+              <h2>Live Parallel Benchmark: Pandas vs Spark (Both 2 GiB Limit)</h2>
+              <p class="muted">Launches BOTH engines simultaneously on identical 32.43M prior + 3.42M orders Parquet files.</p>
             </div>
-            <button type="button" id="btn-live-crash" class="btn btn-warn btn-sm">▶ Run Live 2 GiB Pandas Crash</button>
+            <div class="controls-inline">
+              <a id="spark-ui-link" class="btn btn-secondary btn-sm hidden" href="#" target="_blank" rel="noopener">Spark Master UI ↗</a>
+              <button type="button" id="btn-live-bench" class="btn btn-warn btn-sm">▶ Run Live Parallel Benchmark</button>
+            </div>
           </div>
-          <div id="pandas-vs-spark-box" class="proof-box">Loading benchmark evidence…</div>
+          <div id="pandas-vs-spark-box" class="proof-box">Loading benchmark status…</div>
         </article>
       </div>
 

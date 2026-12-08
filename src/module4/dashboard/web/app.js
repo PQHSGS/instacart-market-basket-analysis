@@ -130,13 +130,12 @@
     const bench = arts.live_module2_benchmarks || arts.archived_benchmarks || {};
     const m4eval = arts.live_module4_evaluation || {};
     const ranker = arts.live_module4_ranker_summary || {};
-    const pvs = arts.pandas_vs_spark || null;
     const k8sRes = arts.k8s_resilience || null;
 
     const counts = analytics.counts || {};
     const totalRows = (counts.prior || 0) + (counts.train || 0);
-    $("kpi-scale").textContent = totalRows ? `${(totalRows / 1e6).toFixed(2)}M rows` : "Active";
-    if (counts.users) $("kpi-scale-sub").textContent = `${fmtNum(counts.users)} users · ${fmtNum(counts.products)} products`;
+    $("kpi-scale").textContent = totalRows ? `${(totalRows / 1e6).toFixed(2)}M (38k run)` : "Active";
+    if (counts.users) $("kpi-scale-sub").textContent = `${fmtNum(counts.users)} users · 32.43M full prior rows on disk`;
 
     const jb = bench.join_benchmark || {};
     const jbBroad = Number(jb.broadcast_hash?.median_seconds || 0);
@@ -176,105 +175,133 @@
     renderBars($("feature-importance-chart"), impRows);
     if (ranker.model_type) $("ranker-tag").textContent = `${ranker.model_type} · AUC ${ranker.holdout_roc_auc ?? "—"}`;
 
-    renderLiveCrashBox(pvs, null);
+    renderParallelBenchmark(null);
   }
 
-  function renderLiveCrashBox(pvs, liveSnap) {
+  function _engineBadge(eng, label) {
+    if (!eng || eng.status === "idle") return { text: `Ready (${label})`, color: "#93c5fd" };
+    if (eng.status === "unavailable") return { text: "Full 32.43M Parquet not mounted", color: "#94a3b8" };
+    if (eng.status === "running") return { text: `RUNNING ${eng.elapsed_seconds.toFixed(1)}s · RSS ${eng.current_rss_mib.toFixed(0)} MiB`, color: "#fbbf24" };
+    if (eng.status === "crashed") return { text: `CRASHED (exit ${eng.exit_code}) @ ${eng.elapsed_seconds.toFixed(2)}s · Peak ${eng.peak_rss_mib.toFixed(0)} MiB`, color: "#f87171" };
+    return { text: `COMPLETED (exit 0) @ ${eng.elapsed_seconds.toFixed(2)}s · Peak ${eng.peak_rss_mib.toFixed(0)} MiB`, color: "#86efac" };
+  }
+
+  function _renderRssSvg(eng, limit, strokeColor, labelColor) {
+    const samples = eng?.rss_samples || [];
+    if (samples.length < 2) return "";
+    const w = 440, h = 68, pad = 10;
+    const maxT = Math.max(samples[samples.length - 1].t, 0.5);
+    const pts = samples.map((s) => {
+      const x = pad + (s.t / maxT) * (w - pad * 2);
+      const y = h - 14 - Math.min(1, s.rss_mib / limit) * (h - 24);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    }).join(" ");
+    return `
+      <svg viewBox="0 0 ${w} ${h}" width="100%" height="68" style="margin-top:0.35rem;background:#070c18;border:1px solid #253456;border-radius:6px">
+        <line x1="${pad}" y1="10" x2="${w - pad}" y2="10" stroke="${strokeColor}" stroke-opacity="0.45" stroke-dasharray="4 3" />
+        <text x="${w - pad}" y="9" fill="${labelColor}" font-size="8.5" text-anchor="end">${fmtNum(limit)} MiB Cap</text>
+        <polyline fill="none" stroke="${strokeColor}" stroke-width="2" points="${pts}" />
+        <text x="${pad}" y="${h - 3}" fill="#93a4c3" font-size="8.5">0.0s · Peak RSS: ${eng.peak_rss_mib.toFixed(0)} MiB</text>
+        <text x="${w - pad}" y="${h - 3}" fill="#93a4c3" font-size="8.5" text-anchor="end">${eng.elapsed_seconds.toFixed(2)}s</text>
+      </svg>`;
+  }
+
+  function renderParallelBenchmark(snap) {
     const box = $("pandas-vs-spark-box");
     if (!box) return;
-    const sparkSec = Number(pvs?.spark?.wall_seconds || 191.151);
-    const snap = liveSnap || { status: "idle", memory_limit_mib: 2048, current_rss_mib: 0, peak_rss_mib: 0, elapsed_seconds: 0, rss_samples: [], logs: [] };
-    const limit = snap.memory_limit_mib || 2048;
-    const rssPct = Math.min(100, Math.max(0, (snap.peak_rss_mib / limit) * 100));
+    const s = snap || {
+      running: false,
+      memory_limit_mib: 2048,
+      spark_master: "spark-master / local[2]",
+      workload: "32.43M prior JOIN 3.42M orders -> groupBy(user_id, product_id)",
+      pandas: { status: "idle", elapsed_seconds: 0, current_rss_mib: 0, peak_rss_mib: 0, rss_samples: [], logs: [] },
+      spark: { status: "idle", elapsed_seconds: 0, current_rss_mib: 0, peak_rss_mib: 0, rss_samples: [], logs: [] },
+    };
+    const limit = s.memory_limit_mib || 2048;
+    const pBadge = _engineBadge(s.pandas, "2,048 MiB limit");
+    const spBadge = _engineBadge(s.spark, "1g Driver + 1g Executor = 2,048 MiB");
+    const pPct = s.pandas.status === "idle" ? 0 : Math.min(100, Math.max(0, (s.pandas.peak_rss_mib / limit) * 100));
+    const spPct = s.spark.status === "completed" ? 100 : (s.spark.status === "running" ? Math.min(92, Math.max(12, s.spark.elapsed_seconds * 1.1)) : 0);
 
-    let badge = "Ready to run live 32.4M-row crash";
-    let badgeColor = "#93c5fd";
-    if (snap.status === "running") {
-      badge = `RUNNING ${snap.elapsed_seconds.toFixed(1)}s · RSS ${snap.current_rss_mib.toFixed(0)} MiB`;
-      badgeColor = "#fbbf24";
-    } else if (snap.status === "crashed") {
-      badge = `CRASHED (exit ${snap.exit_code}) @ ${snap.elapsed_seconds.toFixed(2)}s · Peak ${snap.peak_rss_mib.toFixed(0)} MiB`;
-      badgeColor = "#f87171";
-    } else if (snap.status === "unavailable") {
-      badge = "Static CI sandbox (no 32.4M Parquet mounted)";
-      badgeColor = "#94a3b8";
-    }
-
-    const samples = snap.rss_samples || [];
-    let svgCurve = "";
-    if (samples.length > 1) {
-      const w = 440, h = 84, pad = 10;
-      const maxT = Math.max(samples[samples.length - 1].t, 0.5);
-      const pts = samples.map((s) => {
-        const x = pad + (s.t / maxT) * (w - pad * 2);
-        const y = h - 16 - Math.min(1, s.rss_mib / limit) * (h - 28);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      }).join(" ");
-      const capY = 12;
-      svgCurve = `
-        <svg viewBox="0 0 ${w} ${h}" width="100%" height="84" style="margin-top:0.45rem;background:#070c18;border:1px solid #253456;border-radius:6px">
-          <line x1="${pad}" y1="${capY}" x2="${w - pad}" y2="${capY}" stroke="#ef4444" stroke-opacity="0.5" stroke-dasharray="4 3" />
-          <text x="${w - pad}" y="10" fill="#fca5a5" font-size="9" text-anchor="end">2,048 MiB Limit</text>
-          <polyline fill="none" stroke="#ef4444" stroke-width="2" points="${pts}" />
-          <text x="${pad}" y="${h - 4}" fill="#93a4c3" font-size="9">0.0s · Live RSS: ${snap.peak_rss_mib.toFixed(0)} MiB</text>
-          <text x="${w - pad}" y="${h - 4}" fill="#93a4c3" font-size="9" text-anchor="end">${snap.elapsed_seconds.toFixed(2)}s</text>
-        </svg>`;
-    }
-
-    const pvsBaseline = pvs ? `<div class="replay-stage">Verified 2 GiB Docker Cap Record: Pandas ${esc(pvs.pandas.status)} (${esc(pvs.pandas.wall_seconds)}s) vs Spark completed (${sparkSec.toFixed(1)}s, ${fmtNum(pvs.spark.pair_count)} pairs)</div>` : "";
-    const logLines = snap.logs?.length ? snap.logs.slice(-14).map((l) => esc(l)).join("\n") : "Click 'Run Live 2 GiB Pandas Crash' to spawn a real memory-capped Pandas process on order_products__prior.parquet (32.4M rows) and watch it crash live.";
+    const pLogs = s.pandas.logs?.length ? s.pandas.logs.slice(-12).map((l) => esc(l)).join("\n") : "Waiting to start Pandas…";
+    const spLogs = s.spark.logs?.length ? s.spark.logs.slice(-12).map((l) => esc(l)).join("\n") : "Waiting to start Spark…";
 
     box.innerHTML = `
-      <div class="replay-track">
-        <div class="replay-head">
-          <span>Single-Node Pandas (Live Subprocess · 2,048 MiB Limit)</span>
-          <strong style="color:${badgeColor}">${esc(badge)}</strong>
-        </div>
-        <div class="replay-bar"><div class="replay-fill crash" style="width:${snap.status === "idle" && pvs ? "0" : rssPct.toFixed(1)}%"></div></div>
-        ${svgCurve}
-        ${snap.error_summary ? `<div class="replay-stage" style="color:#fca5a5">${esc(snap.error_summary)}</div>` : ""}
+      <div style="font-size:0.79rem;color:#93a4c3;margin-bottom:0.45rem">
+        <strong>Identical Live Workload:</strong> ${esc(s.workload)} · Master: <code>${esc(s.spark_master)}</code>
       </div>
       <div class="replay-track">
         <div class="replay-head">
-          <span>Distributed Spark (1g Driver + DISK_ONLY Shuffle)</span>
-          <strong style="color:#86efac">Completed cleanly in ${sparkSec.toFixed(1)}s</strong>
+          <span>Single-Node Pandas (2 GiB RLIMIT_DATA)</span>
+          <strong style="color:${pBadge.color}">${esc(pBadge.text)}</strong>
         </div>
-        <div class="replay-bar"><div class="replay-fill spark" style="width:100%"></div></div>
-        ${pvsBaseline}
+        <div class="replay-bar"><div class="replay-fill crash" style="width:${pPct.toFixed(1)}%"></div></div>
+        ${_renderRssSvg(s.pandas, limit, "#ef4444", "#fca5a5")}
+        ${s.pandas.summary ? `<div class="replay-stage" style="color:#fca5a5">${esc(s.pandas.summary)}</div>` : ""}
       </div>
-      <div class="crash-log">${logLines}</div>`;
+      <div class="replay-track">
+        <div class="replay-head">
+          <span>Distributed Spark (1g Driver + 1g Executor)</span>
+          <strong style="color:${spBadge.color}">${esc(spBadge.text)}</strong>
+        </div>
+        <div class="replay-bar"><div class="replay-fill spark" style="width:${spPct.toFixed(1)}%"></div></div>
+        ${_renderRssSvg(s.spark, limit, "#22c55e", "#86efac")}
+        ${s.spark.summary ? `<div class="replay-stage" style="color:#86efac">${esc(s.spark.summary)}</div>` : ""}
+      </div>
+      <div class="bench-logs-grid">
+        <div>
+          <span class="kpi-label">Pandas Live Stream</span>
+          <div class="crash-log">${pLogs}</div>
+        </div>
+        <div>
+          <span class="kpi-label">Spark Live Stream</span>
+          <div class="crash-log">${spLogs}</div>
+        </div>
+      </div>`;
   }
 
-  async function triggerLiveCrash() {
-    const btn = $("btn-live-crash");
+  function pollParallelBenchmark(btn) {
+    const poll = setInterval(async () => {
+      try {
+        const cur = await apiGet("/api/v1/benchmark/parallel");
+        renderParallelBenchmark(cur);
+        if (!cur.running) {
+          clearInterval(poll);
+          if (btn) {
+            btn.disabled = false;
+            btn.textContent = "▶ Run Live Parallel Benchmark";
+          }
+        }
+      } catch {
+        clearInterval(poll);
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = "▶ Run Live Parallel Benchmark";
+        }
+      }
+    }, 350);
+  }
+
+  async function triggerParallelBenchmark() {
+    const btn = $("btn-live-bench");
     if (!btn) return;
     btn.disabled = true;
-    btn.textContent = "Running Live Crash…";
+    btn.textContent = "Running Both Engines Live…";
     try {
-      const resp = await fetch("/api/v1/benchmark/pandas-crash", { method: "POST" });
+      const resp = await fetch("/api/v1/benchmark/parallel", { method: "POST" });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data?.error?.message || `HTTP ${resp.status}`);
-      const arts = state.benchmarks?.artifacts || {};
-      renderLiveCrashBox(arts.pandas_vs_spark || null, data);
-      const poll = setInterval(async () => {
-        try {
-          const cur = await apiGet("/api/v1/benchmark/pandas-crash");
-          renderLiveCrashBox(arts.pandas_vs_spark || null, cur);
-          if (cur.status !== "running") {
-            clearInterval(poll);
-            btn.disabled = false;
-            btn.textContent = "▶ Run Live 2 GiB Pandas Crash";
-          }
-        } catch {
-          clearInterval(poll);
-          btn.disabled = false;
-          btn.textContent = "▶ Run Live 2 GiB Pandas Crash";
-        }
-      }, 280);
+      renderParallelBenchmark(data);
+      if (data.running) {
+        pollParallelBenchmark(btn);
+      } else {
+        btn.disabled = false;
+        btn.textContent = "▶ Run Live Parallel Benchmark";
+      }
     } catch (err) {
       btn.disabled = false;
-      btn.textContent = "▶ Run Live 2 GiB Pandas Crash";
-      showBanner(`Live Pandas crash notice: ${err.message}`);
+      btn.textContent = "▶ Run Live Parallel Benchmark";
+      showBanner(`Parallel benchmark notice: ${err.message}`);
     }
   }
 
@@ -331,8 +358,8 @@
       <svg viewBox="0 0 ${w} ${h}" width="100%" height="190" role="img" aria-label="Streaming throughput and latency">
         <polyline fill="none" stroke="#38bdf8" stroke-width="2.5" points="${rateLine}" />
         <polyline fill="none" stroke="#f59e0b" stroke-width="2" stroke-dasharray="4 3" points="${latLine}" />
-        <text x="${padL}" y="12" fill="#38bdf8" font-size="10">Peak Rate: ${fmtNum(maxRate, 0)} ev/s</text>
-        <text x="${w - padR}" y="12" fill="#f59e0b" font-size="10" text-anchor="end">Peak Latency: ${fmtNum(maxLat, 0)} ms</text>
+        <text x="${padL}" y="12" fill="#38bdf8" font-size="10">Peak Rate: ${fmtNum(maxRateRaw, 0)} ev/s</text>
+        <text x="${w - padR}" y="12" fill="#f59e0b" font-size="10" text-anchor="end">Peak Latency: ${fmtNum(maxLatRaw, 0)} ms</text>
         <text x="${padL}" y="${h - 6}" fill="#93a4c3" font-size="10">${pts.length} sample(s) (latest ${esc(pts[pts.length - 1].ts)})</text>
       </svg>`;
   }
@@ -551,7 +578,7 @@
 
   async function init() {
     renderTabs();
-    $("btn-live-crash")?.addEventListener("click", triggerLiveCrash);
+    $("btn-live-bench")?.addEventListener("click", triggerParallelBenchmark);
     $("btn-stream-refresh").addEventListener("click", refreshStreaming);
     $("btn-serve-user").addEventListener("click", serveHybridUser);
     $("shopper-select").addEventListener("change", () => {
@@ -608,9 +635,22 @@
         $("stream-dispatch-log").textContent = "Live scenario trigger disabled (isolated read-only deployment without MODULE4D_KAFKA_BOOTSTRAP).";
       }
 
+      const sparkLink = $("spark-ui-link");
+      if (sparkLink && cat.spark_master_ui_url) {
+        sparkLink.href = cat.spark_master_ui_url;
+        sparkLink.classList.remove("hidden");
+      }
+
       renderArchitecture();
       renderCatalogTable(cat.top_products);
-      apiGet("/api/v1/benchmark/pandas-crash").then((snap) => renderLiveCrashBox(bench.artifacts?.pandas_vs_spark || null, snap)).catch(() => {});
+      apiGet("/api/v1/benchmark/parallel").then((snap) => {
+        renderParallelBenchmark(snap);
+        if (snap.running) {
+          const btn = $("btn-live-bench");
+          if (btn) { btn.disabled = true; btn.textContent = "Running Both Engines Live…"; }
+          pollParallelBenchmark(btn);
+        }
+      }).catch(() => {});
       if (cat.sample_user_ids.length) serveHybridUser();
       else if (cat.top_products.length) loadGraphNeighbors(cat.top_products[0].product_id);
     } catch (err) {
