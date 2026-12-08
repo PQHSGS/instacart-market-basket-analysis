@@ -92,6 +92,7 @@ COPY src/__init__.py /workspace/src/__init__.py
 COPY src/common/ /workspace/src/common/
 COPY src/module3/__init__.py /workspace/src/module3/__init__.py
 COPY src/module3/config.py /workspace/src/module3/config.py
+COPY src/module3/kafka_utils.py /workspace/src/module3/kafka_utils.py
 COPY src/module3/trend_bundle.py /workspace/src/module3/trend_bundle.py
 COPY src/module3/trend_bundle_schema.py /workspace/src/module3/trend_bundle_schema.py
 COPY src/module3/metrics.py /workspace/src/module3/metrics.py

@@ -43,6 +43,7 @@ from .evidence import (
     read_orders_distribution,
 )
 from .parallel_benchmark import ParallelBenchmarkRunner
+from .worker_recovery import WorkerRecoveryRunner
 from .readers import (
     DatabaseReadFailure,
     InvalidSnapshot,
@@ -85,6 +86,7 @@ from .schemas import (
     OrdersDistributionResponse,
     RecommendationResponse,
     TrendResponse,
+    WorkerFailoverResponse,
 )
 
 
@@ -136,6 +138,9 @@ def create_app(
         app.state.parallel_benchmark_runner = ParallelBenchmarkRunner(
             app.state.api_config.application_root,
             spark_master=app.state.api_config.spark_master,
+        )
+        app.state.worker_recovery_runner = WorkerRecoveryRunner(
+            spark_master_ui_url=app.state.api_config.spark_master_ui_url,
         )
         if database is not None:
             app.state.database = database
@@ -618,7 +623,7 @@ def create_app(
                 "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
             }
             events.append(ev)
-            if scenario == "out_of_order_late" and idx % 10 == 0:
+            if scenario == "out_of_order_late" and idx % 10 == 2:
                 events.append(dict(ev))
                 dup_count += 1
 
@@ -739,6 +744,30 @@ def create_app(
                 "dataset_unavailable",
                 "Full cleaned Parquet dataset is not mounted in this environment.",
             )
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
+
+    @app.get(
+        "/api/v1/cluster/worker-failover",
+        response_model=WorkerFailoverResponse,
+        tags=["control-room"],
+    )
+    def worker_failover_status(request: Request) -> dict[str, Any]:
+        snapshot = request.app.state.worker_recovery_runner.snapshot()
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
+
+    @app.post(
+        "/api/v1/cluster/worker-failover",
+        response_model=WorkerFailoverResponse,
+        responses={503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def trigger_worker_failover(request: Request) -> dict[str, Any] | JSONResponse:
+        try:
+            snapshot = request.app.state.worker_recovery_runner.start()
+        except RuntimeError as exc:
+            return _error(request, 503, "worker_failover_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
         return snapshot
 

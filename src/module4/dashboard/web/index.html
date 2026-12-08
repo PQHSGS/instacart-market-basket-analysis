@@ -34,28 +34,28 @@
 
     <div id="global-banner" class="banner hidden" role="status"></div>
 
-    <!-- WORKSPACE 1: BATCH SCALE, MODEL EVALUATION & ENGINE RACE -->
+    <!-- WORKSPACE 1: BATCH STORAGE, CATALYST & ENGINE RACE -->
     <section id="tab-batch" class="tab-panel active" role="tabpanel">
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">Parquet Disk Compression (33.82M)</span>
+          <span class="kpi-label">Parquet Disk Compression</span>
           <strong id="kpi-compression" class="kpi-value">—</strong>
           <span id="kpi-compression-sub" class="kpi-sub">Raw CSV vs Parquet on HDFS</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Broadcast Join Speedup (33.82M)</span>
+          <span class="kpi-label">Broadcast Join Speedup</span>
           <strong id="kpi-join" class="kpi-value">—</strong>
           <span id="kpi-join-sub" class="kpi-sub">vs Sort-Merge Join (network shuffle)</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Date Partition Pruning (33.82M)</span>
+          <span class="kpi-label">Date Partition Pruning</span>
           <strong id="kpi-prune" class="kpi-value">—</strong>
           <span id="kpi-prune-sub" class="kpi-sub">Same rows · less disk I/O</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Distributed Stage Stability</span>
           <strong id="kpi-stability" class="kpi-value">—</strong>
-          <span id="kpi-stability-sub" class="kpi-sub">1 GiB executors with DISK_ONLY spill</span>
+          <span id="kpi-stability-sub" class="kpi-sub">Spark tasks with DISK_ONLY spill</span>
         </div>
       </div>
 
@@ -64,16 +64,16 @@
           <div class="panel-head">
             <div>
               <h2>Storage Layout, Catalyst &amp; Distributed Stage Telemetry</h2>
-              <p class="muted">Measured Spark SQL optimizations across 33.82M rows + distributed I/O, shuffle, and spill telemetry under 1 GiB executors.</p>
+              <p class="muted">Measured Spark SQL optimizations on Parquet + distributed stage I/O, shuffle, and spill telemetry.</p>
             </div>
-            <span class="badge-tag" id="m2-run-tag">33.82M Dataset</span>
+            <span class="badge-tag" id="m2-run-tag">Benchmark Run</span>
           </div>
           <div id="pipeline-flow-box" class="pipeline-steps"></div>
           <hr class="sep" />
-          <h3 class="subhead">Spark Plan Benchmarks (Full 33.82M Dataset — Wall Time, Bytes &amp; Shuffle)</h3>
+          <h3 class="subhead" id="catalyst-table-heading">Spark Plan Benchmarks (Wall Time, Bytes Read &amp; Shuffle)</h3>
           <div id="catalyst-table-wrap" class="table-wrap"></div>
           <hr class="sep" />
-          <h3 class="subhead" id="spark-stages-heading">Distributed Spark Job Execution Telemetry (1 GiB Executor Budget)</h3>
+          <h3 class="subhead" id="spark-stages-heading">Distributed Spark Job Execution Telemetry</h3>
           <div id="spark-stages-wrap" class="table-wrap"></div>
         </article>
 
@@ -167,8 +167,11 @@
           </div>
           <div id="trend-bars" class="bars-container"></div>
           <hr class="sep" />
-          <h3 class="subhead">Recorded Stress Ceiling &amp; K8s Verification Reference</h3>
-          <div id="m3-stress-table" class="proof-box">Loading stress reference…</div>
+          <div class="panel-head" style="margin-bottom:0.45rem">
+            <h3 class="subhead" style="margin:0">Live Worker Crash &amp; Auto-Recovery</h3>
+            <button type="button" id="btn-worker-failover" class="btn btn-warn btn-sm">Kill &amp; Respawn Worker-2</button>
+          </div>
+          <div id="failover-box" class="proof-box">Checking live worker failover status…</div>
         </article>
       </div>
 

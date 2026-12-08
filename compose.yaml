@@ -89,6 +89,7 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - .:/workspace
+      - stream_checkpoint_data:/run/checkpoints
     depends_on:
       namenode:
         condition: service_healthy
@@ -110,6 +111,7 @@ services:
     entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1536m", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
+      - stream_checkpoint_data:/run/checkpoints
     depends_on:
       spark-master:
         condition: service_healthy
@@ -129,6 +131,7 @@ services:
     entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1536m", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
+      - stream_checkpoint_data:/run/checkpoints
     depends_on:
       spark-master:
         condition: service_healthy

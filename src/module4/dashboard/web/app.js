@@ -7,12 +7,14 @@
     cluster: null,
     activeProductId: null,
     activeProductName: null,
+    activeUserId: null,
     batchBaseline: {},
     streamTimer: null,
     streamInFlight: false,
     hybridInFlight: false,
     clusterInFlight: false,
     benchPollTimer: null,
+    failoverPollTimer: null,
     lastDispatchedText: "Ready",
     lastDispatchedSub: "Click a Kafka scenario above",
   };
@@ -122,10 +124,11 @@
 
     if (comp.compression_ratio) {
       $("kpi-compression").textContent = `${Number(comp.compression_ratio).toFixed(2)}×`;
-      $("kpi-compression-sub").textContent = `${comp.raw_csv_mb} MB CSV → ${comp.clean_parquet_mb} MB Parquet (${fmtNum(ing.events || 33819106)} events)`;
+      const evNote = ing.events ? ` (${fmtNum(ing.events)} events)` : "";
+      $("kpi-compression-sub").textContent = `${comp.raw_csv_mb} MB CSV → ${comp.clean_parquet_mb} MB Parquet${evNote}`;
     } else if (ing.events) {
       $("kpi-compression").textContent = `${(ing.events / 1e6).toFixed(2)}M`;
-      $("kpi-compression-sub").textContent = `${fmtNum(ing.days)} Hive partitions · 0 monotonic violations`;
+      $("kpi-compression-sub").textContent = `${fmtNum(ing.days)} Hive partitions · ${fmtNum(ing.monotonic_violations ?? 0)} monotonic violations`;
     }
 
     const getTm = (arm) => arm?.task_metrics || arm?.trials?.[0]?.task_metrics || {};
@@ -167,12 +170,12 @@
     const totalInput = groups.reduce((acc, g) => acc + Number(g.input_bytes || 0), 0);
     const totalShuffle = groups.reduce((acc, g) => acc + Number(g.shuffle_read_bytes || 0), 0);
     const m4Tag = m4Spark.run_dir ? `${m4Spark.run_dir}: ` : "";
-    $("kpi-stability").textContent = totalTasks ? `${failedTasks} Fails` : "0 Fails";
+    $("kpi-stability").textContent = totalTasks ? `${failedTasks} Fails` : "Pending";
     $("kpi-stability-sub").textContent = totalTasks
       ? `${m4Tag}${fmtNum(totalTasks)} tasks · ${fmtBytes(totalInput)} read · ${fmtBytes(totalShuffle)} shuffle (DISK_ONLY)`
-      : "1g Spark executors verified";
+      : "No batch stage metrics mounted";
 
-    if (bench.run_dir) $("m2-run-tag").textContent = `Run: ${bench.run_dir}`;
+    if (bench.run_dir) $("m2-run-tag").textContent = `Catalyst: ${bench.run_dir}`;
 
     const steps = [
       {
@@ -212,7 +215,7 @@
       ["Sort-Merge Join", jbSort.median_seconds, jbSortTm.shuffle_read_bytes, jbSortTm.input_bytes, jbSortTm.tasks],
       ["Hive Partition Filter", pbPart.median_seconds, pbPartTm.shuffle_read_bytes, pbPartTm.input_bytes, pbPartTm.tasks],
       ["Unpruned Date Filter", pbDate.median_seconds, pbDateTm.shuffle_read_bytes, pbDateTm.input_bytes, pbDateTm.tasks],
-      ["Full 33.8M Table Scan", pb.full_scan?.median_seconds, pbFullTm.shuffle_read_bytes, pbFullTm.input_bytes, pbFullTm.tasks],
+      ["Full Table Scan", pb.full_scan?.median_seconds, pbFullTm.shuffle_read_bytes, pbFullTm.input_bytes, pbFullTm.tasks],
       ["Cached Reuse", cb.cached_reuse?.median_seconds, cbCachedTm.shuffle_read_bytes, cbCachedTm.input_bytes, cbCachedTm.tasks],
       ["Uncached Scan", cb.uncached?.median_seconds, cbUncachedTm.shuffle_read_bytes, cbUncachedTm.input_bytes, cbUncachedTm.tasks],
     ].filter((r) => r[1] != null);
@@ -224,7 +227,7 @@
             <tr>
               <td>${esc(r[0])}</td>
               <td><strong>${Number(r[1]).toFixed(3)}s</strong></td>
-              <td>${r[3] ? fmtBytes(r[3]) : "—"}</td>
+              <td>${r[3] != null ? fmtBytes(r[3]) : "—"}</td>
               <td>${r[2] != null ? fmtBytes(r[2]) : "—"}</td>
               <td>${r[4] != null ? fmtNum(r[4]) : "—"}</td>
             </tr>`).join("")}
@@ -234,12 +237,13 @@
 
     const stageWrap = $("spark-stages-wrap");
     if (stageWrap) {
+      const nodesLbl = m4Graph.vertex_count ? ` (${fmtNum(m4Graph.vertex_count)} Nodes)` : "";
       const stageCatalog = [
         ["module4.input_validation", "HDFS Parquet Scan & Split Validation"],
         ["module4.als.final", "Distributed Matrix Factorization (8 Blocks)"],
         ["module4.ranker", "Distributed Feature Join & Candidate Materialization"],
         ["module4.graph.raw_edges", "Basket Co-Occurrence Pair Expansion"],
-        ["module4.graph.final_metrics", "GraphFrames Iterative PageRank (49,688 Nodes)"],
+        ["module4.graph.final_metrics", `GraphFrames Iterative PageRank${nodesLbl}`],
         ["module4.mongo.recommendations", "Atomic Staging-Swap Export (Batch Views)"],
         ["module4.mongo.graph", "Atomic Staging-Swap Export (Graph Nodes)"],
       ];
@@ -280,30 +284,17 @@
       btn.textContent = data.running ? "⏳ Running Parallel Race…" : "▶ Run Live Parallel Benchmark";
     }
 
-    const archived = state.benchmarks?.artifacts?.pandas_vs_spark;
-    if (pd.status === "idle" && sp.status === "idle" && archived) {
-      const pdA = archived.pandas || {};
-      const spA = archived.spark || {};
-      box.innerHTML = `
-        <p class="muted">Archived container baseline (<code>--memory 2g --memory-swap 2g</code> on ${fmtNum(archived.input_rows || 6024719)} rows, 38K cohort) — click <strong>▶ Run Live Parallel Benchmark</strong> above to race live on the full <strong>32.43M prior + 3.42M orders</strong> dataset (Pandas 2.0 GiB RSS vs Spark 512m Driver + 2×768m Executors):</p>
-        <div class="replay-track">
-          <div class="replay-head"><span>Single-Node Pandas (${lim} MiB)</span><strong style="color:var(--danger)">OOMKilled (exit ${pdA.exit_code ?? 137}) @ ${Number(pdA.wall_seconds || 0).toFixed(2)}s</strong></div>
-          <div class="replay-bar"><div class="replay-fill crash" style="width:100%"></div></div>
-        </div>
-        <div class="replay-track">
-          <div class="replay-head"><span>Distributed Spark (${lim} MiB)</span><strong style="color:var(--ok)">COMPLETED @ ${Number(spA.wall_seconds || 0).toFixed(2)}s · ${fmtNum(spA.pair_count || 0)} co-buy + ${fmtNum(spA.user_product_pairs || 0)} pairs</strong></div>
-          <div class="replay-bar"><div class="replay-fill spark" style="width:100%"></div></div>
-        </div>
-      `;
+    if (pd.status === "idle" && sp.status === "idle") {
+      box.innerHTML = `<p class="muted">Ready to race <strong>Single-Node Pandas (${lim} MiB RLIMIT_DATA)</strong> vs. <strong>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×768m Executors)</strong> live on all <strong>32.43M prior + 3.42M orders</strong> Parquet files — click <strong>▶ Run Live Parallel Benchmark</strong> above.</p>`;
       return;
     }
 
     const pdPct = Math.min(100, (Number(pd.peak_rss_mib || 0) / lim) * 100);
-    const spPct = Math.min(100, (Number(sp.peak_rss_mib || 0) / lim) * 100);
+    const spPct = sp.status === "completed" ? 100 : (sp.status === "running" ? Math.min(95, (Number(sp.peak_rss_mib || 0) / 512) * 100) : 0);
     const statusBadge = (eng, isSpark) => {
       if (eng.status === "crashed") return `<strong style="color:var(--danger)">CRASHED (exit ${eng.exit_code}) @ ${eng.elapsed_seconds.toFixed(2)}s · Peak ${fmtNum(eng.peak_rss_mib, 0)} MiB RSS</strong>`;
       if (eng.status === "completed") return `<strong style="color:var(--ok)">COMPLETED @ ${eng.elapsed_seconds.toFixed(2)}s${isSpark ? " (512m Driver + 2×768m Executors)" : ""}</strong>`;
-      if (eng.status === "running") return `<strong style="color:var(--accent)">RUNNING ${eng.elapsed_seconds.toFixed(1)}s · ${fmtNum(eng.current_rss_mib, 0)} MiB ${isSpark ? "Driver JVM" : "RSS"}</strong>`;
+      if (eng.status === "running") return `<strong style="color:var(--accent)">RUNNING ${eng.elapsed_seconds.toFixed(1)}s · ${fmtNum(eng.current_rss_mib, 0)} MiB ${isSpark ? "Driver (+ 2×768m Cluster)" : "RSS"}</strong>`;
       return `<span class="muted">${esc(eng.status)}</span>`;
     };
 
@@ -349,9 +340,14 @@
       renderParallelBox(data);
       if (data.running && !state.benchPollTimer) {
         state.benchPollTimer = setInterval(async () => {
-          const cur = await apiGet("/api/v1/benchmark/parallel");
-          renderParallelBox(cur);
-          if (!cur.running) {
+          try {
+            const cur = await apiGet("/api/v1/benchmark/parallel");
+            renderParallelBox(cur);
+            if (!cur.running) {
+              clearInterval(state.benchPollTimer);
+              state.benchPollTimer = null;
+            }
+          } catch {
             clearInterval(state.benchPollTimer);
             state.benchPollTimer = null;
           }
@@ -412,56 +408,69 @@
       </svg>`;
   }
 
-  function renderM3StressTable() {
-    const m3 = state.benchmarks?.artifacts?.module3_benchmarks;
-    const wrap = $("m3-stress-table");
-    if (!m3) {
-      wrap.innerHTML = `<span class="muted">No stress summary found on disk.</span>`;
+  function renderWorkerFailover(data) {
+    const box = $("failover-box");
+    const btn = $("btn-worker-failover");
+    if (!box || !data) return;
+    if (btn) {
+      btn.disabled = Boolean(data.running) || !data.available;
+      btn.textContent = data.running ? "⏳ Failover Running…" : "Kill & Respawn Worker-2";
+    }
+    if (!data.available && data.phase === "unavailable") {
+      box.innerHTML = `<span class="muted">Live container crash control disabled (mount <code>/var/run/docker.sock</code> via <code>demo.py live-up</code>).</span>`;
       return;
     }
-    const parts = [];
-    if (m3.live_stress) {
-      parts.push(
-        `<strong>Live Burst Peak (${esc(m3.live_stress.run_id)}):</strong> ${fmtNum(m3.live_stress.input_eps, 0)} ev/s ingested · <strong>${fmtNum(m3.live_stress.proc_eps, 0)} ev/s</strong> processed · <strong>${fmtNum(m3.live_stress.dedup_dropped)}</strong> duplicates dropped · <strong>${fmtNum(m3.live_stress.state_rows)}</strong> active state rows (1 GiB executor)`
-      );
+    if (data.phase === "idle") {
+      box.innerHTML = `<span class="muted">Ready: click <strong>Kill &amp; Respawn Worker-2</strong> to SIGKILL <code>${esc(data.target_service)}</code>, watch Spark Master drop it (2 &rarr; 1 workers) while streaming survives on Worker-1, then verify replacement re-registration.</span>`;
+      return;
     }
-    const pb = m3.partition_scaling || [];
-    const bestPb = pb.length ? pb.reduce((a, b) => (b.median_proc_eps > a.median_proc_eps ? b : a), pb[0]) : null;
-    const bulk = (m3.throughput_tiers || []).find((t) => t.arm === "target_bulk_eps");
-    if (bestPb || bulk) {
-      const chunks = [];
-      if (bestPb) chunks.push(`<strong>${fmtNum(bestPb.median_proc_eps, 0)} ev/s</strong> best partition throughput (${bestPb.partitions} partition${bestPb.partitions === 1 ? "" : "s"}, ${fmtNum(bestPb.median_trigger_ms, 0)} ms)`);
-      if (bulk) chunks.push(`<strong>${fmtNum(bulk.median_proc_eps, 0)} ev/s</strong> uncapped bulk burst (${fmtNum(bulk.median_trigger_ms, 0)} ms)`);
-      parts.push(`<strong>Controlled Benchmark:</strong> ${chunks.join(" · ")}`);
+    const phaseColor = data.phase === "completed" ? "var(--ok)" : (data.phase === "failed" ? "var(--danger)" : "var(--accent)");
+    const workersLine = data.workers_before
+      ? `Workers ${data.workers_current}/${data.workers_before} · Cores ${data.cores_current}/${data.cores_before}`
+      : "";
+    box.innerHTML = `
+      <div class="replay-head">
+        <span>Target: <code>${esc(data.target_service)}</code> · <strong style="color:${phaseColor}">${esc(data.phase.toUpperCase())}</strong> (${data.elapsed_seconds.toFixed(1)}s)</span>
+        <span>${esc(workersLine)}</span>
+      </div>
+      <div class="replay-bar"><div class="replay-fill spark" style="width:${data.progress_pct}%"></div></div>
+      <div class="crash-log" style="height:105px;margin-top:0.45rem">${esc((data.logs || []).join("\n"))}</div>
+    `;
+  }
+
+  async function refreshWorkerFailover() {
+    try {
+      const data = await apiGet("/api/v1/cluster/worker-failover");
+      renderWorkerFailover(data);
+      if (data.running && !state.failoverPollTimer) {
+        state.failoverPollTimer = setInterval(async () => {
+          try {
+            const cur = await apiGet("/api/v1/cluster/worker-failover");
+            renderWorkerFailover(cur);
+            refreshClusterStatus();
+            if (!cur.running) {
+              clearInterval(state.failoverPollTimer);
+              state.failoverPollTimer = null;
+            }
+          } catch {
+            clearInterval(state.failoverPollTimer);
+            state.failoverPollTimer = null;
+          }
+        }, 600);
+      }
+    } catch (err) {
+      if ($("failover-box")) $("failover-box").innerHTML = `<span class="muted">Failover endpoint unavailable: ${esc(err.message)}</span>`;
     }
-    const kr = state.benchmarks?.artifacts?.k8s_resilience;
-    if (kr?.spark_worker_auto_revive) {
-      const sw = kr.spark_worker_auto_revive;
-      const ap = kr.api_control_room_auto_revive || {};
-      const timeline = (target, item, extra) => {
-        if (Array.isArray(item.phase_timeline) && item.phase_timeline.length) {
-          return item.phase_timeline.map((p) => `<tr><td>${esc(target)}</td><td><code>+${Number(p.t_seconds).toFixed(2)}s</code></td><td><strong>${esc(p.phase)}</strong></td><td><code>${esc(p.pod || "")}</code></td><td>${esc(p.detail || "")}</td></tr>`).join("");
-        }
-        const rows = [
-          ["0.00s", "Killed", item.terminated_pod, "kubectl delete pod --force"],
-          [`+${Number(item.replacement_scheduled_seconds || 0).toFixed(2)}s`, "Scheduled", item.replacement_pod, "ReplicaSet spawns replacement pod"],
-          [`+${Number(item.ready_seconds || 0).toFixed(2)}s`, "Ready", item.replacement_pod, "ReadinessProbe passed"],
-        ];
-        if (extra) rows.push(extra);
-        return rows.map((r) => `<tr><td>${esc(target)}</td><td><code>${r[0]}</code></td><td><strong>${r[1]}</strong></td><td><code>${esc(r[2] || "—")}</code></td><td>${esc(r[3])}</td></tr>`).join("");
-      };
-      const workerExtra = sw.total_cluster_reregister_seconds != null
-        ? [`+${Number(sw.total_cluster_reregister_seconds).toFixed(2)}s`, "Registered", sw.replacement_pod, `Spark Master ALIVE (${sw.spark_master_alive_workers_after} workers, ${sw.spark_master_total_cores_after} cores)`]
-        : null;
-      parts.push(`
-        <strong>K8s Auto-Heal Phase Timeline (${esc(kr.cluster_mode)} · run <code>${esc(kr.run_id)}</code>):</strong>
-        <table style="margin-top:0.4rem">
-          <thead><tr><th>Target</th><th>Elapsed</th><th>Phase</th><th>Pod</th><th>Observed Event</th></tr></thead>
-          <tbody>${timeline("spark-worker", sw, workerExtra)}${ap.terminated_pod ? timeline("module4d-api", ap, null) : ""}</tbody>
-        </table>
-      `);
+  }
+
+  async function triggerWorkerFailover() {
+    try {
+      const data = await apiRequest("/api/v1/cluster/worker-failover", { method: "POST" });
+      renderWorkerFailover(data);
+      refreshWorkerFailover();
+    } catch (err) {
+      if ($("failover-box")) $("failover-box").innerHTML = `<span class="muted">Failover trigger failed: ${esc(err.message)}</span>`;
     }
-    wrap.innerHTML = parts.join("<br/>") || "Stress summary loaded.";
   }
 
   async function refreshStreaming() {
@@ -582,15 +591,14 @@
 
   function renderGraphScaleBanner() {
     const m4g = state.benchmarks?.artifacts?.live_module4_graph_validation;
-    const sg = state.benchmarks?.artifacts?.stress_m4_graph;
+    const pStage = state.benchmarks?.artifacts?.live_module4_spark_metrics?.["module4.graph.final_metrics"];
     const trials = state.benchmarks?.artifacts?.live_module4_graph_trials?.trials || [];
     const parts = [];
     if (m4g) {
-      parts.push(`<strong>${esc(m4g.run_dir)} GraphFrames:</strong> ${(m4g.pair_expansion_count / 1e6).toFixed(2)}M pair expansions → ${fmtNum(m4g.raw_edge_count_at_weight_1)} raw → <strong>${fmtNum(m4g.edge_count)}</strong> edges (${fmtNum(m4g.vertex_count)} vertices, degree checksum ${fmtNum(m4g.weighted_degree_sum)})`);
+      parts.push(`<strong>${esc(m4g.run_dir)} GraphFrames (${fmtNum(m4g.vertex_count)} Full-Catalog Nodes):</strong> ${(m4g.pair_expansion_count / 1e6).toFixed(2)}M pair expansions → ${fmtNum(m4g.raw_edge_count_at_weight_1)} raw → <strong>${fmtNum(m4g.edge_count)}</strong> undirected / ${fmtNum(m4g.directed_edge_count)} directed edges (degree checksum ${fmtNum(m4g.weighted_degree_sum)})`);
     }
-    if (sg) {
-      const pStage = sg.pagerank_stage || {};
-      parts.push(`<strong>Full-Catalog Stress (${fmtNum(sg.vertex_count)} nodes):</strong> ${fmtNum(sg.directed_edge_count)} directed edges${pStage.input_bytes ? ` · ${fmtBytes(pStage.input_bytes)} read / ${fmtBytes(pStage.shuffle_read_bytes)} shuffle · ${pStage.failed_task_attempts || 0} fails` : ""}`);
+    if (pStage) {
+      parts.push(`<strong>PageRank Spark Compute:</strong> ${fmtBytes(pStage.input_bytes)} read / ${fmtBytes(pStage.shuffle_read_bytes)} shuffle · ${fmtNum(pStage.tasks)} tasks · ${pStage.failed_task_attempts || 0} fails`);
     }
     if (trials.length) {
       parts.push(`Threshold sweep: ${trials.map((t) => `w≥${t.min_edge_weight}: ${fmtNum(t.edge_count)} edges in ${(t.runtime_ms / 1000).toFixed(1)}s`).join(" · ")}`);
@@ -711,9 +719,10 @@
   }
 
   async function serveHybridUser(explicitUid = null) {
-    const uid = Number(explicitUid || $("shopper-select").value);
+    const uid = Number(explicitUid || state.activeUserId || $("shopper-select").value);
     const mode = $("serve-mode")?.value || "hybrid";
     if (!uid || state.hybridInFlight) return;
+    state.activeUserId = uid;
     const inp = $("shopper-id-input");
     if (inp) inp.value = String(uid);
     state.hybridInFlight = true;
@@ -806,8 +815,9 @@
     let idx = Math.floor(Math.random() * n);
     if (n > 1 && idx === sel.selectedIndex) idx = (idx + 1) % n;
     sel.selectedIndex = idx;
+    state.activeUserId = Number(sel.value) || null;
     state.activeProductId = null;
-    serveHybridUser();
+    serveHybridUser(state.activeUserId);
   }
 
   /* ---------------- LIVE CLUSTER TELEMETRY (WORKSPACE 2) ---------------- */
@@ -874,6 +884,7 @@
   async function init() {
     renderTabs();
     $("btn-live-bench")?.addEventListener("click", triggerParallelBenchmark);
+    $("btn-worker-failover")?.addEventListener("click", triggerWorkerFailover);
     $("btn-stream-refresh").addEventListener("click", refreshStreaming);
     $("btn-random-user")?.addEventListener("click", pickRandomShopper);
     $("btn-lookup-user")?.addEventListener("click", () => {
@@ -889,9 +900,10 @@
     });
     $("btn-cluster-refresh")?.addEventListener("click", refreshClusterStatus);
     $("shopper-select").addEventListener("change", () => {
+      state.activeUserId = Number($("shopper-select").value) || null;
       state.activeProductId = null;
       state.activeProductName = null;
-      serveHybridUser();
+      serveHybridUser(state.activeUserId);
     });
     $("serve-mode")?.addEventListener("change", () => serveHybridUser(Number($("shopper-id-input")?.value) || null));
     $("btn-graph-buy")?.addEventListener("click", (ev) => {
@@ -956,9 +968,9 @@
       }
 
       renderTab1();
-      renderM3StressTable();
       renderGraphScaleBanner();
       await refreshParallelBenchmark();
+      await refreshWorkerFailover();
       await refreshClusterStatus();
       if (cat.sample_user_ids.length) serveHybridUser();
     } catch (err) {

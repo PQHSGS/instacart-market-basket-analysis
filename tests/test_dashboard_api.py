@@ -381,13 +381,14 @@ def test_openapi_routes_and_no_wildcard_cors():
         "/api/v1/graph/neighbors/{product_id}",
         "/api/v1/hybrid/serve/{user_id}",
         "/api/v1/cluster/status",
+        "/api/v1/cluster/worker-failover",
         "/api/v1/stream/trigger",
         "/api/v1/benchmark/parallel",
     }
     for path, item in schema["paths"].items():
         if path == "/api/v1/stream/trigger":
             assert set(item) == {"post"}
-        elif path == "/api/v1/benchmark/parallel":
+        elif path in {"/api/v1/benchmark/parallel", "/api/v1/cluster/worker-failover"}:
             assert set(item) == {"get", "post"}
         else:
             assert set(item) == {"get"}
@@ -451,6 +452,30 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
         cluster = client.get("/api/v1/cluster/status")
         assert cluster.status_code == 200
         assert "mongo" in cluster.json()
+
+        failover_get = client.get("/api/v1/cluster/worker-failover")
+        assert failover_get.status_code == 200
+        assert failover_get.json()["available"] is False
+        assert failover_get.json()["phase"] == "unavailable"
+
+        failover_post = client.post("/api/v1/cluster/worker-failover")
+        assert failover_post.status_code == 503
+        assert failover_post.json()["error"]["code"] == "worker_failover_unavailable"
+
+
+def test_control_room_benchmarks_normalizes_archived_asset_without_results(tmp_path):
+    from pathlib import Path
+    from src.module4.dashboard.evidence import read_control_room_benchmarks
+
+    assets = tmp_path / "docs" / "assets"
+    assets.mkdir(parents=True)
+    src_asset = Path(__file__).resolve().parents[1] / "docs" / "assets" / "current-hardening-2026-10-03.json"
+    (assets / "current-hardening-2026-10-03.json").write_text(src_asset.read_text(encoding="utf-8"), encoding="utf-8")
+    loaded = read_control_room_benchmarks(tmp_path)
+    arch = loaded["archived_benchmarks"]
+    assert arch["join_benchmark"]["broadcast_hash"]["median_seconds"] > 0
+    assert arch["partition_pruning"]["partition_filter"]["matched_rows"] > 0
+    assert arch["cache_benchmark"]["cached_reuse"]["median_seconds"] > 0
 
 
 def test_hybrid_serve_matches_canonical_ranker_and_reranks_from_trend_snapshot():

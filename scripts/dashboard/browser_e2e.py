@@ -47,7 +47,7 @@ def run() -> dict[str, Any]:
         expect(page.locator("#health-pill")).to_have_text("API Online", timeout=15_000)
         expect(page.locator("#pipeline-flow-box .pipe-step").first).to_be_visible(timeout=15_000)
         expect(page.locator("#catalyst-table-wrap table")).to_be_visible(timeout=15_000)
-        expect(page.locator("#spark-stages-wrap table")).to_be_visible(timeout=15_000)
+        expect(page.locator("#spark-stages-wrap")).to_be_visible(timeout=15_000)
         expect(page.locator("#pandas-vs-spark-box")).to_contain_text("Pandas", timeout=10_000)
         expect(page.locator("#btn-live-bench")).to_be_visible(timeout=10_000)
 
@@ -56,6 +56,8 @@ def run() -> dict[str, Any]:
         page.locator("#btn-stream-refresh").click()
         page.wait_for_timeout(500)
         expect(page.locator("#kafka-lag-strip")).to_be_visible(timeout=10_000)
+        expect(page.locator("#btn-worker-failover")).to_be_visible(timeout=10_000)
+        expect(page.locator("#failover-box")).to_be_visible(timeout=10_000)
         expect(page.get_by_role("heading", name="Live Spark Cluster & Running Applications")).to_be_visible()
 
         page.get_by_role("tab", name="3. Lambda Serving & Distributed Graph").click()

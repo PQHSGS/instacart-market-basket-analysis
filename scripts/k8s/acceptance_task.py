@@ -326,7 +326,7 @@ def _check_hybrid_trend_sensitivity(spark) -> dict[str, Any]:
     )
     if len(captured.als_recommendations) < 2:
         raise TaskError("B4 Hybrid sensitivity needs at least two ALS candidates")
-    ranking_config = HybridRankingConfig()
+    ranking_config = HybridRankingConfig.from_pipeline_config()
     processing_time = datetime.now(timezone.utc).replace(microsecond=(datetime.now(timezone.utc).microsecond // 1000) * 1000)
 
     def read_api_snapshot() -> dict[str, Any]:

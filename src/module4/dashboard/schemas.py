@@ -403,3 +403,18 @@ class ParallelBenchmarkResponse(StrictResponse):
     pandas: BenchmarkEngineStatus
     spark: BenchmarkEngineStatus
     observed_at: datetime
+
+
+class WorkerFailoverResponse(StrictResponse):
+    available: StrictBool
+    running: StrictBool
+    phase: Literal["idle", "killing", "detecting_loss", "respawning", "re_registering", "completed", "failed", "unavailable"]
+    progress_pct: StrictInt = Field(ge=0, le=100)
+    target_service: StrictStr
+    elapsed_seconds: FiniteFloat = Field(ge=0)
+    workers_before: StrictInt = Field(ge=0)
+    workers_current: StrictInt = Field(ge=0)
+    cores_before: StrictInt = Field(ge=0)
+    cores_current: StrictInt = Field(ge=0)
+    logs: list[StrictStr]
+    observed_at: datetime

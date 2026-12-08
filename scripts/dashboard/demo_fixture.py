@@ -286,7 +286,7 @@ def _publish_hybrid(
         user_id=WARM_USER_ID,
         source_namespace=namespace,
         as_of_event_time=as_of,
-        ranking_config=HybridRankingConfig(),
+        ranking_config=HybridRankingConfig.from_pipeline_config(),
         processing_time_utc=processing_time,
         client=admin_client,
     )
@@ -295,7 +295,7 @@ def _publish_hybrid(
         user_id=WARM_USER_ID,
         source_namespace=namespace,
         as_of_event_time=as_of,
-        ranking_config=HybridRankingConfig(),
+        ranking_config=HybridRankingConfig.from_pipeline_config(),
         processing_time_utc=processing_time,
         client=admin_client,
     )
@@ -309,7 +309,7 @@ def _publish_hybrid(
         user_id=FALLBACK_USER_ID,
         source_namespace=namespace,
         as_of_event_time=fallback_as_of,
-        ranking_config=HybridRankingConfig(),
+        ranking_config=HybridRankingConfig.from_pipeline_config(),
         processing_time_utc=processing_time,
         client=admin_client,
     )
@@ -318,7 +318,7 @@ def _publish_hybrid(
         user_id=EMPTY_USER_ID,
         source_namespace=namespace,
         as_of_event_time=fallback_as_of,
-        ranking_config=HybridRankingConfig(),
+        ranking_config=HybridRankingConfig.from_pipeline_config(),
         processing_time_utc=processing_time,
         client=admin_client,
     )

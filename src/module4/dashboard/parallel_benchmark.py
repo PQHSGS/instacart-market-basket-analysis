@@ -227,10 +227,11 @@ class ParallelBenchmarkRunner:
             ("pandas", p_pd, True, _PANDAS_TIMEOUT_S),
             ("spark", p_sp, False, _SPARK_TIMEOUT_S),
         ):
-            threading.Thread(target=self._read_output, args=(engine_name, proc), daemon=True).start()
+            reader = threading.Thread(target=self._read_output, args=(engine_name, proc), daemon=True)
+            reader.start()
             threading.Thread(
                 target=self._monitor_proc,
-                args=(engine_name, proc, enforce_rss, timeout_s),
+                args=(engine_name, proc, reader, enforce_rss, timeout_s),
                 daemon=True,
             ).start()
         return snap
@@ -252,6 +253,7 @@ class ParallelBenchmarkRunner:
         self,
         name: str,
         proc: subprocess.Popen[str],
+        reader: threading.Thread,
         enforce_rss_kill: bool,
         timeout_s: float,
     ) -> None:
@@ -279,6 +281,7 @@ class ParallelBenchmarkRunner:
             time.sleep(0.25)
 
         exit_code = proc.wait()
+        reader.join(timeout=1.5)
         now = time.monotonic()
         with self._lock:
             st = self._state_for(name)

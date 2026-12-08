@@ -747,48 +747,6 @@ def evidence_registry(root: str | Path) -> list[dict[str, Any]]:
     return registry
 
 
-def _summarize_module3_benchmarks(bench: dict[str, Any] | None, live: dict[str, Any] | None) -> dict[str, Any] | None:
-    if not isinstance(bench, dict) and not isinstance(live, dict):
-        return None
-    out: dict[str, Any] = {}
-    if isinstance(bench, dict):
-        pb_arms = ((bench.get("partition_benchmark") or {}).get("arms")) or {}
-        tb_arms = ((bench.get("throughput_benchmark") or {}).get("arms")) or {}
-        out["partition_scaling"] = [
-            {
-                "arm": name,
-                "partitions": int((arm.get("requested_partitions")) or 0),
-                "median_input_eps": round(float(((arm.get("summary") or {}).get("median_input_rows_per_second")) or 0.0), 1),
-                "median_proc_eps": round(float(((arm.get("summary") or {}).get("median_processed_rows_per_second")) or 0.0), 1),
-                "median_trigger_ms": round(float(((arm.get("summary") or {}).get("median_trigger_execution_ms")) or 0.0), 1),
-            }
-            for name, arm in pb_arms.items()
-            if isinstance(arm, dict)
-        ]
-        out["throughput_tiers"] = [
-            {
-                "arm": name,
-                "median_input_eps": round(float(((arm.get("summary") or {}).get("median_input_rows_per_second")) or 0.0), 1),
-                "median_proc_eps": round(float(((arm.get("summary") or {}).get("median_processed_rows_per_second")) or 0.0), 1),
-                "median_trigger_ms": round(float(((arm.get("summary") or {}).get("median_trigger_execution_ms")) or 0.0), 1),
-            }
-            for name, arm in tb_arms.items()
-            if isinstance(arm, dict)
-        ]
-    if isinstance(live, dict):
-        lp = ((live.get("stream") or {}).get("last_progress")) or {}
-        ops = lp.get("stateOperators") or []
-        out["live_stress"] = {
-            "run_id": live.get("run_id"),
-            "input_eps": round(float(lp.get("inputRowsPerSecond") or 0.0), 1),
-            "proc_eps": round(float(lp.get("processedRowsPerSecond") or 0.0), 1),
-            "trigger_ms": int(((lp.get("durationMs") or {}).get("triggerExecution")) or 0),
-            "dedup_dropped": sum(int(((op.get("customMetrics") or {}).get("numDroppedDuplicateRows")) or 0) for op in ops if isinstance(op, dict)),
-            "state_rows": max((int(op.get("numRowsTotal") or 0) for op in ops if isinstance(op, dict)), default=0),
-        }
-    return out
-
-
 def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
     """Load verified live or archived Spark/Pandas/Graph/Streaming benchmark JSON artifacts."""
     base = Path(root).expanduser().resolve()
@@ -808,12 +766,30 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
         return sum(p.stat().st_size for p in path.iterdir() if p.is_file() and p.name.endswith(suffix))
 
     for key, rel in (
-        ("pandas_vs_spark", "docs/assets/pandas_vs_spark.json"),
-        ("k8s_resilience", "docs/assets/k8s_resilience.json"),
         ("archived_benchmarks", "docs/assets/current-hardening-2026-10-03.json"),
     ):
         loaded = _safe_load(base / rel)
         if loaded is not None:
+            if key == "archived_benchmarks" and isinstance(loaded.get("benchmarks"), dict) and "join_benchmark" not in loaded:
+                bm = loaded["benchmarks"]
+                rows_p = int(bm.get("partition_filter_rows") or 0)
+                run_id = ((loaded.get("execution") or {}).get("run_id")) or "archived"
+                loaded = {
+                    "run_dir": run_id,
+                    "join_benchmark": {
+                        "broadcast_hash": {"median_seconds": float(bm.get("broadcast_hash_join_median_seconds") or 0.0)},
+                        "sort_merge": {"median_seconds": float(bm.get("sort_merge_join_median_seconds") or 0.0)},
+                    },
+                    "partition_pruning": {
+                        "partition_filter": {"median_seconds": float(bm.get("partition_filter_median_seconds") or 0.0), "matched_rows": rows_p},
+                        "date_filter": {"median_seconds": float(bm.get("date_filter_median_seconds") or 0.0)},
+                        "full_scan": {"median_seconds": float(bm.get("full_scan_median_seconds") or 0.0)},
+                    },
+                    "cache_benchmark": {
+                        "cached_reuse": {"median_seconds": float(bm.get("cached_reuse_median_seconds") or 0.0)},
+                        "uncached": {"median_seconds": float(bm.get("uncached_median_seconds") or 0.0)},
+                    },
+                }
             artifacts[key] = loaded
 
     raw_bytes = _dir_bytes(base / "data" / "raw", ".csv")
@@ -871,21 +847,5 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
                         if isinstance(loaded, dict)
                         else {"run_dir": latest.name, "trials": loaded}
                     )
-        stress_dir = m4_dir / "stress-m4"
-        if stress_dir.is_dir():
-            sg = _safe_load(stress_dir / "graph_validation.json")
-            sm = _safe_load(stress_dir / "spark_event_metrics.json")
-            if isinstance(sg, dict):
-                artifacts["stress_m4_graph"] = {
-                    "run_dir": "stress-m4",
-                    **sg,
-                    "pagerank_stage": (sm or {}).get("module4.graph.final_metrics"),
-                }
-
-    m3_bench = _safe_load(base / "results" / "module3" / "stress-m3-bench" / "summary.json", max_bytes=16 * 1024 * 1024)
-    m3_live = _safe_load(base / "results" / "module3" / "stress-m3-live" / "summary.json")
-    m3_summary = _summarize_module3_benchmarks(m3_bench, m3_live)
-    if m3_summary is not None:
-        artifacts["module3_benchmarks"] = m3_summary
 
     return artifacts

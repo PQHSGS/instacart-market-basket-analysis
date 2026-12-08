@@ -187,7 +187,7 @@ def start_demo(run_id: str | None = None, env_file: Path | None = None) -> str:
     return run_id
 
 
-def _load_live_profile() -> tuple[dict[str, object], dict[str, object]]:
+def _load_live_profile() -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
     from src.common.runtime import config_section, read_yaml_mapping
@@ -196,6 +196,7 @@ def _load_live_profile() -> tuple[dict[str, object], dict[str, object]]:
     return (
         config_section(root_cfg, "profiles", "live_calibrated"),
         config_section(root_cfg, "streaming"),
+        config_section(root_cfg, "models", "als"),
     )
 
 
@@ -266,7 +267,7 @@ def _active_run_is_ready(expected_run_id: str) -> bool:
 
 def start_live_demo(*, rebuild: bool = False) -> None:
     """Start the complete live Docker Compose stack driven by config/pipeline.yaml profiles.live_calibrated."""
-    profile, streaming_cfg = _load_live_profile()
+    profile, streaming_cfg, als_cfg = _load_live_profile()
     users = int(profile["limit_users"])
     scatter_weeks = int(profile["scatter_weeks"])
     min_support = int(profile["min_support"])
@@ -274,6 +275,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
     graph_min_edge = int(profile["graph_min_edge_weight"])
     shuffle_parts = int(profile["shuffle_partitions"])
     als_blocks = int(profile["als_blocks"])
+    max_trials = int(als_cfg["max_trials"])
     kafka_partitions = int(streaming_cfg.get("kafka_partitions", 4))
     state_provider = str(streaming_cfg.get("state_store_provider", "rocksdb"))
     run_id = "live-calibrated-v1"
@@ -325,7 +327,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                     "docker", "compose", "run", "--rm", "module4", "all",
                     "--run-id", run_id, "--output", "results/module4",
                     "--model-version", f"als-{run_id}", "--graph-version", f"graph-{run_id}",
-                    "--pilot-users", str(pilot_users), "--max-trials", "1",
+                    "--pilot-users", str(pilot_users), "--max-trials", str(max_trials),
                     "--graph-min-edge-weight", str(graph_min_edge),
                     "--als-blocks", str(als_blocks),
                     "--shuffle-partitions", str(shuffle_parts), "--executor-memory", "1g",
@@ -368,14 +370,17 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 "--state-store-provider", state_provider,
                 "--publish-trend-bundles",
                 "--trend-source-namespace", "instacart-live", "--trend-source-scope", "live_control_room",
-                "--duration-seconds", "7200",
+                "--duration-seconds", "0",
             ]
         )
         run(
             [
                 "docker", "run", "-d", "--name", LIVE_WEB_CONTAINER, "--hostname", LIVE_WEB_CONTAINER,
                 "--network", "instacart_default",
-                "-p", f"127.0.0.1:{port}:8000", "-v", f"{ROOT}:/workspace", "-w", "/workspace",
+                "-p", f"127.0.0.1:{port}:8000",
+                "-v", f"{ROOT}:/workspace",
+                "-v", "/var/run/docker.sock:/var/run/docker.sock",
+                "-w", "/workspace",
                 "-e", "MODULE4D_MONGODB_URI=mongodb://mongodb:27017/instacart",
                 "-e", "MODULE4D_MONGO_DATABASE=instacart",
                 "-e", "MODULE4D_TREND_SOURCE_NAMESPACES=instacart-live",
@@ -436,7 +441,7 @@ def main(argv: list[str] | None = None) -> int:
     up.add_argument("--env-file", type=Path, help="write the private environment file here")
     down = commands.add_parser("down", help="stop a fixture demo session and discard its data")
     down.add_argument("run_id", help="the 12 hexadecimal run identifier")
-    live_up = commands.add_parser("live-up", help="start the full live Compose stack (Kafka + Spark Streaming + GBT + Web Control Room)")
+    live_up = commands.add_parser("live-up", help="start the full live Compose stack (Kafka + Spark Streaming + GraphFrames + Web Control Room)")
     live_up.add_argument("--rebuild", action="store_true", help="force fresh HDFS staging and Module 2/4 calibrated rebuild")
     commands.add_parser("live-down", help="stop the full live Compose stack")
     arguments = parser.parse_args(argv)

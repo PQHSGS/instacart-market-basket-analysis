@@ -233,7 +233,13 @@ class ExecutorBenchmarkAcceptanceTests(unittest.TestCase):
         self.assertEqual(keyword(trend_writers[0], "source_namespace"), "source_namespace")
         hybrid_configs = [
             call for call in calls
-            if isinstance(call.func, ast.Name) and call.func.id == "HybridRankingConfig"
+            if (isinstance(call.func, ast.Name) and call.func.id == "HybridRankingConfig")
+            or (
+                isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == "HybridRankingConfig"
+                and call.func.attr == "from_pipeline_config"
+            )
         ]
         self.assertEqual(len(hybrid_configs), 1)
         self.assertEqual(hybrid_configs[0].args, [])

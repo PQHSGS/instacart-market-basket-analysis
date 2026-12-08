@@ -1058,10 +1058,10 @@ def read_cluster_status(
 ) -> dict[str, Any]:
     """Read live cluster topology, Kafka partition lag, and MongoDB collection counts."""
     spark_info: dict[str, Any] = {"available": False, "workers": [], "active_apps": [], "alive_workers": 0, "cores_total": 0, "cores_used": 0, "memory_mib": 0, "memory_used_mib": 0}
-    candidates = []
+    candidates = ["http://spark-master:8080/json/"]
     if spark_master_ui_url:
         candidates.append(spark_master_ui_url.rstrip("/") + "/json/")
-    candidates.extend(("http://spark-master:8080/json/", "http://127.0.0.1:8080/json/"))
+    candidates.append("http://127.0.0.1:8080/json/")
     for url in dict.fromkeys(candidates):
         try:
             with urllib.request.urlopen(url, timeout=1.5) as resp:
@@ -1334,7 +1334,7 @@ def serve_live_hybrid_inspector(
         "trend_available": trend_available,
         "trend_window_end": trend_window_end,
         "query_latency_ms": query_latency_ms,
-        "index_used": "IXSCAN uq_model_user_rank + idx_source_namespace_window_end_desc",
+        "index_used": "IXSCAN uq_model_user_rank" if mode == "batch_only" else "IXSCAN uq_model_user_rank + idx_source_namespace_window_end_desc",
         "weights": {
             "model": round(ranked.metadata.alpha_effective, 4),
             "graph": round(ranked.metadata.beta_effective, 4),
