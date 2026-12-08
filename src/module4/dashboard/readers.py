@@ -915,24 +915,25 @@ def read_control_room_catalog(
         except Exception as exc:
             raise DatabaseReadFailure("failed to query batch product metrics") from exc
 
-    user_query = {"model_version": model_version} if model_version else {}
+    user_query: dict[str, Any] = {"als_rank": 1}
+    if model_version:
+        user_query["model_version"] = model_version
     sample_users: list[int] = []
     try:
         seen: set[int] = set()
-        cursor = database[ALS_RECOMMENDATIONS_COLLECTION].find(
-            user_query, projection={"_id": 0, "user_id": 1}, max_time_ms=max_time_ms
+        cursor = (
+            database[ALS_RECOMMENDATIONS_COLLECTION]
+            .find(user_query, projection={"_id": 0, "user_id": 1}, max_time_ms=max_time_ms)
+            .sort([("user_id", 1)])
+            .limit(2000)
         )
-        if model_version:
-            cursor = cursor.sort([("user_id", 1), ("als_rank", 1)])
-        for row in cursor.limit(1500):
+        for row in cursor:
             uid = row.get("user_id")
             if uid is not None:
                 val = int(uid)
                 if val not in seen:
                     seen.add(val)
                     sample_users.append(val)
-                    if len(sample_users) >= 50:
-                        break
     except Exception as exc:
         raise DatabaseReadFailure("failed to query sample user catalog") from exc
 

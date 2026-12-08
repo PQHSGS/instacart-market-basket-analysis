@@ -524,8 +524,7 @@
   }
 
   async function serveHybridUser() {
-    const custom = Number($("shopper-custom").value);
-    const uid = custom > 0 ? custom : Number($("shopper-select").value);
+    const uid = Number($("shopper-select").value);
     if (!uid || state.hybridInFlight) return;
     state.hybridInFlight = true;
     const ns = $("stream-namespace").value || state.catalog?.trend_namespaces?.[0] || "default";
@@ -577,17 +576,26 @@
     }
   }
 
+  function pickRandomShopper() {
+    const sel = $("shopper-select");
+    const n = sel.options.length;
+    if (!n) return;
+    let idx = Math.floor(Math.random() * n);
+    if (n > 1 && idx === sel.selectedIndex) idx = (idx + 1) % n;
+    sel.selectedIndex = idx;
+    state.activeProductId = null;
+    serveHybridUser();
+  }
+
   async function init() {
     renderTabs();
     $("btn-live-bench")?.addEventListener("click", triggerParallelBenchmark);
     $("btn-stream-refresh").addEventListener("click", refreshStreaming);
     $("btn-serve-user").addEventListener("click", serveHybridUser);
+    $("btn-random-user")?.addEventListener("click", pickRandomShopper);
     $("shopper-select").addEventListener("change", () => {
-      $("shopper-custom").value = "";
+      state.activeProductId = null;
       serveHybridUser();
-    });
-    $("shopper-custom").addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") serveHybridUser();
     });
 
     [["w-model", "lbl-w-model"], ["w-graph", "lbl-w-graph"], ["w-trend", "lbl-w-trend"]].forEach(([sid, lid]) => {
@@ -631,9 +639,6 @@
       uSel.innerHTML = cat.sample_user_ids.length
         ? cat.sample_user_ids.map((u) => `<option value="${u}">Shopper #${u}</option>`).join("")
         : `<option value="">None published</option>`;
-      if (cat.sample_user_ids.length) {
-        $("shopper-custom").placeholder = `e.g. ${cat.sample_user_ids.slice(0, 3).join(", ")}`;
-      }
 
       document.querySelectorAll(".stream-trigger").forEach((btn) => {
         btn.disabled = !cat.kafka_trigger_enabled;

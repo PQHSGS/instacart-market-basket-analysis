@@ -191,12 +191,10 @@
             <p class="muted">Adjust decision weights dynamically over Unified GBT Ranker outputs, GraphFrames PageRank, and active Kafka sliding-window trends.</p>
           </div>
           <div class="controls-inline">
-            <label>Active Shopper
+            <label>Active Shopper (2,000 Sample)
               <select id="shopper-select"></select>
             </label>
-            <label>Custom ID (from 2k sample)
-              <input type="number" id="shopper-custom" min="1" placeholder="e.g. 252" />
-            </label>
+            <button type="button" id="btn-random-user" class="btn btn-ghost">Random Shopper</button>
             <button type="button" id="btn-serve-user" class="btn btn-primary">Serve Live Blend</button>
             <span id="hybrid-trend-pill" class="badge-tag">Trends: checking…</span>
           </div>
