@@ -924,14 +924,14 @@ def read_control_room_catalog(
         )
         if model_version:
             cursor = cursor.sort([("user_id", 1), ("als_rank", 1)])
-        for row in cursor.limit(500):
+        for row in cursor.limit(1500):
             uid = row.get("user_id")
             if uid is not None:
                 val = int(uid)
                 if val not in seen:
                     seen.add(val)
                     sample_users.append(val)
-                    if len(sample_users) >= 24:
+                    if len(sample_users) >= 50:
                         break
     except Exception as exc:
         raise DatabaseReadFailure("failed to query sample user catalog") from exc
@@ -1070,8 +1070,8 @@ def serve_live_hybrid_inspector(
     except (TrendSnapshotIndexUnavailable, TrendSnapshotQueryError, TrendSnapshotIntegrityError):
         trend_available = False
 
-    if not model_rows and not trend_items:
-        raise SnapshotNotFound(f"no recommendation or trend data found for user {user_id}")
+    if not model_rows:
+        raise SnapshotNotFound(f"Shopper #{user_id} was not included in this live 2,000-shopper index.")
 
     model_scores = {int(r["product_id"]): float(r.get("als_score", 0.0)) for r in model_rows}
     model_meta = {int(r["product_id"]): r for r in model_rows}

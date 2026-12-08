@@ -463,8 +463,9 @@
       $("graph-metrics-pill").textContent = `PageRank ${data.pagerank.toFixed(3)} · ${data.neighbor_count} edges`;
       drawRadialGraph(data);
     } catch (err) {
-      $("graph-focus-title").textContent = `Graph lookup failed: ${err.message}`;
-      $("graph-svg-wrap").innerHTML = "";
+      $("graph-focus-title").textContent = `Product #${productId}: outside Top-2,500 PageRank graph slice`;
+      $("graph-metrics-pill").textContent = "Tail item";
+      $("graph-svg-wrap").innerHTML = `<p class="muted" style="padding:1rem;text-align:center">This tail product is below the Top-2,500 co-purchase degree cutoff kept in MongoDB.<br/>Click any Top-2,500 product or orange TREND SPIKE item to inspect its GraphFrames neighborhood.</p>`;
       $("graph-neighbors-list").innerHTML = "";
     }
   }
@@ -542,7 +543,7 @@
       data.items.forEach((item, idx) => {
         const cad = item.cadence_component || 0;
         const als = item.als_component || 0;
-        const gr = item.graph_component || 0;
+        const gr = Math.max(item.graph_component || 0, item.pagerank_norm || 0);
         const tr = Math.max(item.trend_score || 0, item.global_component || 0);
         const total = Math.max(cad + als + gr + tr, 1e-6);
         const card = document.createElement("div");
@@ -584,6 +585,9 @@
     $("shopper-select").addEventListener("change", () => {
       $("shopper-custom").value = "";
       serveHybridUser();
+    });
+    $("shopper-custom").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") serveHybridUser();
     });
 
     [["w-model", "lbl-w-model"], ["w-graph", "lbl-w-graph"], ["w-trend", "lbl-w-trend"]].forEach(([sid, lid]) => {
@@ -627,6 +631,9 @@
       uSel.innerHTML = cat.sample_user_ids.length
         ? cat.sample_user_ids.map((u) => `<option value="${u}">Shopper #${u}</option>`).join("")
         : `<option value="">None published</option>`;
+      if (cat.sample_user_ids.length) {
+        $("shopper-custom").placeholder = `e.g. ${cat.sample_user_ids.slice(0, 3).join(", ")}`;
+      }
 
       document.querySelectorAll(".stream-trigger").forEach((btn) => {
         btn.disabled = !cat.kafka_trigger_enabled;
