@@ -37,7 +37,7 @@ flowchart LR
 | **4A — ALS & Unified Ranker** | Fit implicit-feedback ALS (`strength_log`) from prior interactions, unite candidates (`History ∪ ALS ∪ 1-Hop Graph ∪ Popularity`), and train a leakage-free Spark GBT ranker with 4-way score attributions. |
 | **4B — Product graph** | Build prior-basket co-purchase relationships, weighted degree, GraphFrames PageRank, and Top-8 `top_neighbors` per vertex while retaining isolated catalog products. |
 | **4C — Hybrid** | Read ready batch generations and eligible immutable trend bundles at an explicit cutoff, rank candidates on demand, and promote versioned snapshots in MongoDB. |
-| **4D — API & Web Control Room** | Expose bounded read/trigger APIs and serve the self-contained 3-tab HTML/CSS/JS Control Room at `/` (Architecture & Benchmarks, Live Kafka Streaming Theater, Shopper Inference & Co-Purchase Graph Explorer). |
+| **4D — API & Web Control Room** | Expose bounded read/trigger APIs and serve the self-contained 3-tab HTML/CSS/JS Control Room at `/` (Big-Data Proof & Spark Pipeline, Live Kafka Streaming, Shopper & Graph Explorer). |
 
 Module 2's user features are descriptive; they do not feed Hybrid ranking.
 Module 3 also writes mutable `realtime_trending` rows. Hybrid and the trends

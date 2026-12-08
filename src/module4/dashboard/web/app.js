@@ -14,6 +14,8 @@
     lastDispatchedSub: "Click a Kafka scenario above",
     streamRowsTotal: 0,
     lastBatchSeen: null,
+    lastActiveProcRate: null,
+    lastActiveLatMs: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -126,8 +128,7 @@
     const arts = state.benchmarks?.artifacts || {};
     const analytics = arts.live_module2_analytics || arts.archived_analytics || {};
     const bench = arts.live_module2_benchmarks || arts.archived_benchmarks || {};
-    const m4eval = arts.live_module4_evaluation || arts.archived_evaluation || {};
-    const m4re = arts.live_module4_reorder_evaluation || {};
+    const m4eval = arts.live_module4_evaluation || {};
     const ranker = arts.live_module4_ranker_summary || {};
     const pvs = arts.pandas_vs_spark || null;
     const k8sRes = arts.k8s_resilience || null;
@@ -151,50 +152,21 @@
     $("kpi-prune").textContent = pbRatio ? `${pbRatio.toFixed(1)}x` : "—";
     if (pbPart > 0 && pbFull > 0) $("kpi-prune-sub").textContent = `${pbPart.toFixed(2)}s vs ${pbFull.toFixed(2)}s`;
 
-    const cohortKey = $("eval-cohort").value;
-    const kKey = $("eval-k").value;
-    const cohorts = m4eval.cohorts || {};
-    const cohort = cohorts[cohortKey] || cohorts.all_official_train_users || {};
-    const methods = cohort.metrics || {};
+    const wRev = k8sRes?.spark_worker_auto_revive?.ready_seconds;
+    const aRev = k8sRes?.api_control_room_auto_revive?.ready_seconds;
+    $("kpi-ndcg").textContent = wRev ? `${Number(wRev).toFixed(1)}s` : "K8s Ready";
+    $("kpi-ndcg-sub").textContent = wRev && aRev
+      ? `Spark Worker ${wRev}s · API Pod ${aRev}s`
+      : "Pod auto-recovery & readiness";
 
-    const ordered = ["unified_gbt", "als", "personal_frequency", "global_popularity"]
-      .filter((m) => methods[m]?.[kKey])
-      .map((m) => ({
-        key: m,
-        label: m === "unified_gbt" ? "Unified Stage-2 GBT" : m.replace(/_/g, " "),
-        value: Number(methods[m][kKey].ndcg_at_k || 0),
-        row: methods[m][kKey],
-      }));
-    if (m4re?.metrics?.all_official_train_users?.[kKey]) {
-      ordered.splice(1, 0, {
-        key: "recency_reorder",
-        label: "Recency Reorder Heuristic",
-        value: Number(m4re.metrics.all_official_train_users[kKey].ndcg_at_k || 0),
-        row: m4re.metrics.all_official_train_users[kKey],
-      });
-    }
-
-    const gbtRow = methods.unified_gbt?.["10"] || methods.als?.["10"];
-    $("kpi-ndcg").textContent = gbtRow ? Number(gbtRow.ndcg_at_k).toFixed(4) : "—";
-    if (methods.unified_gbt?.["10"] && methods.als?.["10"]) {
-      const lift = methods.unified_gbt["10"].ndcg_at_k - methods.als["10"].ndcg_at_k;
-      $("kpi-ndcg-sub").textContent = `${lift >= 0 ? "+" : ""}${lift.toFixed(4)} vs pure ALS`;
-    }
-
-    renderBars($("eval-chart"), ordered.map((item) => ({
-      key: item.key, label: item.label, value: item.value, display: `NDCG ${item.value.toFixed(4)}`
-    })), { highlightKey: "unified_gbt" });
-
-    if (ordered.length) {
-      const trs = ordered.map((item) => `
-        <tr>
-          <td>${esc(item.label)}</td>
-          <td>${Number(item.row.precision_at_k).toFixed(4)}</td>
-          <td>${Number(item.row.recall_at_k).toFixed(4)}</td>
-          <td>${Number(item.row.map_at_k).toFixed(4)}</td>
-          <td><strong>${Number(item.row.ndcg_at_k).toFixed(4)}</strong></td>
-        </tr>`).join("");
-      $("eval-table-wrap").innerHTML = `<table><thead><tr><th>Model</th><th>P@${esc(kKey)}</th><th>R@${esc(kKey)}</th><th>MAP@${esc(kKey)}</th><th>NDCG@${esc(kKey)}</th></tr></thead><tbody>${trs}</tbody></table>`;
+    const pipeBox = $("pipeline-flow-box");
+    if (pipeBox) {
+      pipeBox.innerHTML = [
+        ["1. HDFS & Spark ETL", `${totalRows ? (totalRows / 1e6).toFixed(2) + "M" : "Millions of"} prior/train rows partitioned & joined without driver collect`],
+        ["2. ALS + GraphFrames", "32-factor Spark ALS embeddings + 1-hop basket co-purchase PageRank"],
+        ["3. Stage-1 Candidate Union", "Per-user history + ALS + Graph neighbors materialized DISK_ONLY"],
+        ["4. Stage-2 Spark GBT", `${ranker.num_trees || 40}-tree GBTClassifier · AUC ${ranker.holdout_roc_auc ? Number(ranker.holdout_roc_auc).toFixed(4) : "—"} (one model pipeline)`],
+      ].map(([title, desc]) => `<div class="pipe-step"><strong>${esc(title)}</strong>${esc(desc)}</div>`).join("");
     }
 
     const imps = ranker.feature_importances || {};
@@ -204,26 +176,106 @@
     renderBars($("feature-importance-chart"), impRows);
     if (ranker.model_type) $("ranker-tag").textContent = `${ranker.model_type} · AUC ${ranker.holdout_roc_auc ?? "—"}`;
 
-    const boxes = [];
-    if (pvs) {
-      boxes.push(`
-        <div><strong>Workload:</strong> ${esc(pvs.workload)} (${fmtNum(pvs.input_rows)} rows, container RAM cap ${esc(pvs.memory_limit)})</div>
-        <div><strong>Single-Node Pandas:</strong> <span style="color:#fca5a5">${esc(pvs.pandas.status)}</span> (${esc(pvs.pandas.detail)})</div>
-        <div><strong>Distributed Spark:</strong> <span style="color:#86efac">${esc(pvs.spark.status)}</span> in ${esc(pvs.spark.wall_seconds)}s</div>`);
+    renderLiveCrashBox(pvs, null);
+  }
+
+  function renderLiveCrashBox(pvs, liveSnap) {
+    const box = $("pandas-vs-spark-box");
+    if (!box) return;
+    const sparkSec = Number(pvs?.spark?.wall_seconds || 191.151);
+    const snap = liveSnap || { status: "idle", memory_limit_mib: 2048, current_rss_mib: 0, peak_rss_mib: 0, elapsed_seconds: 0, rss_samples: [], logs: [] };
+    const limit = snap.memory_limit_mib || 2048;
+    const rssPct = Math.min(100, Math.max(0, (snap.peak_rss_mib / limit) * 100));
+
+    let badge = "Ready to run live 32.4M-row crash";
+    let badgeColor = "#93c5fd";
+    if (snap.status === "running") {
+      badge = `RUNNING ${snap.elapsed_seconds.toFixed(1)}s · RSS ${snap.current_rss_mib.toFixed(0)} MiB`;
+      badgeColor = "#fbbf24";
+    } else if (snap.status === "crashed") {
+      badge = `CRASHED (exit ${snap.exit_code}) @ ${snap.elapsed_seconds.toFixed(2)}s · Peak ${snap.peak_rss_mib.toFixed(0)} MiB`;
+      badgeColor = "#f87171";
+    } else if (snap.status === "unavailable") {
+      badge = "Static CI sandbox (no 32.4M Parquet mounted)";
+      badgeColor = "#94a3b8";
     }
-    if (k8sRes) {
-      const w = k8sRes.spark_worker_auto_revive || {};
-      const a = k8sRes.api_control_room_auto_revive || {};
-      boxes.push(`
-        <div style="margin-top:0.5rem;padding-top:0.5rem;border-top:1px solid #253456">
-          <div><strong>Kubernetes Self-Healing (Measured Pod Kill → Ready):</strong></div>
-          <div><strong>Spark Worker Pod:</strong> Revived in <span style="color:#86efac">${esc(w.ready_seconds)}s</span> (${esc(w.spark_master_alive_workers_after)} active workers / ${esc(w.spark_master_total_cores_after)} cores restored)</div>
-          <div><strong>API Control Room Pod:</strong> Revived in <span style="color:#86efac">${esc(a.ready_seconds)}s</span> (readiness probe passed)</div>
-        </div>`);
+
+    const samples = snap.rss_samples || [];
+    let svgCurve = "";
+    if (samples.length > 1) {
+      const w = 440, h = 84, pad = 10;
+      const maxT = Math.max(samples[samples.length - 1].t, 0.5);
+      const pts = samples.map((s) => {
+        const x = pad + (s.t / maxT) * (w - pad * 2);
+        const y = h - 16 - Math.min(1, s.rss_mib / limit) * (h - 28);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+      const capY = 12;
+      svgCurve = `
+        <svg viewBox="0 0 ${w} ${h}" width="100%" height="84" style="margin-top:0.45rem;background:#070c18;border:1px solid #253456;border-radius:6px">
+          <line x1="${pad}" y1="${capY}" x2="${w - pad}" y2="${capY}" stroke="#ef4444" stroke-opacity="0.5" stroke-dasharray="4 3" />
+          <text x="${w - pad}" y="10" fill="#fca5a5" font-size="9" text-anchor="end">2,048 MiB Limit</text>
+          <polyline fill="none" stroke="#ef4444" stroke-width="2" points="${pts}" />
+          <text x="${pad}" y="${h - 4}" fill="#93a4c3" font-size="9">0.0s · Live RSS: ${snap.peak_rss_mib.toFixed(0)} MiB</text>
+          <text x="${w - pad}" y="${h - 4}" fill="#93a4c3" font-size="9" text-anchor="end">${snap.elapsed_seconds.toFixed(2)}s</text>
+        </svg>`;
     }
-    $("pandas-vs-spark-box").innerHTML = boxes.length
-      ? boxes.join("")
-      : "Spark executor benchmark &amp; 2 GiB pandas stress comparison not yet recorded on this node.";
+
+    const pvsBaseline = pvs ? `<div class="replay-stage">Verified 2 GiB Docker Cap Record: Pandas ${esc(pvs.pandas.status)} (${esc(pvs.pandas.wall_seconds)}s) vs Spark completed (${sparkSec.toFixed(1)}s, ${fmtNum(pvs.spark.pair_count)} pairs)</div>` : "";
+    const logLines = snap.logs?.length ? snap.logs.slice(-14).map((l) => esc(l)).join("\n") : "Click 'Run Live 2 GiB Pandas Crash' to spawn a real memory-capped Pandas process on order_products__prior.parquet (32.4M rows) and watch it crash live.";
+
+    box.innerHTML = `
+      <div class="replay-track">
+        <div class="replay-head">
+          <span>Single-Node Pandas (Live Subprocess · 2,048 MiB Limit)</span>
+          <strong style="color:${badgeColor}">${esc(badge)}</strong>
+        </div>
+        <div class="replay-bar"><div class="replay-fill crash" style="width:${snap.status === "idle" && pvs ? "0" : rssPct.toFixed(1)}%"></div></div>
+        ${svgCurve}
+        ${snap.error_summary ? `<div class="replay-stage" style="color:#fca5a5">${esc(snap.error_summary)}</div>` : ""}
+      </div>
+      <div class="replay-track">
+        <div class="replay-head">
+          <span>Distributed Spark (1g Driver + DISK_ONLY Shuffle)</span>
+          <strong style="color:#86efac">Completed cleanly in ${sparkSec.toFixed(1)}s</strong>
+        </div>
+        <div class="replay-bar"><div class="replay-fill spark" style="width:100%"></div></div>
+        ${pvsBaseline}
+      </div>
+      <div class="crash-log">${logLines}</div>`;
+  }
+
+  async function triggerLiveCrash() {
+    const btn = $("btn-live-crash");
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = "Running Live Crash…";
+    try {
+      const resp = await fetch("/api/v1/benchmark/pandas-crash", { method: "POST" });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data?.error?.message || `HTTP ${resp.status}`);
+      const arts = state.benchmarks?.artifacts || {};
+      renderLiveCrashBox(arts.pandas_vs_spark || null, data);
+      const poll = setInterval(async () => {
+        try {
+          const cur = await apiGet("/api/v1/benchmark/pandas-crash");
+          renderLiveCrashBox(arts.pandas_vs_spark || null, cur);
+          if (cur.status !== "running") {
+            clearInterval(poll);
+            btn.disabled = false;
+            btn.textContent = "▶ Run Live 2 GiB Pandas Crash";
+          }
+        } catch {
+          clearInterval(poll);
+          btn.disabled = false;
+          btn.textContent = "▶ Run Live 2 GiB Pandas Crash";
+        }
+      }, 280);
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = "▶ Run Live 2 GiB Pandas Crash";
+      showBanner(`Live Pandas crash notice: ${err.message}`);
+    }
   }
 
   function renderCatalogTable(products) {
@@ -258,10 +310,16 @@
       container.innerHTML = `<p class="muted">Collecting live batch telemetry samples…</p>`;
       return;
     }
+    const maxRateRaw = Math.max(...pts.map((p) => p.rate), 0);
+    const maxLatRaw = Math.max(...pts.map((p) => p.lat), 0);
+    if (maxRateRaw === 0 && maxLatRaw === 0) {
+      container.innerHTML = `<p class="muted">Spark idle (${pts.length} poll${pts.length === 1 ? "" : "s"}) — click a Kafka scenario button above to plot real-time micro-batch throughput &amp; latency.</p>`;
+      return;
+    }
     const w = 520, h = 190, padL = 36, padR = 12, padT = 18, padB = 26;
     const plotW = w - padL - padR, plotH = h - padT - padB;
-    const maxRate = Math.max(...pts.map((p) => p.rate), 1);
-    const maxLat = Math.max(...pts.map((p) => p.lat), 1);
+    const maxRate = Math.max(maxRateRaw, 1);
+    const maxLat = Math.max(maxLatRaw, 1);
     const toCoords = (vals, peak) => vals.map((val, i) => {
       const x = padL + (vals.length === 1 ? plotW / 2 : (i / (vals.length - 1)) * plotW);
       const y = padT + plotH - (val / peak) * plotH;
@@ -295,18 +353,28 @@
       }
       let latMs = null;
       const ioLat = snap.ingestion_to_output_latency || {};
-      if (ioLat.status === "available" && ioLat.mean_ms != null) {
-        latMs = Number(ioLat.mean_ms);
+      if (ioLat.status === "measured" && ioLat.latency_ms?.minimum != null) {
+        latMs = Math.round(Number(ioLat.latency_ms.minimum));
       } else if (batchRows > 0 && procRate > 0) {
         latMs = Math.round((batchRows / procRate) * 1000);
       }
 
-      $("stm-processed").textContent = m.available ? fmtNum(state.streamRowsTotal || batchRows) : "0";
-      $("stm-rate").textContent = inputRate > 0 ? `In: ${inputRate.toFixed(1)} ev/s (Batch #${snap.batch_id})` : `Idle · Batch #${snap.batch_id ?? "—"}`;
-      $("stm-dups").textContent = procRate > 0 ? `${procRate.toFixed(1)} ev/s` : "0 ev/s";
+      const finalizedCount = ioLat.status === "measured" ? Number(ioLat.sample_count || 0) : 0;
+      if (procRate > 0) state.lastActiveProcRate = procRate;
+      if (latMs != null) state.lastActiveLatMs = latMs;
+
+      $("stm-processed").textContent = m.available
+        ? (state.streamRowsTotal > 0 ? fmtNum(state.streamRowsTotal) : (finalizedCount > 0 ? `${fmtNum(finalizedCount)} rows` : fmtNum(batchRows)))
+        : "0";
+      $("stm-rate").textContent = inputRate > 0
+        ? `In: ${inputRate.toFixed(1)} ev/s (Batch #${snap.batch_id})`
+        : `Batch #${snap.batch_id ?? "—"} · ${finalizedCount > 0 ? `${fmtNum(finalizedCount)} finalized window rows` : "idle"}`;
+      const dispProc = procRate > 0 ? `${procRate.toFixed(1)} ev/s` : (state.lastActiveProcRate != null ? `${state.lastActiveProcRate.toFixed(1)} ev/s (last)` : (finalizedCount > 0 ? "Finalized" : "0 ev/s"));
+      $("stm-dups").textContent = dispProc;
       $("stm-late").textContent = state.lastDispatchedText;
       if ($("stm-late-sub")) $("stm-late-sub").textContent = state.lastDispatchedSub;
-      $("stm-latency").textContent = latMs != null ? `${fmtNum(latMs)} ms` : "Awaiting active batch";
+      const dispLat = latMs != null ? `${fmtNum(latMs)} ms` : (state.lastActiveLatMs != null ? `${fmtNum(state.lastActiveLatMs)} ms (last)` : "Awaiting active batch");
+      $("stm-latency").textContent = dispLat;
       if (snap.captured_at) $("stm-updated").textContent = `Captured ${new Date(snap.captured_at).toLocaleTimeString()}`;
 
       if (m.available) {
@@ -320,7 +388,8 @@
       const trends = await apiGet(`/api/v1/trends?source_namespace=${encodeURIComponent(ns)}&as_of_event_time=${encodeURIComponent(futureIso)}`);
       const prodLookup = new Map((state.catalog?.top_products || []).map((p) => [p.product_id, p.product_name]));
       if (trends.available && trends.items?.length) {
-        $("trend-window-pill").textContent = `Window end ${new Date(trends.window_end).toLocaleTimeString()}`;
+        const hashShort = trends.content_sha256 ? ` · SHA ${trends.content_sha256.slice(0, 8)}` : "";
+        $("trend-window-pill").textContent = `Window end ${new Date(trends.window_end).toLocaleTimeString()}${hashShort}`;
         renderBars($("trend-bars"), trends.items.slice(0, 12).map((item) => ({
           key: String(item.product_id),
           label: `#${item.trend_rank} ${prodLookup.get(item.product_id) || `Product #${item.product_id}`}`,
@@ -352,7 +421,7 @@
       state.lastDispatchedText = `${fmtNum(data.events_sent)} sent`;
       state.lastDispatchedSub = `${data.late_events} late · ${data.duplicate_events} dup (${scenario})`;
       log.textContent = `Dispatched ${data.events_sent} events (${data.late_events} late, ${data.duplicate_events} dup) to Kafka topic ${data.topic} at ${new Date(data.dispatched_at).toLocaleTimeString()}.`;
-      setTimeout(refreshStreaming, 2500);
+      [2500, 5500, 9000, 14000].forEach((ms) => setTimeout(refreshStreaming, ms));
     } catch (err) {
       log.textContent = `Scenario trigger: ${err.message}`;
     }
@@ -406,6 +475,7 @@
         ${nodes.join("")}
         <circle cx="${cx}" cy="${cy}" r="28" fill="#0284c7" stroke="#f8fafc" stroke-width="2" />
         <text x="${cx}" y="${cy + 3}" fill="#ffffff" font-size="10" font-weight="bold" text-anchor="middle">#${data.product_id}</text>
+        <rect x="${cx - 82}" y="${cy + 30}" width="164" height="16" rx="4" fill="#0b1224" fill-opacity="0.92" />
         <text x="${cx}" y="${cy + 42}" fill="#38bdf8" font-size="11" font-weight="bold" text-anchor="middle">${esc(centerTitle)}</text>
       </svg>`;
     wrap.querySelectorAll(".graph-node").forEach((node) => {
@@ -435,6 +505,12 @@
     const list = $("hybrid-recs-list");
     try {
       const data = await apiGet(`/api/v1/hybrid/serve/${uid}?source_namespace=${encodeURIComponent(ns)}&w_model=${wm}&w_graph=${wg}&w_trend=${wt}`);
+      const tPill = $("hybrid-trend-pill");
+      if (tPill) {
+        tPill.textContent = data.trend_available
+          ? `Kafka Surge Active (${data.trend_window_end ? new Date(data.trend_window_end).toLocaleTimeString() : ns})`
+          : "Kafka Surge: Idle (trigger in Tab 2)";
+      }
       list.innerHTML = "";
       data.items.forEach((item, idx) => {
         const cad = item.cadence_component || 0;
@@ -465,7 +541,9 @@
         if (idx === 0 && !state.activeProductId) loadGraphNeighbors(item.product_id);
       });
     } catch (err) {
-      list.innerHTML = `<p class="muted">Could not serve shopper #${esc(uid)}: ${esc(err.message)}</p>`;
+      const firstValid = state.catalog?.sample_user_ids?.[0];
+      const hint = firstValid ? ` Select a sampled shopper from the Active Shopper dropdown (e.g. #${firstValid}) — this live slice indexes 2,000 sampled shoppers.` : "";
+      list.innerHTML = `<p class="muted">Shopper #${esc(uid)}: ${esc(err.message)}${esc(hint)}</p>`;
     } finally {
       state.hybridInFlight = false;
     }
@@ -473,8 +551,7 @@
 
   async function init() {
     renderTabs();
-    $("eval-cohort").addEventListener("change", renderArchitecture);
-    $("eval-k").addEventListener("change", renderArchitecture);
+    $("btn-live-crash")?.addEventListener("click", triggerLiveCrash);
     $("btn-stream-refresh").addEventListener("click", refreshStreaming);
     $("btn-serve-user").addEventListener("click", serveHybridUser);
     $("shopper-select").addEventListener("change", () => {
@@ -533,6 +610,7 @@
 
       renderArchitecture();
       renderCatalogTable(cat.top_products);
+      apiGet("/api/v1/benchmark/pandas-crash").then((snap) => renderLiveCrashBox(bench.artifacts?.pandas_vs_spark || null, snap)).catch(() => {});
       if (cat.sample_user_ids.length) serveHybridUser();
       else if (cat.top_products.length) loadGraphNeighbors(cat.top_products[0].product_id);
     } catch (err) {

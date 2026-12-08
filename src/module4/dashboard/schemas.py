@@ -358,3 +358,22 @@ class StreamTriggerResponse(StrictResponse):
 class ControlRoomBenchmarksResponse(StrictResponse):
     artifacts: dict[str, Any]
     observed_at: datetime
+
+
+class PandasRssSample(StrictResponse):
+    t: FiniteFloat = Field(ge=0)
+    rss_mib: FiniteFloat = Field(ge=0)
+
+
+class PandasCrashResponse(StrictResponse):
+    status: Literal["idle", "running", "crashed", "completed", "unavailable"]
+    dataset_available: StrictBool
+    memory_limit_mib: StrictInt = Field(gt=0)
+    elapsed_seconds: FiniteFloat = Field(ge=0)
+    current_rss_mib: FiniteFloat = Field(ge=0)
+    peak_rss_mib: FiniteFloat = Field(ge=0)
+    exit_code: StrictInt | None
+    error_summary: StrictStr | None
+    rss_samples: list[PandasRssSample]
+    logs: list[StrictStr]
+    observed_at: datetime

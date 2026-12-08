@@ -68,12 +68,11 @@ class ApiConfig:
         if isinstance(self.application_root, str):
             if not self.application_root.strip():
                 raise ValueError("MODULE4D_APP_ROOT must be a configured application root")
-        elif not isinstance(self.application_root, Path):
+            object.__setattr__(self, "application_root", Path(self.application_root).expanduser().resolve())
+        elif isinstance(self.application_root, Path):
+            object.__setattr__(self, "application_root", self.application_root.expanduser().resolve())
+        else:
             raise ValueError("MODULE4D_APP_ROOT must be a configured application root")
-
-    @property
-    def resolved_application_root(self) -> Path:
-        return Path(self.application_root).expanduser().resolve()
 
     @classmethod
     def from_environment(cls) -> ApiConfig:

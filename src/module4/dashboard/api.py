@@ -42,6 +42,7 @@ from .evidence import (
     read_evidence,
     read_orders_distribution,
 )
+from .pandas_crash import PandasCrashRunner
 from .readers import (
     DatabaseReadFailure,
     InvalidSnapshot,
@@ -74,6 +75,7 @@ from .schemas import (
     GraphNeighborsResponse,
     HealthResponse,
     HybridServeResponse,
+    PandasCrashResponse,
     StreamingMetricsResponse,
     StreamTriggerRequest,
     StreamTriggerResponse,
@@ -128,6 +130,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.api_config = config or ApiConfig.from_environment()
+        app.state.pandas_crash_runner = PandasCrashRunner(app.state.api_config.application_root)
         if database is not None:
             app.state.database = database
             app.state.mongo_client = None
@@ -482,6 +485,7 @@ def create_app(
             w_model=w_model,
             w_graph=w_graph,
             w_trend=w_trend,
+            application_root=settings.application_root,
             max_time_ms=settings.max_time_ms,
         )
         result["observed_at"] = datetime.now(timezone.utc)
@@ -545,15 +549,22 @@ def create_app(
                 pid, aisle_id, dept_id = catalog[idx % min(3, len(catalog))]
             else:
                 pid, aisle_id, dept_id = rng.choice(catalog)
-            delay_seconds = 0
             if payload.scenario == "out_of_order_late":
                 if idx % 5 == 0:
-                    delay_seconds = 1080  # 18m -> late beyond 10m watermark
+                    delay_seconds = 1080  # 18m -> late beyond 5m/10m watermark
                     late_count += 1
                 elif idx % 2 == 0:
-                    delay_seconds = 240  # 4m -> within watermark
+                    delay_seconds = 240  # 4m -> within 5m/10m watermark
                     late_count += 1
-            ev_dt = now_utc - timedelta(seconds=delay_seconds)
+                else:
+                    delay_seconds = 0
+                ev_dt = now_utc - timedelta(seconds=delay_seconds)
+            elif idx < int(payload.count * 0.7):
+                # Populate an immediately finalizable 60s window behind the 5m watermark,
+                # while the trailing 30% up to now_utc advances the watermark to publish it.
+                ev_dt = now_utc - timedelta(seconds=370 + (idx % 50))
+            else:
+                ev_dt = now_utc - timedelta(seconds=(idx % 45))
             ev = {
                 "event_id": f"cr-{batch_tag}-{idx}",
                 "order_id": 9_000_000 + (idx // 4),
@@ -602,6 +613,35 @@ def create_app(
             "duplicate_events": dup_count,
             "dispatched_at": now_utc,
         }
+
+    @app.get(
+        "/api/v1/benchmark/pandas-crash",
+        response_model=PandasCrashResponse,
+        tags=["control-room"],
+    )
+    def pandas_crash_status(request: Request) -> dict[str, Any]:
+        snapshot = request.app.state.pandas_crash_runner.snapshot()
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
+
+    @app.post(
+        "/api/v1/benchmark/pandas-crash",
+        response_model=PandasCrashResponse,
+        responses={503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def start_pandas_crash(request: Request) -> dict[str, Any]:
+        try:
+            snapshot = request.app.state.pandas_crash_runner.start()
+        except FileNotFoundError:
+            return _error(
+                request,
+                503,
+                "dataset_unavailable",
+                "Full cleaned Parquet dataset is not mounted in this environment.",
+            )
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
 
     return app
 

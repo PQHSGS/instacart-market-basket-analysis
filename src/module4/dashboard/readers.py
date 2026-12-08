@@ -6,8 +6,10 @@ from ...common.runtime import stored_utc
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import math
 from numbers import Real
+from pathlib import Path
 import re
 from typing import Any
 
@@ -1001,6 +1003,30 @@ def read_graph_neighbors(database: Any, product_id: int, *, max_time_ms: int = 5
     }
 
 
+@lru_cache(maxsize=4)
+def _catalog_name_lookup(application_root: str) -> dict[int, tuple[str, str | None]]:
+    """Best-effort cached lookup of full Instacart product names & departments when data/clean exists."""
+    clean_dir = Path(application_root) / "data" / "clean"
+    products_path = clean_dir / "products.parquet"
+    if not products_path.is_file():
+        return {}
+    try:
+        import pandas as pd
+
+        depts_path = clean_dir / "departments.parquet"
+        dept_names: dict[int, str] = {}
+        if depts_path.is_file():
+            ddf = pd.read_parquet(depts_path, columns=["department_id", "department"])
+            dept_names = {int(r.department_id): str(r.department) for r in ddf.itertuples(index=False)}
+        pdf = pd.read_parquet(products_path, columns=["product_id", "product_name", "department_id"])
+        return {
+            int(r.product_id): (str(r.product_name), dept_names.get(int(r.department_id)))
+            for r in pdf.itertuples(index=False)
+        }
+    except Exception:
+        return {}
+
+
 def serve_live_hybrid_inspector(
     database: Any,
     *,
@@ -1009,6 +1035,7 @@ def serve_live_hybrid_inspector(
     w_model: float,
     w_graph: float,
     w_trend: float,
+    application_root: str | Path | None = None,
     max_time_ms: int = 5_000,
 ) -> dict[str, Any]:
     """Dynamically blend stored ranker scores, Graph PageRank, and live Kafka trends for inspection."""
@@ -1070,11 +1097,13 @@ def serve_live_hybrid_inspector(
 
     weight_sum = max(w_model + w_graph + w_trend, 1e-9)
     wm, wg, wt = w_model / weight_sum, w_graph / weight_sum, w_trend / weight_sum
+    name_lookup = _catalog_name_lookup(str(application_root)) if application_root else {}
 
     combined = []
     for pid in all_pids:
         m = model_meta.get(pid, {})
         g = graph_meta.get(pid, {})
+        fallback_name, fallback_dept = name_lookup.get(pid, (None, None))
         m_norm = norm_model.get(pid, 0.0)
         p_norm = norm_pr.get(pid, 0.0)
         t_norm = norm_trend.get(pid, 0.0)
@@ -1082,8 +1111,8 @@ def serve_live_hybrid_inspector(
         combined.append(
             {
                 "product_id": pid,
-                "product_name": str(g.get("product_name") or f"Product #{pid}"),
-                "department": str(g["department"]) if g.get("department") else None,
+                "product_name": str(g.get("product_name") or fallback_name or f"Product #{pid}"),
+                "department": str(g["department"]) if g.get("department") else fallback_dept,
                 "from_model": pid in model_scores,
                 "from_trend": pid in trend_scores,
                 "ranker_model": str(m.get("ranker_model") or ("unified_gbt_v1" if pid in model_scores else "trending_only")),

@@ -46,18 +46,16 @@ def run() -> dict[str, Any]:
         expect(page.get_by_role("heading", name="Instacart Recommendation & Streaming Control Room")).to_be_visible()
         expect(page.locator("#health-pill")).to_have_text("API Online", timeout=15_000)
         expect(page.locator("#orders-hour-chart svg")).to_be_visible(timeout=15_000)
-        expect(page.locator("#eval-table-wrap table")).to_be_visible(timeout=15_000)
+        expect(page.locator("#pipeline-flow-box .pipe-step").first).to_be_visible(timeout=15_000)
+        expect(page.locator("#pandas-vs-spark-box")).to_contain_text("Pandas", timeout=10_000)
+        expect(page.locator("#btn-live-crash")).to_be_visible(timeout=10_000)
 
-        page.select_option("#eval-cohort", "warm_users_and_all_truth_items")
-        page.select_option("#eval-k", "5")
-        expect(page.locator("#eval-table-wrap")).to_contain_text("P@5", timeout=10_000)
-
-        page.get_by_role("tab", name="2. Live Kafka Streaming Theater").click()
+        page.get_by_role("tab", name="2. Live Kafka Streaming").click()
         expect(page.get_by_role("heading", name="Kafka → Spark Structured Streaming Scenario Console")).to_be_visible()
         page.locator("#btn-stream-refresh").click()
         page.wait_for_timeout(500)
 
-        page.get_by_role("tab", name="3. Shopper Inference & Graph Explorer").click()
+        page.get_by_role("tab", name="3. Shopper & Graph Explorer").click()
         expect(page.get_by_role("heading", name="On-Demand Hybrid Shopper Simulator")).to_be_visible()
         if catalog["sample_user_ids"]:
             expect(page.locator("#hybrid-recs-list .rec-item").first).to_be_visible(timeout=15_000)
@@ -77,9 +75,9 @@ def run() -> dict[str, Any]:
         "chromium_version": chromium_version,
         "url": UI_URL,
         "tabs_verified": [
-            "1. Big-Data Proof & Unified Model",
-            "2. Live Kafka Streaming Theater",
-            "3. Shopper Inference & Graph Explorer",
+            "1. Big-Data Proof & Spark Pipeline",
+            "2. Live Kafka Streaming",
+            "3. Shopper & Graph Explorer",
         ],
         "sample_users_found": len(catalog["sample_user_ids"]),
         "top_products_found": len(catalog["top_products"]),

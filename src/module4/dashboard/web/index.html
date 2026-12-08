@@ -22,13 +22,13 @@
 
     <nav class="tabbar" role="tablist" aria-label="Control Room Views">
       <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="architecture">
-        1. Big-Data Proof &amp; Unified Model
+        1. Big-Data Proof &amp; Spark Pipeline
       </button>
       <button type="button" class="tab" role="tab" aria-selected="false" data-tab="streaming">
-        2. Live Kafka Streaming Theater
+        2. Live Kafka Streaming
       </button>
       <button type="button" class="tab" role="tab" aria-selected="false" data-tab="inference">
-        3. Shopper Inference &amp; Graph Explorer
+        3. Shopper &amp; Graph Explorer
       </button>
     </nav>
 
@@ -53,44 +53,35 @@
           <span id="kpi-prune-sub">Filtered vs full Parquet scan</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Unified GBT NDCG@10</span>
+          <span class="kpi-label">K8s Fault Tolerance</span>
           <strong id="kpi-ndcg" class="kpi-value">—</strong>
-          <span id="kpi-ndcg-sub">Stage-1 + Stage-2 non-leaky ranker</span>
+          <span id="kpi-ndcg-sub">Measured Pod kill → Ready</span>
         </div>
       </div>
 
       <div class="two-col">
         <article class="panel">
           <div class="panel-head">
-            <h2>Model Evaluation Comparison (Official Train Holdout)</h2>
-            <div class="controls-inline">
-              <label>Cohort
-                <select id="eval-cohort">
-                  <option value="all_official_train_users">All Train Users</option>
-                  <option value="warm_users_and_all_truth_items">Warm Users &amp; Items</option>
-                </select>
-              </label>
-              <label>K
-                <select id="eval-k">
-                  <option value="5">@5</option>
-                  <option value="10" selected>@10</option>
-                  <option value="20">@20</option>
-                </select>
-              </label>
+            <div>
+              <h2>Big-Data Transform Pipeline &amp; Unified GBT Model</h2>
+              <p class="muted">One distributed Spark ML ranker trained over 6.02M-row feature engineering, ALS, and GraphFrames PageRank.</p>
             </div>
+            <span class="badge-tag" id="ranker-tag">Measured Artifact</span>
           </div>
-          <div id="eval-chart" class="bars-container"></div>
-          <div id="eval-table-wrap" class="table-wrap"></div>
+          <div id="pipeline-flow-box" class="pipeline-steps"></div>
+          <hr class="sep" />
+          <h3 class="subhead">Stage-2 GBT Signal Importances</h3>
+          <div id="feature-importance-chart" class="bars-container"></div>
         </article>
 
         <article class="panel">
           <div class="panel-head">
-            <h2>Stage-2 GBT Signal Importances &amp; Single-Node Pandas Limit</h2>
-            <span class="badge-tag" id="ranker-tag">Measured Artifacts</span>
+            <div>
+              <h2>Live 2 GiB Pandas Crash vs Distributed Spark</h2>
+              <p class="muted">Execute a real 2 GiB-capped Pandas process on 32.4M prior rows and watch live RSS until it crashes.</p>
+            </div>
+            <button type="button" id="btn-live-crash" class="btn btn-warn btn-sm">▶ Run Live 2 GiB Pandas Crash</button>
           </div>
-          <div id="feature-importance-chart" class="bars-container"></div>
-          <hr class="sep" />
-          <h3 class="subhead">Bounded-Memory (2 GiB) Pandas vs Spark Co-Purchase &amp; Ranking Proof</h3>
           <div id="pandas-vs-spark-box" class="proof-box">Loading benchmark evidence…</div>
         </article>
       </div>
@@ -120,7 +111,7 @@
         <div class="panel-head">
           <div>
             <h2>Kafka → Spark Structured Streaming Scenario Console</h2>
-            <p class="muted">Inject live grocery bursts or out-of-order late/duplicate events and observe 10-minute event-time watermark recovery.</p>
+            <p class="muted">Inject live grocery bursts or out-of-order late/duplicate events and observe event-time watermark &amp; sliding-window finalization.</p>
           </div>
           <div class="controls-inline">
             <label class="toggle-label">
@@ -148,24 +139,24 @@
 
       <div class="kpi-grid">
         <div class="kpi-card">
-          <span class="kpi-label">Batch Events Observed</span>
+          <span class="kpi-label">Window Output / Batch Rows</span>
           <strong id="stm-processed" class="kpi-value">—</strong>
           <span id="stm-rate" class="kpi-sub">Ingestion rate</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Spark Processing Rate</span>
           <strong id="stm-dups" class="kpi-value">—</strong>
-          <span id="stm-proc-sub" class="kpi-sub">Rows/sec processed</span>
+          <span id="stm-proc-sub" class="kpi-sub">Peak &amp; latest rows/sec</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Latest Kafka Dispatch</span>
           <strong id="stm-late" class="kpi-value">—</strong>
-          <span id="stm-late-sub" class="kpi-sub">10m watermark policy</span>
+          <span id="stm-late-sub" class="kpi-sub">5m watermark policy</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Est. Micro-Batch Latency</span>
+          <span class="kpi-label">Ingestion → Sink Latency</span>
           <strong id="stm-latency" class="kpi-value">—</strong>
-          <span id="stm-updated" class="kpi-sub">Last finalized batch</span>
+          <span id="stm-updated" class="kpi-sub">Measured window completion</span>
         </div>
       </div>
 
@@ -200,10 +191,11 @@
             <label>Active Shopper
               <select id="shopper-select"></select>
             </label>
-            <label>Custom ID
-              <input type="number" id="shopper-custom" min="1" placeholder="user_id" />
+            <label>Custom ID (from 2k sample)
+              <input type="number" id="shopper-custom" min="1" placeholder="e.g. 252" />
             </label>
             <button type="button" id="btn-serve-user" class="btn btn-primary">Serve Live Blend</button>
+            <span id="hybrid-trend-pill" class="badge-tag">Trends: checking…</span>
           </div>
         </div>
         <div class="slider-grid">

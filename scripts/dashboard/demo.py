@@ -295,6 +295,8 @@ def start_live_demo() -> None:
                 "--run-id", "stream-live-v1", "--output", "/tmp/m3-live",
                 "--master", "spark://spark-master:7077", "--bootstrap-servers", "kafka:29092",
                 "--topic", "instacart-purchase-events", "--starting-offsets", "earliest",
+                "--window-short", "30 seconds", "--window-long", "1 minute",
+                "--slide", "15 seconds", "--watermark", "5 minutes",
                 "--trigger-interval", "5 seconds", "--publish-trend-bundles",
                 "--trend-source-namespace", "instacart-live", "--trend-source-scope", "live_control_room",
                 "--duration-seconds", "7200",
