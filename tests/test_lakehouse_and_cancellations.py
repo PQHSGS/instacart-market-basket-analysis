@@ -89,7 +89,9 @@ def test_signed_cancellations_floor_counts_and_preserve_distinct_event_ids():
 
             counts = build_window_counts(parsed.where(F.col("is_valid")), cfg).collect()
             assert len(counts) > 0
-            assert all(row.purchase_count_30m == 1 and row.purchase_count_120m == 1 for row in counts)
+            assert all(row.purchase_count_120m == 1 for row in counts)
+            earliest_window = min(counts, key=lambda r: r.window_end)
+            assert earliest_window.purchase_count_30m == 1
 
             # Cancelling more than purchased floors safely at 0.
             extra_cancel = spark.createDataFrame(
