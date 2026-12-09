@@ -6,21 +6,17 @@ remain in [Proposal §§9, 17–22, 35–38](Proposal.md).
 
 ## Role and data flow
 
-Module 3 is the speed layer. It consumes Module 1 Kafka purchase events,
-validates and aggregates them by event time, then publishes finalized trending
-windows to MongoDB. The legacy rows preserve the mutable compatibility output
-contract. An optional immutable bundle collection supplies verified trend input
-to Module 4C and finalized-trend reads to Module 4D.
+Module 3 is the speed layer. It consumes Module 1 Kafka purchase and
+cancellation events, validates and deduplicates them by `event_id` in
+RocksDB watermarked state, forwards schema/domain violations to
+`instacart.events.dlq`, syncs/compacts Iceberg `live_events`, and publishes
+finalized sliding-window trend bundles to MongoDB.
 
 ```text
-Module 1 synthetic feed -> Kafka -> Module 3
-                                  ├─> `realtime_trending`
-                                  │    mutable compatibility output
-                                  └─> optional `realtime_trending_windows`
-                                         ├─> Module 4C verified trend input
-                                         │       + ready A/B snapshots
-                                         │       -> Hybrid ranking/publication
-                                         └─> Module 4D finalized-trend API view
+Kafka (`purchase`/`cancel`) -> Module 3 (RocksDB +/-1 windows)
+                          ├─> `instacart.events.dlq` (poison quarantine)
+                          ├─> Iceberg `live_events` (Append -> MERGE Delete -> Compact)
+                          └─> `realtime_trending` / `realtime_trending_windows` -> API & Tab 3
 ```
 
 The ordinary generated stream contains both prior and train orders. A stable
@@ -32,7 +28,8 @@ needs a separately justified leakage-safe chronology and source provenance.
 
 The Kafka topic defaults to `instacart-purchase-events`; the producer key is
 `user_id`. Its JSON fields are defined in
-[`src/module3/parse.py`](../src/module3/parse.py): `event_id`, order/user/
+`src/module3/parse.py`](../src/module3/parse.py): `event_id`, `event_type`
+(`"purchase"` or `"cancel"`, omitted defaults to `"purchase"`), order/user/
 product identifiers, cart position, reorder flag, aisle/department identifiers,
 order weekday/hour, `event_time_epoch_ms`, `event_time_iso`, and
 `ingestion_time_epoch_ms`.

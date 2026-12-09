@@ -211,7 +211,7 @@
     const rows = [
       ["Broadcast Hash Join", jbBroad.median_seconds, jbBroadTm.shuffle_read_bytes, jbBroadTm.input_bytes, jbBroadTm.tasks],
       ["Sort-Merge Join", jbSort.median_seconds, jbSortTm.shuffle_read_bytes, jbSortTm.input_bytes, jbSortTm.tasks],
-      ["Hive Partition Filter", pbPart.median_seconds, pbPartTm.shuffle_read_bytes, pbPartTm.input_bytes, pbPartTm.tasks],
+      ["Iceberg Partition Filter", pbPart.median_seconds, pbPartTm.shuffle_read_bytes, pbPartTm.input_bytes, pbPartTm.tasks],
       ["Unpruned Date Filter", pbDate.median_seconds, pbDateTm.shuffle_read_bytes, pbDateTm.input_bytes, pbDateTm.tasks],
       ["Full Table Scan", pb.full_scan?.median_seconds, pbFullTm.shuffle_read_bytes, pbFullTm.input_bytes, pbFullTm.tasks],
       ["Cached Reuse", cb.cached_reuse?.median_seconds, cbCachedTm.shuffle_read_bytes, cbCachedTm.input_bytes, cbCachedTm.tasks],
@@ -294,7 +294,13 @@
       const mongoLine = m4Mongo.single_writer_policy
         ? `<li><strong>Mongo Swap:</strong> <code>${esc(m4Mongo.single_writer_policy)}</code> · ${fmtNum(m4Mongo.recommendations?.documents)} user recs + ${fmtNum(m4Mongo.graph?.documents)} nodes</li>`
         : `<li><strong>Mongo Swap:</strong> Staging validation &rarr; atomic <code>active</code> pointer flip.</li>`;
-      integrityWrap.innerHTML = `<ul style="margin:0;padding-left:1.15rem">${lakeLine}${splitLine}${rankerLine}${mongoLine}</ul>`;
+      const impPairs = Object.entries(m4Ranker.feature_importances || {})
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+        .slice(0, 4)
+        .map(([k, v]) => `${esc(k)} ${(Number(v) * 100).toFixed(1)}%`)
+        .join(", ");
+      const impLine = impPairs ? `<li><strong>Top Learned Weights:</strong> ${impPairs}</li>` : "";
+      integrityWrap.innerHTML = `<ul style="margin:0;padding-left:1.15rem">${lakeLine}${splitLine}${rankerLine}${impLine}${mongoLine}</ul>`;
     }
 
     const evalWrap = $("eval-als-wrap");
