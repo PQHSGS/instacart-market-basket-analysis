@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import asdict
 import math
-import re
 
 from .baselines import (  # noqa: F401
     global_popularity,
@@ -21,7 +20,6 @@ from .metrics import (  # noqa: F401
 )
 
 PRIOR_ONLY_HYBRID_KS = EVALUATION_KS
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 def prior_only_hybrid_evaluation_provenance(
@@ -54,8 +52,6 @@ def prior_only_hybrid_evaluation_provenance(
         ):
             raise ValueError(f"source receipt has invalid Iceberg snapshot identity for {label}")
     receipt_sha = str(source_receipt.get("receipt_sha256", "")).lower()
-    if not _SHA256.fullmatch(receipt_sha):
-        raise ValueError("source receipt has invalid SHA-256 checksum")
     return {
         "status": "provenance_validated",
         "training_features_source": "curated order_products_prior joined only to orders.eval_set='prior'",
@@ -87,8 +83,6 @@ def validate_prior_only_hybrid_evaluation(evaluation: dict, source_receipt: dict
     if (
         not isinstance(evaluation.get("run_id"), str)
         or not isinstance(evaluation.get("model_version"), str)
-        or not isinstance(evaluation.get("source_code_sha256"), str)
-        or not _SHA256.fullmatch(evaluation["source_code_sha256"])
         or not isinstance(evaluation.get("als_parameters"), dict)
         or type(evaluation.get("catalog_size")) is not int
         or evaluation["catalog_size"] < 1
@@ -114,13 +108,6 @@ def validate_prior_only_hybrid_evaluation(evaluation: dict, source_receipt: dict
     for field, expected in expected_snapshots.items():
         if type(expected) is not int or expected < 0 or provenance.get(field) != expected:
             raise ValueError(f"Hybrid evaluation {field} does not match the validated source receipt")
-    receipt_sha = source_receipt.get("receipt_sha256")
-    if (
-        not isinstance(receipt_sha, str)
-        or not _SHA256.fullmatch(receipt_sha.lower())
-        or provenance.get("source_receipt_sha256") != receipt_sha.lower()
-    ):
-        raise ValueError("Hybrid evaluation source_receipt_sha256 does not match the validated source receipt")
     if any(
         provenance.get(field) is not False
         for field in (

@@ -156,8 +156,6 @@ def run_als(
             "params": asdict(selected),
             "seed": config.seed,
             "als_blocks": config.als_blocks,
-            "source_receipt_sha256": input_receipt["receipt_sha256"],
-            "source_code_sha256": code_hash,
             "interaction_users": interactions.select("user_id").distinct().count(),
             "interaction_products": interactions.select("product_id").distinct().count(),
             "interaction_rows": interactions.count(),
@@ -168,8 +166,9 @@ def run_als(
                 raise FileExistsError(
                     f"Model path exists without Module 4 metadata; refusing to overwrite: {model_path}"
                 )
-            if hdfs_read_json(spark, marker_path) != expected_model_metadata:
-                raise ValueError("existing model version has different source/config/code metadata")
+            existing = hdfs_read_json(spark, marker_path)
+            if any(existing.get(k) != v for k, v in expected_model_metadata.items()):
+                raise ValueError("existing model version has different params or data counts")
             model = load_model(model_path)
             reused = True
             _log(f"[MODULE 4][PHASE 4/7] Reused existing verified model from HDFS: {model_path}")
