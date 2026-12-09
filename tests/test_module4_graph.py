@@ -15,8 +15,8 @@ from src.module4.graph import build_edges, validate_metrics, weighted_degree
 
 
 @pytest.fixture(scope="module")
-def spark():
-    runtime = session(Config(master="local[2]", shuffle_partitions=2))
+def spark(tmp_path_factory):
+    runtime = session(Config(root=tmp_path_factory.mktemp("lakehouse").as_uri(), master="local[2]", shuffle_partitions=2))
     yield runtime
     runtime.stop()
 

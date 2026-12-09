@@ -41,7 +41,7 @@ def test_load_ablation_weights_loads_five_valid_arms():
         assert abs(a["alpha"] + a["beta"] + a["gamma"] - 1.0) < 1e-9
 
 
-def test_signed_cancellations_floor_counts_and_preserve_distinct_event_ids():
+def test_signed_cancellations_floor_counts_and_preserve_distinct_event_ids(tmp_path):
     pytest.importorskip("pyspark")
     from pyspark.sql import functions as F
     from src.common.spark import build_session
@@ -49,6 +49,7 @@ def test_signed_cancellations_floor_counts_and_preserve_distinct_event_ids():
     from src.module3.trending import build_window_counts
 
     cfg = StreamConfig(
+        root=tmp_path.as_uri(),
         master="local[1]",
         shuffle_partitions=2,
         window_short="30 seconds",

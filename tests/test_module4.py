@@ -14,8 +14,8 @@ from src.module4.split import make_internal_holdout
 
 
 @pytest.fixture(scope="module")
-def spark():
-    spark = session(Config(master="local[2]", shuffle_partitions=2))
+def spark(tmp_path_factory):
+    spark = session(Config(root=tmp_path_factory.mktemp("lakehouse").as_uri(), master="local[2]", shuffle_partitions=2))
     spark.sparkContext.setLogLevel("WARN")
     yield spark
     spark.stop()
