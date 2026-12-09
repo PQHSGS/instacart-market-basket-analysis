@@ -221,6 +221,11 @@ def _ensure_full_dataset_prepared(scatter_weeks: int) -> None:
 
 
 def _active_run_is_ready(expected_run_id: str) -> bool:
+    if not (
+        (ROOT / "results" / "module2" / expected_run_id / "summary.json").is_file()
+        and (ROOT / "results" / "module4" / expected_run_id / "performance.json").is_file()
+    ):
+        return False
     check = subprocess.run(
         [
             "docker", "compose", "exec", "-T", "mongodb", "mongosh", "--quiet", "instacart", "--eval",
@@ -286,6 +291,15 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 shutil.rmtree(m2_out)
             if m4_out.exists():
                 shutil.rmtree(m4_out)
+            run(
+                [
+                    "docker", "compose", "exec", "-T", "namenode", "hdfs", "dfs", "-rm", "-r", "-f",
+                    f"/instacart/staging/{run_id}",
+                    f"/instacart/checkpoints/module4/{run_id}",
+                    f"/instacart/models/als/als-{run_id}",
+                    f"/instacart/models/als/als-{run_id}.module4.json",
+                ]
+            )
             run(
                 [
                     "docker", "compose", "run", "--rm", "module2", "all",

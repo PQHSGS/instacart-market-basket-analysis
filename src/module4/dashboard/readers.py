@@ -1317,7 +1317,7 @@ def serve_live_hybrid_inspector(
                 "department": str(g["department"]) if g.get("department") else fallback_dept,
                 "from_model": rec.from_als,
                 "from_trend": rec.from_trend,
-                "ranker_model": str(m.get("ranker_model") or ("unified_gbt_v1" if rec.from_als else "trending_only")),
+                "ranker_model": str(m.get("ranker_model") or ("unified_logreg_v1" if rec.from_als else "trending_only")),
                 "final_score": round(rec.final_score, 6),
                 "normalized_model_score": round(rec.normalized_als_score, 6),
                 "trend_score": round(rec.normalized_trend_score, 6),
