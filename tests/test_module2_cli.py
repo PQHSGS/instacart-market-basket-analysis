@@ -194,3 +194,38 @@ def test_existing_run_output_is_preserved(tmp_path, cli_runtime):
 
     assert summary.read_text() == "existing report\n"
     cli.session.assert_not_called()
+
+
+def test_stats_uses_canonical_config_features_handoff(tmp_path, monkeypatch, cli_runtime):
+    written: list[tuple[str, str]] = []
+
+    class _FakeWriter:
+        def mode(self, mode_name: str):
+            return SimpleNamespace(parquet=lambda path: written.append((mode_name, path)))
+
+    def _frame():
+        frame = Mock(spec=["write", "unpersist"])
+        frame.write = _FakeWriter()
+        return frame
+
+    outputs = {
+        name: _frame()
+        for name in (
+            "user_features",
+            "batch_product_metrics",
+            "department_metrics",
+            "department_daily_trends",
+            "department_hour_metrics",
+        )
+    }
+    monkeypatch.setattr(cli, "analyze", Mock(return_value=({"ok": True}, outputs)))
+    monkeypatch.setattr(cli, "tag_features", Mock(side_effect=lambda frame, *_args: frame))
+    cli_runtime.catalog = Mock()
+
+    assert cli.main(["stats", "--skip-serving", "--output", str(tmp_path), "--run-id", "stats-test"]) == 0
+
+    report = json.loads((tmp_path / "stats-test" / "summary.json").read_text())
+    expected_features = cli.Config().features()
+    assert report["status"] == "passed"
+    assert report["analytics"]["user_features"] == expected_features
+    assert ("overwrite", expected_features) in written

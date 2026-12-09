@@ -86,7 +86,7 @@ def main(argv=None):
             save_redacted_json(output / "analytics.json", summary)
             feature_timestamp = report["environment"]["timestamp_utc"]
             outputs["user_features"] = tag_features(outputs["user_features"], run_id, feature_timestamp)
-            outputs["user_features"].write.mode("overwrite").parquet(config.features("user_features"))
+            outputs["user_features"].write.mode("overwrite").parquet(config.features())
             for name in (
                 "batch_product_metrics",
                 "department_metrics",
@@ -104,7 +104,7 @@ def main(argv=None):
             report["analytics"] = {
                 "summary": "analytics.json",
                 "mongo_published": not args.skip_serving,
-                "user_features": config.features("user_features"),
+                "user_features": config.features(),
                 "feature_scope": "prior_only",
                 "feature_run_id": run_id,
             }
