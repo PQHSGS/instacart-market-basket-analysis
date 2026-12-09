@@ -28,8 +28,10 @@ class ApiConfig:
     application_root: Path = field(default_factory=lambda: Path(__file__).resolve().parents[3], repr=False)
     kafka_bootstrap_servers: str | None = None
     kafka_topic: str = "instacart-purchase-events"
+    kafka_dlq_topic: str = "instacart.events.dlq"
     spark_master: str = "local[2]"
     spark_master_ui_url: str | None = None
+    webhdfs_url: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.mongodb_uri, str) or not self.mongodb_uri.strip():
@@ -92,8 +94,10 @@ class ApiConfig:
         root = Path(os.environ.get("MODULE4D_APP_ROOT", Path(__file__).resolve().parents[3]))
         kafka_bootstrap = (os.environ.get("MODULE4D_KAFKA_BOOTSTRAP") or "").strip() or None
         kafka_topic = (os.environ.get("MODULE4D_KAFKA_TOPIC") or "instacart-purchase-events").strip()
+        kafka_dlq_topic = (os.environ.get("MODULE4D_KAFKA_DLQ_TOPIC") or "instacart.events.dlq").strip()
         spark_master = (os.environ.get("MODULE4D_SPARK_MASTER") or "local[2]").strip() or "local[2]"
         spark_master_ui = (os.environ.get("MODULE4D_SPARK_MASTER_UI") or "").strip() or None
+        webhdfs_url = (os.environ.get("MODULE4D_WEBHDFS_URL") or "").strip() or None
         return cls(
             uri,
             database,
@@ -101,6 +105,8 @@ class ApiConfig:
             application_root=root,
             kafka_bootstrap_servers=kafka_bootstrap,
             kafka_topic=kafka_topic,
+            kafka_dlq_topic=kafka_dlq_topic,
             spark_master=spark_master,
             spark_master_ui_url=spark_master_ui,
+            webhdfs_url=webhdfs_url,
         )

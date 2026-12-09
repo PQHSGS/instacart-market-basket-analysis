@@ -206,6 +206,14 @@ def publication_lock(config, run_id, lease_minutes=180):
         if not lock or lock.get("run_id") != run_id:
             raise RuntimeError("could not acquire the Module 4 MongoDB writer lock")
         try:
+            db = client[config.mongo_database]
+            staging_prefixes = (
+                f"{config.mongo_recommendation_collection}__staging_",
+                f"{config.mongo_graph_collection}__staging_",
+            )
+            for col_name in db.list_collection_names():
+                if col_name.startswith(staging_prefixes):
+                    db[col_name].drop()
             yield client
         finally:
             active_error = sys.exc_info()[1]

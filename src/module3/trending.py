@@ -46,17 +46,25 @@ def build_window_counts(events_df: DataFrame, config: Config) -> DataFrame:
     windowed = deduplicated.withColumn(
         "_window", F.window("event_time", config.window_long, config.slide)
     )
+    signed_delta = (
+        F.when(F.lower(F.trim(F.col("event_type"))) == "cancel", F.lit(-1)).otherwise(F.lit(1))
+        if "event_type" in windowed.columns
+        else F.lit(1)
+    )
     aggregations = [
-        F.sum(
-            F.when(
-                F.col("event_time")
-                >= F.col("_window.end") - F.expr(f"INTERVAL {config.window_short}"),
-                F.lit(1),
-            ).otherwise(F.lit(0))
+        F.greatest(
+            F.lit(0),
+            F.sum(
+                F.when(
+                    F.col("event_time")
+                    >= F.col("_window.end") - F.expr(f"INTERVAL {config.window_short}"),
+                    signed_delta,
+                ).otherwise(F.lit(0))
+            ),
         )
         .cast("long")
         .alias("purchase_count_30m"),
-        F.count(F.lit(1)).cast("long").alias("purchase_count_120m"),
+        F.greatest(F.lit(0), F.sum(signed_delta)).cast("long").alias("purchase_count_120m"),
     ]
     has_ingestion_timestamp = "ingestion_time_epoch_ms" in windowed.columns
     if has_ingestion_timestamp:

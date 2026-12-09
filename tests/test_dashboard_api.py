@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import sys
 
@@ -15,7 +15,7 @@ from src.module4.dashboard.api import create_app
 from src.module4.dashboard.config import ApiConfig
 from src.module4.dashboard import readers
 from tests.dashboard_helpers import BASE_TIME, NAMESPACE, make_snapshot
-from tests.test_dashboard_readers import ALSDatabase, Database
+from tests.test_dashboard_readers import ALSDatabase, Collection, Database
 
 
 def _config():
@@ -359,12 +359,19 @@ def test_openapi_routes_and_no_wildcard_cors():
         "/api/v1/cluster/status",
         "/api/v1/cluster/worker-failover",
         "/api/v1/stream/trigger",
+        "/api/v1/stream/dlq",
+        "/api/v1/lakehouse/tables",
+        "/api/v1/lakehouse/maintain",
         "/api/v1/benchmark/parallel",
     }
     for path, item in schema["paths"].items():
         if path == "/api/v1/stream/trigger":
             assert set(item) == {"post"}
-        elif path in {"/api/v1/benchmark/parallel", "/api/v1/cluster/worker-failover"}:
+        elif path in {
+            "/api/v1/benchmark/parallel",
+            "/api/v1/cluster/worker-failover",
+            "/api/v1/lakehouse/maintain",
+        }:
             assert set(item) == {"get", "post"}
         else:
             assert set(item) == {"get"}
@@ -858,3 +865,85 @@ def test_control_room_benchmarks_projects_live_module4_summary(tmp_path):
     assert loaded["live_module4_ranker"]["auc_evaluation_scope"] == "out_of_sample_user_fold"
     assert loaded["live_module4_evaluation"]["cohorts"]["all_official_train_users"]["metrics"]["unified_ranker"]["10"]["ndcg_at_k"] == 0.14
     assert loaded["live_module4_checkpoint"]["model_path"] == "hdfs:///instacart/models/als/als-live"
+
+
+def test_cold_user_hybrid_fallback_and_cluster_mutex():
+    now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+    db = ALSDatabase(
+        recommendations=[
+            {
+                "user_id": 71,
+                "product_id": 501,
+                "als_rank": 1,
+                "als_score": 0.9,
+                "ranker_model": "unified_logreg",
+                "model_version": "als-v42",
+                "run_id": "run-42",
+            }
+        ],
+        products=[
+            {
+                "_id": "graph-v42__501",
+                "graph_version": "graph-v42",
+                "run_id": "run-42",
+                "product_id": 501,
+                "product_name": "Banana",
+                "department": "produce",
+                "neighbor_count": 1,
+                "weighted_degree": 42,
+                "pagerank": 0.5,
+                "top_neighbors": [],
+            },
+            {
+                "_id": "graph-v42__502",
+                "graph_version": "graph-v42",
+                "run_id": "run-42",
+                "product_id": 502,
+                "product_name": "Whole Milk",
+                "department": "dairy eggs",
+                "neighbor_count": 1,
+                "weighted_degree": 30,
+                "pagerank": 0.9,
+                "top_neighbors": [],
+            },
+        ],
+    )
+    trend_doc = build_document(
+        {
+            "window_start": now_utc - timedelta(seconds=120),
+            "window_end": now_utc,
+            "items": [
+                {
+                    "product_id": 502,
+                    "purchase_count_30m": 15,
+                    "purchase_count_120m": 20,
+                    "trend_score": 1.0,
+                    "trend_rank": 1,
+                }
+            ],
+            "_row_count": 1,
+        },
+        source_namespace=NAMESPACE,
+        source_scope="historical_api_test",
+        top_k=20,
+        config_hash=hashlib.sha256(b"cold user test").hexdigest(),
+        published_at=now_utc,
+        retention_seconds=0,
+    )
+    db.collections["realtime_trending_windows"] = Collection([trend_doc], "realtime_trending_windows")
+    with TestClient(_app(db)) as client:
+        cold = client.get(f"/api/v1/hybrid/serve/999999?source_namespace={NAMESPACE}&mode=hybrid")
+        assert cold.status_code == 200
+        assert cold.json()["mode"] == "cold_user_trend_only"
+        assert cold.json()["items"][0]["product_id"] == 502
+
+        batch_missing = client.get(f"/api/v1/hybrid/serve/999999?source_namespace={NAMESPACE}&mode=batch_only")
+        assert batch_missing.status_code == 404
+
+        client.app.state.worker_recovery_runner._state.running = True
+        try:
+            conflict = client.post("/api/v1/benchmark/parallel")
+            assert conflict.status_code == 409
+            assert conflict.json()["error"]["code"] == "cluster_busy"
+        finally:
+            client.app.state.worker_recovery_runner._state.running = False

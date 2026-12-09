@@ -1,4 +1,4 @@
-﻿"""Module 1 - HDFS Landing Upload & Preflight.
+"""Module 1 - HDFS Landing Upload & Preflight.
 
 Validates pre-cleaned Parquet tables and sorted synthesized interactions, then
 uploads them concurrently over WebHDFS into transient HDFS ``/instacart/landing``

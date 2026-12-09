@@ -352,8 +352,7 @@ def write_trend_bundles(
         invalid("write_trend_bundles accepts only a static finalized-window DataFrame")
     if not isinstance(config, Config):
         invalid("config must be a Module 3 Config")
-    collection_name = getattr(collection, "name", None)
-    if collection_name is not None and collection_name != BUNDLE_COLLECTION_NAME:
+    if collection.name != BUNDLE_COLLECTION_NAME:
         invalid(f"collection must be {BUNDLE_COLLECTION_NAME!r}")
 
     try:

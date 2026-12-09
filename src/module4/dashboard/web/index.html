@@ -133,6 +133,9 @@
           <button type="button" class="btn btn-warn stream-trigger" data-scenario="out_of_order_late" data-count="600">
             Inject Chaos Wave (Late + Dups + Poison)
           </button>
+          <button type="button" class="btn btn-warn stream-trigger" data-scenario="cancellation_undo" data-count="400">
+            Undo / Cancel Burst (400)
+          </button>
           <button type="button" class="btn btn-secondary stream-trigger" data-scenario="normal" data-count="600">
             Send Normal Flow (600)
           </button>
@@ -205,6 +208,36 @@
             <span id="checkpoint-tag" class="badge-tag">Live Telemetry</span>
           </div>
           <div id="cluster-kafka-box" class="proof-box">Querying Kafka &amp; MongoDB…</div>
+        </article>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live Kafka DLQ Inspector (<code>instacart.events.dlq</code>)</h2>
+              <p class="muted">Inspect quarantined poison records routed on schema or event-type violations.</p>
+            </div>
+            <div class="controls-inline">
+              <span id="dlq-count-pill" class="badge-tag">0 messages</span>
+              <button type="button" id="btn-dlq-refresh" class="btn btn-secondary btn-sm">Refresh DLQ</button>
+            </div>
+          </div>
+          <div id="dlq-inspector-box" class="proof-box">Querying Kafka DLQ topic…</div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Iceberg Live Lakehouse (<code>live_events</code>)</h2>
+              <p class="muted">Sync bounded Kafka events (<code>S1 Append &rarr; S2 MERGE Cancel</code>) and compact small files (<code>S3</code>).</p>
+            </div>
+            <div class="controls-inline">
+              <button type="button" id="btn-lakehouse-refresh" class="btn btn-secondary btn-sm">Inspect Snapshots</button>
+              <button type="button" id="btn-lakehouse-maintain" class="btn btn-warn btn-sm">Sync &amp; Compact Iceberg</button>
+            </div>
+          </div>
+          <div id="lakehouse-status-box" class="proof-box">Loading Iceberg table snapshots…</div>
         </article>
       </div>
     </section>

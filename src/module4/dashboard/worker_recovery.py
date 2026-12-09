@@ -188,7 +188,9 @@ class WorkerRecoveryRunner:
         except Exception as exc:
             if not container_started:
                 try:
-                    self._docker_api("POST", f"/containers/{cid}/start")
+                    docker_api_request(
+                        self._socket_path, "POST", f"/containers/{cid}/start", timeout=8.0
+                    )
                 except Exception:
                     pass
             with self._lock:

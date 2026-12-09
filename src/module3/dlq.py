@@ -37,6 +37,11 @@ def classify_event_payload(raw_bytes: bytes | str | None) -> tuple[bool, str, st
     if not isinstance(obj.get("event_id"), str) or not obj["event_id"].strip():
         return False, "invalid_event_id", preview
 
+    raw_event_type = obj.get("event_type")
+    if raw_event_type is not None:
+        if not isinstance(raw_event_type, str) or raw_event_type.strip().lower() not in ("purchase", "cancel"):
+            return False, "invalid_event_type", preview
+
     epoch_ms = obj.get("event_time_epoch_ms")
     iso = obj.get("event_time_iso")
     has_epoch = isinstance(epoch_ms, int) and not isinstance(epoch_ms, bool) and 1 <= epoch_ms <= MAX_EPOCH_MS

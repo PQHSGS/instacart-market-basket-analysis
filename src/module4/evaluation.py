@@ -334,7 +334,7 @@ def evaluate_prior_only_hybrid(
     """Compare fixed Hybrid lambda values using only prior-derived candidates."""
     from pyspark import StorageLevel
 
-    from .hybrid.config import HybridRankingConfig
+    from .hybrid.config import HybridRankingConfig, load_ablation_weights
 
     hybrid_cfg = HybridRankingConfig.from_pipeline_config()
     provenance = prior_only_hybrid_evaluation_provenance(source_receipt)
@@ -442,6 +442,44 @@ def evaluate_prior_only_hybrid(
                 for name, values in methods.items()
                 if name != "personal_frequency"
             }
+
+        sweep_source = unified_recommendations if unified_recommendations is not None else als_recommendations
+        all_metrics = result["cohorts"]["all_official_train_users"]["metrics"]
+        default_hybrid_key = "hybrid_3way_unified_ranker" if unified_recommendations is not None else "hybrid_3way_als"
+        ablation_sweep = []
+        for arm in load_ablation_weights():
+            a_w, b_w, g_w = float(arm["alpha"]), float(arm["beta"]), float(arm["gamma"])
+            if (
+                abs(a_w - hybrid_cfg.alpha) < 1e-9
+                and abs(b_w - hybrid_cfg.beta) < 1e-9
+                and abs(g_w - hybrid_cfg.gamma) < 1e-9
+            ):
+                arm_metrics = all_metrics[default_hybrid_key]
+            elif a_w == 0.0 and b_w == 0.0 and abs(g_w - 1.0) < 1e-9:
+                arm_metrics = all_metrics["trend_only_prior_frequency"]
+            else:
+                arm_preds = offline_three_way_hybrid_recommendations(
+                    sweep_source,
+                    all_users,
+                    trend_products,
+                    graph_metrics,
+                    alpha=a_w,
+                    beta=b_w,
+                    gamma=g_w,
+                    top_k=max(ks),
+                ).persist(StorageLevel.MEMORY_AND_DISK)
+                try:
+                    arm_metrics = evaluate_at_k(arm_preds, train_truth, ks, catalog_size=catalog_size)
+                finally:
+                    arm_preds.unpersist(blocking=False)
+            ablation_sweep.append(
+                {
+                    "label": arm["label"],
+                    "weights": {"alpha": a_w, "beta": b_w, "gamma": g_w},
+                    "metrics": arm_metrics,
+                }
+            )
+        result["ablation_sweep"] = ablation_sweep
         result["trend_products"] = trend_products.count()
         return result
     finally:

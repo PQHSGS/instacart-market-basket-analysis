@@ -52,6 +52,10 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
     vertices = build_vertices(full_prior, tables["products"]).cache()
     gmetrics = build_metrics(vertices, edges, 0.15, 5).cache()
     users = full_prior.select("user_id").distinct().cache()
+    user_features = spark.createDataFrame(
+        [(u, 3.0 + (u % 3), 0.65) for u in range(1, 9)],
+        "user_id int, avg_basket_size double, reorder_rate double",
+    )
     try:
         out = fit_and_score_unified_ranker(
             spark=spark,
@@ -67,6 +71,8 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
             evaluation_k=5,
             ranker_config=RankerConfig(max_iter=10, reg_param=0.05),
             full_interactions=interactions,
+            user_features=user_features,
+            user_features_snapshot_id=777,
         )
         recs = out["recommendations"]
         summary = out["summary"]
@@ -75,10 +81,13 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
             assert summary["holdout_positive_rows"] >= 2
             assert summary["holdout_roc_auc"] is not None
             assert summary["auc_evaluation_scope"] == "out_of_sample_user_fold"
+            assert summary["feature_store_source"] == "iceberg:user_features"
+            assert summary["user_features_snapshot_id"] == 777
             assert set(summary["feature_importances"]) == {
                 "f_als_norm", "f_graph_affinity", "f_graph_pagerank",
                 "f_reorder_recency", "f_purchase_ratio", "f_cycle_alignment",
                 "f_recent_streak", "f_item_reorder_prior",
+                "f_user_avg_basket", "f_user_reorder_ratio",
             }
             rows = recs.orderBy("user_id", "als_rank").collect()
             assert len(rows) == 8 * 5

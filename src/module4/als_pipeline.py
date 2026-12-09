@@ -112,6 +112,8 @@ def run_als(
     *,
     graph_edges=None,
     graph_metrics=None,
+    user_features=None,
+    user_features_snapshot_id: int | None = None,
 ) -> dict:
     from pyspark import StorageLevel
     from pyspark.sql import functions as F
@@ -277,6 +279,8 @@ def run_als(
             evaluation_k=evaluation_k,
             full_interactions=interactions,
             precomputed_als_top=all_factor_recommendations,
+            user_features=user_features,
+            user_features_snapshot_id=user_features_snapshot_id,
         )
         unified_all_users = ranker_result["recommendations"]
         cached.append(unified_all_users)

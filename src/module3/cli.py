@@ -40,6 +40,8 @@ def main(argv=None):
             "late-demo",
             "benchmark-throughput",
             "benchmark-partitions",
+            "iceberg-sync",
+            "iceberg-compact",
             "all",
         ],
     )
@@ -200,18 +202,21 @@ def main(argv=None):
     spark = None
     exit_code = 0
     try:
-        # Validate is cheap and runs for all subcommands requiring Kafka/Mongo
-        report["kafka_validation"] = validate_kafka(config)
-        report["mongo_validation"] = validate_mongo(config)
-        if not report["kafka_validation"].get("ok"):
-            raise RuntimeError(f"Kafka validation failed: {report['kafka_validation'].get('error')}")
-        if not report["mongo_validation"].get("ok"):
-            raise RuntimeError(f"Mongo validation failed: {report['mongo_validation'].get('error')}")
+        # Validate external dependencies only for subcommands that need them
+        if args.command != "iceberg-compact":
+            report["kafka_validation"] = validate_kafka(config)
+            if not report["kafka_validation"].get("ok"):
+                raise RuntimeError(f"Kafka validation failed: {report['kafka_validation'].get('error')}")
+        if args.command not in ("iceberg-sync", "iceberg-compact"):
+            report["mongo_validation"] = validate_mongo(config)
+            if not report["mongo_validation"].get("ok"):
+                raise RuntimeError(f"Mongo validation failed: {report['mongo_validation'].get('error')}")
 
         # For everything else we need a Spark session
         if args.command != "validate":
             from .stream import run_stream
             from .benchmark import benchmark_throughput, benchmark_kafka_partitions
+            from .lakehouse_sink import compact_live_events, sync_kafka_to_iceberg
 
             spark = session(config, output / "eventlog")
             report["environment"].update(
@@ -219,6 +224,14 @@ def main(argv=None):
                 java=spark._jvm.java.lang.System.getProperty("java.version"),
                 spark_conf=spark_conf_summary(spark),
             )
+
+        if args.command == "iceberg-sync":
+            report["iceberg_sync"] = sync_kafka_to_iceberg(spark, config)
+            print("[iceberg_sync] complete", flush=True)
+
+        if args.command == "iceberg-compact":
+            report["iceberg_compact"] = compact_live_events(spark)
+            print("[iceberg_compact] complete", flush=True)
 
         if args.command == "run":
             duration = args.duration_seconds if args.duration_seconds > 0 else None

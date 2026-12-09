@@ -128,9 +128,13 @@ def test_publication_lock_uses_bulk_operation_timeout_without_slowing_server_sel
         def delete_one(self, *_args, **_kwargs):
             return type("Result", (), {"deleted_count": 1})()
 
+    class _FakeDatabase(dict):
+        def list_collection_names(self):
+            return list(self.keys())
+
     class _FakeClient:
         def __getitem__(self, _db):
-            return {"module4_publication_lock": _FakeLockCollection()}
+            return _FakeDatabase({"module4_publication_lock": _FakeLockCollection()})
 
         def close(self):
             captured["closed"] = True

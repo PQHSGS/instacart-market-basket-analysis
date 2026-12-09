@@ -284,8 +284,12 @@
       const splitLine = m4Split.order_sets_disjoint != null
         ? `<li><strong>Holdout Split:</strong> <code>disjoint=${String(m4Split.order_sets_disjoint)}</code> · <code>train_overlap=${fmtNum(m4Split.official_train_overlap)}</code> · ${fmtNum(m4Split.training_orders)} train / ${fmtNum(m4Split.heldout_orders)} eval orders</li>`
         : `<li><strong>Holdout Split:</strong> Chronological prior fit; official train baskets held strictly as truth.</li>`;
+      const featCount = Array.isArray(m4Ranker.feature_columns) ? m4Ranker.feature_columns.length : null;
+      const fsSource = m4Ranker.feature_store_source
+        ? ` · Features: <code>${esc(m4Ranker.feature_store_source)}</code>${m4Ranker.user_features_snapshot_id ? `#${String(m4Ranker.user_features_snapshot_id).slice(-6)}` : ""}${featCount ? ` (${featCount})` : ""}`
+        : "";
       const rankerLine = m4Ranker.holdout_roc_auc != null
-        ? `<li><strong>Stage-2 Ranker:</strong> ROC-AUC <strong>${Number(m4Ranker.holdout_roc_auc).toFixed(4)}</strong> (<code>${esc(m4Ranker.auc_evaluation_scope || "out_of_sample_user_fold")}</code>)${m4Ckpt.reused_als_model != null ? ` · ALS: <code>${m4Ckpt.reused_als_model ? "reused" : "trained"}</code>` : ""}</li>`
+        ? `<li><strong>Stage-2 Ranker:</strong> ROC-AUC <strong>${Number(m4Ranker.holdout_roc_auc).toFixed(4)}</strong> (<code>${esc(m4Ranker.auc_evaluation_scope || "out_of_sample_user_fold")}</code>)${fsSource}${m4Ckpt.reused_als_model != null ? ` · ALS: <code>${m4Ckpt.reused_als_model ? "reused" : "trained"}</code>` : ""}</li>`
         : `<li><strong>Stage-2 Ranker:</strong> <code>unified_logreg</code> blended priors, ALS, and Graph PageRank.</li>`;
       const mongoLine = m4Mongo.single_writer_policy
         ? `<li><strong>Mongo Swap:</strong> <code>${esc(m4Mongo.single_writer_policy)}</code> · ${fmtNum(m4Mongo.recommendations?.documents)} user recs + ${fmtNum(m4Mongo.graph?.documents)} nodes</li>`
@@ -321,6 +325,26 @@
       const histNote = reordUnified != null || newUnified != null
         ? `<p class="muted small-note" style="margin:0.45rem 0 0"><strong>Recall@10 by History:</strong> Repeat = <strong>${reordUnified != null ? Number(reordUnified).toFixed(4) : "—"}</strong> · Novel = <strong>${newUnified != null ? Number(newUnified).toFixed(4) : "—"}</strong></p>`
         : "";
+      const ablationArms = arts.live_module4_performance?.hybrid_evaluation?.ablation_sweep || [];
+      const ablationBlock = ablationArms.length
+        ? `<h4 class="subhead" style="margin:0.75rem 0 0.35rem;font-size:0.86rem">5-Arm Hybrid Weight Sensitivity (Relevance vs. Catalog Diversity)</h4>
+           <table>
+             <thead><tr><th>Arm</th><th>Weights (&alpha;/&beta;/&gamma;)</th><th>NDCG@10</th><th>Recall@20</th><th>Cov.</th><th>Gini</th></tr></thead>
+             <tbody>${ablationArms.map((a) => {
+               const m10 = a.metrics?.["10"] || {};
+               const m20 = a.metrics?.["20"] || {};
+               const w = a.weights || {};
+               return `<tr>
+                 <td>${esc(a.label)}</td>
+                 <td><code>${Number(w.alpha ?? 0).toFixed(1)}/${Number(w.beta ?? 0).toFixed(1)}/${Number(w.gamma ?? 0).toFixed(1)}</code></td>
+                 <td><strong>${fmtNum(m10.ndcg_at_k, 4)}</strong></td>
+                 <td>${fmtNum(m20.recall_at_k, 4)}</td>
+                 <td>${fmtNum(m20.catalog_coverage)}</td>
+                 <td>${m20.popularity_gini != null ? fmtNum(m20.popularity_gini, 3) : "—"}</td>
+               </tr>`;
+             }).join("")}</tbody>
+           </table>`
+        : "";
       evalWrap.innerHTML = evalRows.length
         ? `<table>
             <thead><tr><th>Model</th><th>K</th><th>NDCG</th><th>MAP</th><th>Recall</th><th>Cov.</th><th>Gini</th><th>Entropy</th></tr></thead>
@@ -336,7 +360,7 @@
                 <td>${rec.normalized_entropy != null ? fmtNum(rec.normalized_entropy, 3) : "—"}</td>
               </tr>`).join("")}
             </tbody>
-          </table>${histNote}`
+          </table>${histNote}${ablationBlock}`
         : `<p class="muted">Evaluation metrics unavailable yet.</p>`;
     }
   }
@@ -863,7 +887,7 @@
       const data = await apiGet(`/api/v1/hybrid/serve/${uid}?source_namespace=${encodeURIComponent(ns)}&mode=${encodeURIComponent(mode)}${weightQuery}`);
       if (mode === "batch_only") {
         state.batchBaseline[uid] = Object.fromEntries(data.items.map((it) => [it.product_id, it.rank]));
-      } else if (!state.batchBaseline[uid]) {
+      } else if (data.mode !== "cold_user_trend_only" && !state.batchBaseline[uid]) {
         const base = await apiGet(`/api/v1/hybrid/serve/${uid}?source_namespace=${encodeURIComponent(ns)}&mode=batch_only`);
         state.batchBaseline[uid] = Object.fromEntries(base.items.map((it) => [it.product_id, it.rank]));
       }
@@ -873,7 +897,9 @@
       if (tPill) {
         tPill.textContent = mode === "batch_only"
           ? "Mode: Batch + Graph Views Only"
-          : (data.trend_available ? `Speed Layer Active (${new Date(data.trend_window_end).toLocaleTimeString()})` : "Speed Layer: Idle");
+          : (data.mode === "cold_user_trend_only"
+            ? `Cold User Fallback (Trend-Only · ${new Date(data.trend_window_end).toLocaleTimeString()})`
+            : (data.trend_available ? `Speed Layer Active (${new Date(data.trend_window_end).toLocaleTimeString()})` : "Speed Layer: Idle"));
       }
 
       const liftedCount = mode === "hybrid"
@@ -1013,6 +1039,86 @@
     }
   }
 
+  async function refreshDlqInspector() {
+    const box = $("dlq-inspector-box");
+    const pill = $("dlq-count-pill");
+    if (!box) return;
+    try {
+      const data = await apiGet("/api/v1/stream/dlq?limit=8");
+      if (pill) pill.textContent = `${fmtNum(data.total_messages)} message(s)`;
+      if (!data.records?.length) {
+        box.innerHTML = `<span class="muted">DLQ topic <code>${esc(data.dlq_topic)}</code> is clean (0 quarantined records). Trigger <strong>Chaos Wave</strong> or <strong>Undo / Cancel</strong> to route poison payloads here.</span>`;
+        return;
+      }
+      box.innerHTML = `<table>
+        <thead><tr><th>Offset</th><th>Reason</th><th>Payload Preview</th></tr></thead>
+        <tbody>${data.records.map((r) => `<tr><td><code>p${r.partition}:${r.offset}</code></td><td><strong>${esc(r.reason)}</strong></td><td><code>${esc(r.payload.slice(0, 95))}</code></td></tr>`).join("")}</tbody>
+      </table>`;
+    } catch (err) {
+      if (pill) pill.textContent = "Unavailable";
+      box.innerHTML = `<span class="muted">${esc(err.message)}</span>`;
+    }
+  }
+
+  async function refreshLakehouseStatus() {
+    const box = $("lakehouse-status-box");
+    if (!box) return;
+    try {
+      const [tablesRes, maintRes] = await Promise.all([
+        apiGet("/api/v1/lakehouse/tables"),
+        apiGet("/api/v1/lakehouse/maintain").catch(() => null),
+      ]);
+      const btn = $("btn-lakehouse-maintain");
+      if (btn && maintRes) {
+        btn.disabled = Boolean(maintRes.running) || !maintRes.available;
+        btn.textContent = maintRes.running ? "⏳ Syncing & Compacting…" : "Sync & Compact Iceberg";
+      }
+      const rows = (tablesRes.tables || []).map((t) => {
+        const ops = (t.snapshots || []).slice(0, 3).map((s) => esc(s.operation)).join(" ← ");
+        return `<tr>
+          <td><code>${esc(t.table.split(".").pop())}</code></td>
+          <td>${t.exists ? fmtNum(t.total_records) : "—"}</td>
+          <td>${t.exists ? fmtNum(t.total_data_files) : "—"}</td>
+          <td>${ops || "<span class='muted'>not initialized</span>"}</td>
+        </tr>`;
+      }).join("");
+      const mLine = maintRes?.last_compact
+        ? `<p class="small-note" style="margin:0.45rem 0 0"><strong>Last Maintenance:</strong> synced +${fmtNum(maintRes.last_sync?.purchases_synced)} buys / -${fmtNum(maintRes.last_sync?.cancellations_applied)} cancels · files <strong>${fmtNum(maintRes.last_compact.before_data_files)} &rarr; ${fmtNum(maintRes.last_compact.after_data_files)}</strong></p>`
+        : (maintRes?.logs?.length ? `<p class="small-note muted" style="margin:0.45rem 0 0">${esc(maintRes.logs[maintRes.logs.length - 1])}</p>` : "");
+      box.innerHTML = `<table>
+        <thead><tr><th>Iceberg Table</th><th>Records</th><th>Data Files</th><th>Latest Ops</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>${mLine}`;
+    } catch (err) {
+      box.innerHTML = `<span class="muted">Lakehouse inspect error: ${esc(err.message)}</span>`;
+    }
+  }
+
+  async function triggerLakehouseMaintain() {
+    const box = $("lakehouse-status-box");
+    try {
+      await apiRequest("/api/v1/lakehouse/maintain", { method: "POST" });
+      await refreshLakehouseStatus();
+      if (!state.lakehouseTimer) {
+        state.lakehouseTimer = setInterval(async () => {
+          try {
+            const st = await apiGet("/api/v1/lakehouse/maintain");
+            await refreshLakehouseStatus();
+            if (!st.running) {
+              clearInterval(state.lakehouseTimer);
+              state.lakehouseTimer = null;
+            }
+          } catch {
+            clearInterval(state.lakehouseTimer);
+            state.lakehouseTimer = null;
+          }
+        }, 1200);
+      }
+    } catch (err) {
+      if (box) box.innerHTML = `<span class="muted">${esc(err.message)}</span>`;
+    }
+  }
+
   /* ---------------- INIT ---------------- */
 
   async function init() {
@@ -1033,7 +1139,14 @@
     $("shopper-id-input")?.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") $("btn-lookup-user")?.click();
     });
-    $("btn-cluster-refresh")?.addEventListener("click", refreshClusterStatus);
+    $("btn-cluster-refresh")?.addEventListener("click", () => {
+      refreshClusterStatus();
+      refreshDlqInspector();
+      refreshLakehouseStatus();
+    });
+    $("btn-dlq-refresh")?.addEventListener("click", refreshDlqInspector);
+    $("btn-lakehouse-refresh")?.addEventListener("click", refreshLakehouseStatus);
+    $("btn-lakehouse-maintain")?.addEventListener("click", triggerLakehouseMaintain);
     $("shopper-select").addEventListener("change", () => {
       state.activeUserId = Number($("shopper-select").value) || null;
       state.activeProductId = null;
@@ -1054,6 +1167,7 @@
     state.streamTimer = setInterval(() => {
       if ($("tab-streaming").classList.contains("active") && $("stream-autopoll").checked) {
         refreshStreaming();
+        refreshDlqInspector();
       }
     }, 5000);
 
@@ -1109,6 +1223,8 @@
       await refreshParallelBenchmark();
       await refreshWorkerFailover();
       await refreshClusterStatus();
+      await refreshDlqInspector();
+      await refreshLakehouseStatus();
       if (cat.sample_user_ids.length) serveHybridUser();
     } catch (err) {
       $("global-banner").textContent = `Control Room initialization warning: ${err.message}`;

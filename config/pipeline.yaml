@@ -18,6 +18,9 @@ storage:
     catalog: "lakehouse"
     namespace: "instacart"
     warehouse_subpath: "warehouse"
+    live_events_table: "live_events"
+    compact_min_input_files: 2
+    snapshot_retain_last: 5
 
 analytics:
   min_support: 100                 # Minimum prior purchases for Top Reordered leaderboard (full data)
@@ -65,10 +68,16 @@ models:
     reset_probability: 0.15
     max_iter: 10
   hybrid:
-    alpha: 0.5                     # Model (Unified GBT / ALS) weight
+    alpha: 0.5                     # Model (Unified Stage-2 / ALS) weight
     beta: 0.2                      # Graph / PageRank weight
     gamma: 0.3                     # Real-time Trend weight
     output_top_k: 20
+    ablation_weights:
+      - {label: "pure_model", alpha: 1.0, beta: 0.0, gamma: 0.0}
+      - {label: "model_graph", alpha: 0.7, beta: 0.3, gamma: 0.0}
+      - {label: "balanced_default", alpha: 0.5, beta: 0.2, gamma: 0.3}
+      - {label: "trend_heavy", alpha: 0.2, beta: 0.2, gamma: 0.6}
+      - {label: "pure_trend", alpha: 0.0, beta: 0.0, gamma: 1.0}
 
 # 3. Streaming & Replay Knobs
 streaming:

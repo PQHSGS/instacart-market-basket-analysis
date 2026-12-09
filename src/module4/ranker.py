@@ -23,6 +23,8 @@ UNIFIED_FEATURE_COLS: tuple[str, ...] = (
     "f_cycle_alignment",
     "f_recent_streak",
     "f_item_reorder_prior",
+    "f_user_avg_basket",
+    "f_user_reorder_ratio",
 )
 
 
@@ -192,6 +194,25 @@ def _normalize_pagerank(graph_metrics):
     )
 
 
+def _compute_user_behavior_priors(prior_df):
+    """Compute leak-free user basket size and reorder propensity directly from an order slice."""
+    from pyspark.sql import functions as F
+
+    return (
+        prior_df.groupBy("user_id")
+        .agg(
+            F.countDistinct("order_id").cast("double").alias("_u_orders"),
+            F.count("*").cast("double").alias("_u_purchases"),
+            F.avg(F.col("reordered").cast("double")).alias("f_user_reorder_ratio"),
+        )
+        .withColumn(
+            "f_user_avg_basket",
+            F.when(F.col("_u_orders") > 0.0, F.col("_u_purchases") / F.col("_u_orders")).otherwise(F.lit(0.0)),
+        )
+        .select("user_id", "f_user_avg_basket", "f_user_reorder_ratio")
+    )
+
+
 def _assemble_stage1_features(
     *,
     history_prior,
@@ -202,6 +223,7 @@ def _assemble_stage1_features(
     popular_products,
     cfg: RankerConfig,
     evaluation_k: int,
+    user_priors,
     precomputed_als_top=None,
 ):
     from pyspark import StorageLevel
@@ -270,6 +292,7 @@ def _assemble_stage1_features(
             .join(als_feats, ["user_id", "product_id"], "left")
             .join(graph_feats, ["user_id", "product_id"], "left")
             .join(F.broadcast(item_priors), "product_id", "left")
+            .join(user_priors, "user_id", "left")
         )
         if pr_feats is not None:
             featured = featured.join(F.broadcast(pr_feats), "product_id", "left")
@@ -337,6 +360,8 @@ def fit_and_score_unified_ranker(
     ranker_config: RankerConfig | None = None,
     full_interactions=None,
     precomputed_als_top=None,
+    user_features,
+    user_features_snapshot_id: int | None = None,
 ) -> dict[str, Any]:
     """Fit vectorized Stage-2 Spark MLlib LogisticRegression on prior holdout, then infer across all users."""
     from pyspark import StorageLevel
@@ -390,6 +415,7 @@ def fit_and_score_unified_ranker(
             )
             owned_caches.append(hold_graph_metrics)
 
+        hold_user_priors = _compute_user_behavior_priors(split["training"])
         hold_features = _assemble_stage1_features(
             history_prior=split["training"],
             als_model=hold_als_model,
@@ -399,6 +425,7 @@ def fit_and_score_unified_ranker(
             popular_products=hold_pop,
             cfg=cfg,
             evaluation_k=evaluation_k,
+            user_priors=hold_user_priors,
         )
         owned_caches.append(hold_features)
 
@@ -469,7 +496,7 @@ def fit_and_score_unified_ranker(
             if factors is not None:
                 factors.unpersist(blocking=False)
 
-        # Step 3: Build identical Stage-1 + 8-feature vector across ALL prior users and infer cleanly
+        # Step 3: Build identical Stage-1 + 10-feature vector across ALL prior users and infer cleanly
         full_edges = graph_edges
         if full_edges is None:
             full_edges = stage_parquet(
@@ -498,6 +525,11 @@ def fit_and_score_unified_ranker(
         full_pop = popularity_products(full_interactions, 2 * evaluation_k).persist(StorageLevel.MEMORY_AND_DISK)
         owned_caches.append(full_pop)
 
+        store_priors = user_features.select(
+            "user_id",
+            F.col("avg_basket_size").cast("double").alias("f_user_avg_basket"),
+            F.col("reorder_rate").cast("double").alias("f_user_reorder_ratio"),
+        )
         full_features = _assemble_stage1_features(
             history_prior=full_prior,
             als_model=final_als_model,
@@ -507,6 +539,7 @@ def fit_and_score_unified_ranker(
             popular_products=full_pop,
             cfg=cfg,
             evaluation_k=evaluation_k,
+            user_priors=store_priors,
             precomputed_als_top=precomputed_als_top,
         )
         owned_caches.append(full_features)
@@ -528,6 +561,8 @@ def fit_and_score_unified_ranker(
                 "holdout_stage1_recall": round(stage1_recall, 6),
                 "holdout_roc_auc": round(holdout_auc, 6) if holdout_auc is not None else None,
                 "auc_evaluation_scope": "out_of_sample_user_fold",
+                "feature_store_source": "iceberg:user_features",
+                "user_features_snapshot_id": user_features_snapshot_id,
                 "logreg_params": {
                     "max_iter": cfg.max_iter,
                     "reg_param": cfg.reg_param,

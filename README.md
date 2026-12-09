@@ -32,14 +32,14 @@ flowchart LR
 | Module | Responsibility |
 |---|---|
 | **1 — Ingestion and storage** | Validate and clean six related source tables, generate sorted replay events, commit ACID Apache Iceberg tables (`lakehouse.instacart.*`) on HDFS, and publish keyed purchase events to Kafka. |
-| **2 — Batch analytics** | Compute prior-history product, department, user and time-pattern analytics; publish MongoDB metrics and descriptive HDFS user features; verify Spark join, partition-pruning, and executor scaling. |
-| **3 — Speed layer** | Validate and deduplicate Kafka events within watermarked RocksDB state, quarantine poison events to Kafka DLQ (`instacart.events.dlq`), aggregate finalized sliding event-time trends, and publish immutable SHA-256 trend bundles. |
-| **4A — ALS & Unified Ranker** | Fit implicit-feedback ALS (`strength_log`) from prior interactions, unite candidates (`History ∪ ALS ∪ 1-Hop Graph ∪ Popularity`), and train a leakage-free Spark MLlib LogisticRegression ranker (`unified_logreg`) with component attributions. |
+| **2 — Batch analytics** | Compute prior-history product, department, user and time-pattern analytics; publish MongoDB metrics and Iceberg `lakehouse.instacart.user_features`; verify Spark join, partition-pruning, and executor scaling. |
+| **3 — Speed layer** | Validate and deduplicate Kafka `"purchase"` / `"cancel"` events within watermarked RocksDB state (`+1` / `-1` floored at `0`), quarantine poison events to Kafka DLQ (`instacart.events.dlq`), sync/compact Iceberg `live_events` (`Append -> MERGE DELETE -> rewrite_data_files`), and publish immutable SHA-256 trend bundles. |
+| **4A — ALS & Unified Ranker** | Fit implicit-feedback ALS (`strength_log`) from prior interactions, unite candidates (`History ∪ ALS ∪ 1-Hop Graph ∪ Popularity`), consume Iceberg `user_features` into a 10-feature vectorized Spark MLlib LogisticRegression ranker (`unified_logreg`), and run a 5-arm Hybrid weight sensitivity sweep. |
 | **4B — Product graph** | Build prior-basket co-purchase relationships, weighted degree, GraphFrames PageRank, and Top-8 `top_neighbors` per vertex while retaining isolated catalog products. |
-| **4C — Hybrid** | Read ready batch generations and eligible immutable trend bundles at an explicit cutoff, rank candidates on demand, and promote versioned snapshots in MongoDB. |
-| **4D — API & Web Control Room** | Expose bounded read/trigger APIs and serve the self-contained 3-workspace HTML/CSS/JS Control Room at `/` (1. Batch Storage & Engine Race, 2. Streaming Peak Stress & Live Cluster, 3. Lambda Serving & Distributed Graph). |
+| **4C — Hybrid** | Read ready batch generations and eligible immutable trend bundles at an explicit cutoff, rank warm and cold-start (`cold_user_trend_only`) candidates on demand, and promote versioned snapshots in MongoDB. |
+| **4D — API & Web Control Room** | Expose bounded read/trigger/DLQ/Iceberg endpoints and serve the self-contained 3-workspace HTML/CSS/JS Control Room at `/`. |
 
-Module 2's user features are descriptive; they do not feed Hybrid ranking.
+Module 2 commits `lakehouse.instacart.user_features` to Apache Iceberg; Module 4's Stage-2 ranker consumes those user behavior priors during full inference while computing matching features solely on `split["training"]` during holdout fit to preserve strict leak-free evaluation.
 Module 3 also writes mutable `realtime_trending` rows. Hybrid and the trends
 API consume the separate immutable `realtime_trending_windows` bundles, whose
 publication must be explicitly enabled.

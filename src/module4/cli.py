@@ -29,7 +29,7 @@ from ..common.runtime import (
 from ..common.spark import clear_job_group, spark_conf_summary, stage_parquet, stop_spark_safely
 from .als_pipeline import run_als
 from .config import Config, session
-from .data import enrich_prior, read_inputs, validate_inputs, validate_source_receipts
+from .data import enrich_prior, read_inputs, read_user_features, validate_inputs, validate_source_receipts
 from .graph_pipeline import run_graph
 from .sink_mongo import (
     publication_lock,
@@ -275,11 +275,14 @@ def main(argv=None):
             if args.command in {"als", "all"}:
                 current_stage = "als_training_and_evaluation"
                 stage_started = time.perf_counter()
+                user_features, user_features_snapshot_id = read_user_features(spark, config)
                 als_result = run_als(
                     spark, tables, prior, config, run_id, model_version, source_receipt, code_hash,
                     output, args.pilot_users, args.max_trials,
                     graph_edges=graph_result.get("edges") if graph_result else None,
                     graph_metrics=graph_result.get("metrics") if graph_result else None,
+                    user_features=user_features,
+                    user_features_snapshot_id=user_features_snapshot_id,
                 )
                 report["als"] = {k: v for k, v in als_result.items() if k != "recommendations"}
                 report["stages"]["als_compute"] = "passed"

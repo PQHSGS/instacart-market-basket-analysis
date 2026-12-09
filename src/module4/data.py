@@ -32,6 +32,17 @@ def read_inputs(spark, config):
     return tables
 
 
+def read_user_features(spark, config):
+    """Read Module 2's committed Iceberg user_features table and snapshot provenance."""
+    table_fqn = config.table("user_features")
+    frame = spark.table(table_fqn)
+    _require_input_columns(frame.columns, {"user_id", "avg_basket_size", "reorder_rate"}, "user_features")
+    snaps = read_iceberg_snapshots(spark, table_fqn, limit=1)
+    if not snaps:
+        raise ValueError(f"user_features: missing committed Iceberg snapshot for {table_fqn}")
+    return frame.select("user_id", "avg_basket_size", "reorder_rate"), snaps[0]["snapshot_id"]
+
+
 def _no_rows(df, message: str) -> None:
     if df.limit(1).count() != 0:
         raise ValueError(message)

@@ -28,6 +28,7 @@ KAFKA_EVENT_SCHEMA = StructType(
         StructField("event_time_epoch_ms", LongType()),
         StructField("event_time_iso", StringType()),
         StructField("ingestion_time_epoch_ms", LongType()),
+        StructField("event_type", StringType()),
     ]
 )
 
@@ -45,6 +46,10 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
     parsed = parsed.withColumn("event_time", F.timestamp_millis(bounded_epoch_ms))
     parsed = parsed.withColumn(
         "_event_time_iso", F.expr("try_cast(event_time_iso as timestamp)")
+    )
+    parsed = parsed.withColumn(
+        "event_type",
+        F.coalesce(F.lower(F.trim(F.col("event_type"))), F.lit("purchase")),
     )
 
     reasons = [
@@ -83,6 +88,7 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
             | (F.col("ingestion_time_epoch_ms") <= 0),
             "ingestion_time_epoch_ms",
         ),
+        F.when(~F.col("event_type").isin("purchase", "cancel"), "event_type"),
     ]
     invalid_reason = F.concat_ws(",", *reasons)
     return (

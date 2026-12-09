@@ -24,6 +24,7 @@ TABLES = {
     "products": "products",
     "aisles": "aisles",
     "departments": "departments",
+    "user_features": "user_features",
 }
 
 

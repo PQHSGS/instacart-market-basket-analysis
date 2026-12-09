@@ -13,7 +13,7 @@ import threading
 import time
 from typing import Any
 
-from .cluster_http import docker_api_request
+from .cluster_http import docker_api_request, query_spark_master_json
 
 MEMORY_LIMIT_MIB = 2048
 _PANDAS_LIMIT_BYTES = MEMORY_LIMIT_MIB * 1024 * 1024
@@ -187,9 +187,15 @@ class _EngineState:
 class ParallelBenchmarkRunner:
     """Execute Pandas (2 GiB) and Spark (2 GiB) concurrently on the exact same 32.4M-row join+groupby."""
 
-    def __init__(self, app_root: Path, spark_master: str = "local[2]") -> None:
+    def __init__(
+        self,
+        app_root: Path,
+        spark_master: str = "local[2]",
+        spark_master_ui_url: str | None = None,
+    ) -> None:
         self._app_root = app_root
         self._spark_master = spark_master
+        self._spark_master_ui_url = spark_master_ui_url
         self._lock = threading.Lock()
         self._pandas = _EngineState()
         self._spark = _EngineState()
@@ -237,6 +243,14 @@ class ParallelBenchmarkRunner:
                 f"Full cleaned Parquet files not found under {self._app_root / 'data' / 'clean'}."
             )
         worker_ids = _worker_container_ids() if str(self._spark_master).startswith("spark://") else []
+        if str(self._spark_master).startswith("spark://") and self._spark_master_ui_url:
+            payload = query_spark_master_json(self._spark_master_ui_url)
+            if payload is not None:
+                alive_workers = [w for w in (payload.get("workers") or []) if w.get("state") == "ALIVE"]
+                if len(alive_workers) < 2:
+                    raise RuntimeError(
+                        f"Expected >=2 ALIVE Spark workers before benchmark launch, found {len(alive_workers)}."
+                    )
         worker_baseline_mib = _worker_anon_rss_mib(worker_ids) if worker_ids else 0.0
         with self._lock:
             if self._pandas.status == "running" or self._spark.status == "running":

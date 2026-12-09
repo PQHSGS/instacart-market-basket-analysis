@@ -747,30 +747,6 @@ prior-only source provenance or make a quality evaluation leakage-safe; the
 ordinary event feed can include both prior and train events. See the
 [Module 4C contract](module4-plan.md#module4c-spec).
 
-## Module 4C controlled streaming demo
-
-The original C8B report and procedure are absent. The existing
-`scripts/experiments/module4c_streaming_demo.py` harness implements a bounded
-synthetic experiment, not a production or full-data workflow. Inspect its
-`--help` and the remaining [curated receipt](assets/c8b-receipt.json)
-before planning an isolated run; the receipt is not a complete reproduction log. It
-requires the pinned Kafka 3.7.0, MongoDB 7.0.16, and `instacart-spark:3.5.5`
-images to be present locally and refuses to pull or build them. It creates an
-internal task-labeled network, a temporary KRaft broker, tmpfs-only MongoDB,
-and a unique database; it publishes no ports, mounts no project volumes, and
-does not connect to the default Compose project. The repository bind mount is
-read-only; only that run's unique `results/module4c-streaming-demo/<run-id>/`
-directory is writable.
-
-The cleanup verifier inspects exact task/run labels, container mounts, network,
-and the Kafka image's anonymous volumes before removing run-owned resources.
-If cleanup fails, inspect the run's `docker-cleanup.json` and listed IDs; do
-not use a global prune or remove shared/named volumes. The historical C8B
-report predates the anonymous-volume correction, so its cleanup flag is not
-proof that those volumes were removed. The curated receipt preserves that
-limitation. Original command logs and full historical observations are not
-available here; do not infer a new successful run from the harness or receipt.
-
 ## Build context and image safety
 
 The root `.dockerignore` excludes every path by default, then admits the

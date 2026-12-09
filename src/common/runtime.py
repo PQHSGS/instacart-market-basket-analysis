@@ -357,9 +357,8 @@ def record_mapping(row: Any, field: str) -> Mapping[str, Any]:
     """Return a row as a mapping, accepting a Spark Row as well."""
     if isinstance(row, Mapping):
         return row
-    as_dict = getattr(row, "asDict", None)
-    if callable(as_dict):
-        result = as_dict(recursive=True)
+    if type(row).__name__ == "Row":
+        result = row.asDict(recursive=True)
         if isinstance(result, Mapping):
             return result
     raise ValueError(f"{field} returned a non-record row")

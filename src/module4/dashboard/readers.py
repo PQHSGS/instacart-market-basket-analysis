@@ -985,7 +985,7 @@ def serve_live_hybrid_inspector(
     except Exception as exc:
         raise DatabaseReadFailure("failed to query user recommendations") from exc
 
-    if not model_rows:
+    if not model_rows and mode == "batch_only":
         raise SnapshotNotFound(f"Shopper #{user_id} was not found in the active recommendation index.")
 
     trend_snapshot = TrendSnapshot(available=False, rows=(), unavailable_reason="batch_only_mode")
@@ -1005,6 +1005,11 @@ def serve_live_hybrid_inspector(
                 trend_snapshot = trend_res.trend_snapshot
         except TrendSnapshotIndexUnavailable:
             trend_snapshot = TrendSnapshot(available=False, rows=(), unavailable_reason="trend_index_not_ready")
+
+    if not model_rows and not (trend_available and trend_snapshot.rows):
+        raise SnapshotNotFound(
+            f"Shopper #{user_id} has no active batch profile and no live trend window is available."
+        )
 
     model_meta = {int(r["product_id"]): r for r in model_rows}
     trend_scores = {int(r.product_id): float(r.trend_score) for r in trend_snapshot.rows}

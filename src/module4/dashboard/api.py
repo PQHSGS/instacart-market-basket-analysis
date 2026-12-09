@@ -41,6 +41,7 @@ from .evidence import (
     read_evidence,
     read_orders_distribution,
 )
+from .lakehouse import LakehouseMaintainRunner, read_lakehouse_tables_status
 from .parallel_benchmark import ParallelBenchmarkRunner
 from .worker_recovery import WorkerRecoveryRunner
 from .readers import (
@@ -67,11 +68,14 @@ from .schemas import (
     ClusterStatusResponse,
     ControlRoomBenchmarksResponse,
     ControlRoomCatalogResponse,
+    DlqInspectResponse,
     EvidenceRegistryResponse,
     EvidenceResponse,
     GraphNeighborsResponse,
     HealthResponse,
     HybridServeResponse,
+    LakehouseMaintainResponse,
+    LakehouseTablesResponse,
     ParallelBenchmarkResponse,
     StreamingMetricsResponse,
     StreamTriggerRequest,
@@ -122,9 +126,16 @@ def create_app(
         app.state.parallel_benchmark_runner = ParallelBenchmarkRunner(
             app.state.api_config.application_root,
             spark_master=app.state.api_config.spark_master,
+            spark_master_ui_url=app.state.api_config.spark_master_ui_url,
         )
         app.state.worker_recovery_runner = WorkerRecoveryRunner(
             spark_master_ui_url=app.state.api_config.spark_master_ui_url,
+        )
+        app.state.lakehouse_maintain_runner = LakehouseMaintainRunner(
+            spark_master=app.state.api_config.spark_master,
+            spark_master_ui_url=app.state.api_config.spark_master_ui_url,
+            kafka_bootstrap=app.state.api_config.kafka_bootstrap_servers,
+            kafka_topic=app.state.api_config.kafka_topic,
         )
         if database is not None:
             app.state.database = database
@@ -425,13 +436,16 @@ def create_app(
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
-    def _dispatch_kafka_events(
-        request: Request,
-        *,
-        scenario: str,
-        count: int,
-        focus_product_id: int | None = None,
-    ) -> dict[str, Any] | JSONResponse:
+    @app.post(
+        "/api/v1/stream/trigger",
+        response_model=StreamTriggerResponse,
+        responses={503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def trigger_kafka_scenario(request: Request, payload: StreamTriggerRequest) -> dict[str, Any] | JSONResponse:
+        scenario = payload.scenario
+        count = payload.count
+        focus_product_id = payload.focus_product_id
         settings: ApiConfig = request.app.state.api_config
         if not settings.kafka_bootstrap_servers:
             return _error(
@@ -536,7 +550,73 @@ def create_app(
         poison_count = 0
         events: list[dict[str, Any]] = []
         batch_tag = uuid.uuid4().hex[:8]
-        if scenario == "feed_replay":
+        if scenario == "cancellation_undo":
+            target_pid, target_aisle, target_dept = focus_tuple or catalog[0]
+            buy_count = max(1, (count - 1) // 2)
+            cancel_count = max(1, count - 1 - buy_count)
+            for idx in range(buy_count):
+                buy_dt = now_utc - timedelta(seconds=31 + (idx % 10))
+                buy_order = 9_100_000 + idx
+                buy_user = cohort_users[idx % len(cohort_users)]
+                events.append(
+                    {
+                        "event_id": f"cu-buy-{batch_tag}-{idx}",
+                        "event_type": "purchase",
+                        "order_id": buy_order,
+                        "user_id": buy_user,
+                        "product_id": target_pid,
+                        "add_to_cart_order": 1,
+                        "reordered": True,
+                        "aisle_id": target_aisle,
+                        "department_id": target_dept,
+                        "order_dow": buy_dt.weekday(),
+                        "order_hour_of_day": buy_dt.hour,
+                        "event_time_epoch_ms": int(buy_dt.timestamp() * 1000),
+                        "event_time_iso": buy_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+                        "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
+                    }
+                )
+                if idx < cancel_count:
+                    cancel_dt = now_utc - timedelta(seconds=idx % 3)
+                    events.append(
+                        {
+                            "event_id": f"cu-cancel-{batch_tag}-{idx}",
+                            "event_type": "cancel",
+                            "order_id": buy_order,
+                            "user_id": buy_user,
+                            "product_id": target_pid,
+                            "add_to_cart_order": 1,
+                            "reordered": True,
+                            "aisle_id": target_aisle,
+                            "department_id": target_dept,
+                            "order_dow": cancel_dt.weekday(),
+                            "order_hour_of_day": cancel_dt.hour,
+                            "event_time_epoch_ms": int(cancel_dt.timestamp() * 1000),
+                            "event_time_iso": cancel_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+                            "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
+                        }
+                    )
+            poison_dt = now_utc - timedelta(seconds=2)
+            events.append(
+                {
+                    "event_id": f"cu-poison-{batch_tag}",
+                    "event_type": "invalid_action",
+                    "order_id": 9_199_999,
+                    "user_id": cohort_users[0],
+                    "product_id": target_pid,
+                    "add_to_cart_order": 1,
+                    "reordered": False,
+                    "aisle_id": target_aisle,
+                    "department_id": target_dept,
+                    "order_dow": poison_dt.weekday(),
+                    "order_hour_of_day": poison_dt.hour,
+                    "event_time_epoch_ms": int(poison_dt.timestamp() * 1000),
+                    "event_time_iso": poison_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+                    "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
+                }
+            )
+            poison_count += 1
+        elif scenario == "feed_replay":
             feed_path = settings.application_root / "data" / "synthesized" / "latest" / "events.parquet"
             if not feed_path.is_file():
                 return _error(
@@ -733,19 +813,126 @@ def create_app(
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
-    @app.post(
-        "/api/v1/stream/trigger",
-        response_model=StreamTriggerResponse,
+    def _cluster_conflict(request: Request, action: str, exclude: str) -> JSONResponse | None:
+        active = []
+        if exclude != "benchmark" and request.app.state.parallel_benchmark_runner.snapshot().get("running"):
+            active.append("Spark vs Pandas benchmark")
+        if exclude != "failover" and request.app.state.worker_recovery_runner.snapshot().get("running"):
+            active.append("worker failover recovery")
+        if exclude != "lakehouse" and request.app.state.lakehouse_maintain_runner.snapshot().get("running"):
+            active.append("Iceberg Lakehouse sync/compaction")
+        if active:
+            return _error(request, 409, "cluster_busy", f"Cannot launch {action} while {', '.join(active)} is running.")
+        return None
+
+    @app.get(
+        "/api/v1/stream/dlq",
+        response_model=DlqInspectResponse,
         responses={503: {"model": ErrorEnvelope}},
         tags=["control-room"],
     )
-    def trigger_kafka_scenario(request: Request, payload: StreamTriggerRequest) -> dict[str, Any] | JSONResponse:
-        return _dispatch_kafka_events(
-            request,
-            scenario=payload.scenario,
-            count=payload.count,
-            focus_product_id=payload.focus_product_id,
+    def inspect_kafka_dlq(request: Request, limit: int = Query(10, ge=1, le=50)) -> dict[str, Any] | JSONResponse:
+        settings: ApiConfig = request.app.state.api_config
+        if not settings.kafka_bootstrap_servers:
+            return _error(
+                request,
+                503,
+                "streaming_dlq_unavailable",
+                "Kafka bootstrap servers are not configured in this deployment.",
+            )
+        from kafka import KafkaConsumer, TopicPartition
+
+        servers = [s.strip() for s in settings.kafka_bootstrap_servers.split(",") if s.strip()]
+        consumer = KafkaConsumer(
+            bootstrap_servers=servers,
+            group_id=None,
+            enable_auto_commit=False,
+            consumer_timeout_ms=1000,
         )
+        records: list[dict[str, Any]] = []
+        total_messages = 0
+        try:
+            partitions = consumer.partitions_for_topic(settings.kafka_dlq_topic)
+            if partitions:
+                tps = [TopicPartition(settings.kafka_dlq_topic, p) for p in sorted(partitions)]
+                consumer.assign(tps)
+                beg = consumer.beginning_offsets(tps)
+                end = consumer.end_offsets(tps)
+                total_messages = sum(max(0, end[tp] - beg[tp]) for tp in tps)
+                for tp in tps:
+                    start_off = max(beg[tp], end[tp] - limit)
+                    if end[tp] > start_off:
+                        consumer.seek(tp, start_off)
+                        for msg in consumer:
+                            if msg.offset >= end[tp]:
+                                break
+                            try:
+                                item = json.loads(msg.value.decode("utf-8", errors="replace"))
+                            except Exception:
+                                item = {}
+                            if isinstance(item, dict):
+                                records.append(
+                                    {
+                                        "topic": str(item.get("topic") or settings.kafka_topic),
+                                        "partition": int(item.get("partition") if item.get("partition") is not None else msg.partition),
+                                        "offset": int(item.get("offset") if item.get("offset") is not None else msg.offset),
+                                        "reason": str(item.get("reason") or "invalid_payload"),
+                                        "payload": str(item.get("payload") or "")[:200],
+                                        "quarantined_at_utc": item.get("quarantined_at_utc"),
+                                    }
+                                )
+                            if msg.offset + 1 >= end[tp]:
+                                break
+        except Exception:
+            return _error(request, 503, "streaming_dlq_unavailable", "Kafka DLQ topic could not be read.")
+        finally:
+            consumer.close()
+
+        records.sort(key=lambda r: (str(r.get("quarantined_at_utc") or ""), r["offset"]), reverse=True)
+        return {
+            "dlq_topic": settings.kafka_dlq_topic,
+            "total_messages": total_messages,
+            "records": records[:limit],
+            "observed_at": datetime.now(timezone.utc),
+        }
+
+    @app.get(
+        "/api/v1/lakehouse/tables",
+        response_model=LakehouseTablesResponse,
+        tags=["control-room"],
+    )
+    def lakehouse_tables_status(request: Request) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        result = read_lakehouse_tables_status(webhdfs_url=settings.webhdfs_url)
+        result["observed_at"] = datetime.now(timezone.utc)
+        return result
+
+    @app.get(
+        "/api/v1/lakehouse/maintain",
+        response_model=LakehouseMaintainResponse,
+        tags=["control-room"],
+    )
+    def lakehouse_maintain_status(request: Request) -> dict[str, Any]:
+        snapshot = request.app.state.lakehouse_maintain_runner.snapshot()
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
+
+    @app.post(
+        "/api/v1/lakehouse/maintain",
+        response_model=LakehouseMaintainResponse,
+        responses={409: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def trigger_lakehouse_maintain(request: Request) -> dict[str, Any] | JSONResponse:
+        conflict = _cluster_conflict(request, "Iceberg Lakehouse sync/compaction", exclude="lakehouse")
+        if conflict is not None:
+            return conflict
+        try:
+            snapshot = request.app.state.lakehouse_maintain_runner.start()
+        except RuntimeError as exc:
+            return _error(request, 503, "lakehouse_maintain_unavailable", str(exc))
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
 
     @app.get(
         "/api/v1/benchmark/parallel",
@@ -760,10 +947,13 @@ def create_app(
     @app.post(
         "/api/v1/benchmark/parallel",
         response_model=ParallelBenchmarkResponse,
-        responses={503: {"model": ErrorEnvelope}},
+        responses={409: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["control-room"],
     )
-    def start_parallel_benchmark(request: Request) -> dict[str, Any]:
+    def start_parallel_benchmark(request: Request) -> dict[str, Any] | JSONResponse:
+        conflict = _cluster_conflict(request, "Spark vs Pandas benchmark", exclude="benchmark")
+        if conflict is not None:
+            return conflict
         try:
             snapshot = request.app.state.parallel_benchmark_runner.start()
         except FileNotFoundError:
@@ -773,6 +963,8 @@ def create_app(
                 "dataset_unavailable",
                 "Full cleaned Parquet dataset is not mounted in this environment.",
             )
+        except RuntimeError as exc:
+            return _error(request, 503, "cluster_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
         return snapshot
 
@@ -789,10 +981,13 @@ def create_app(
     @app.post(
         "/api/v1/cluster/worker-failover",
         response_model=WorkerFailoverResponse,
-        responses={503: {"model": ErrorEnvelope}},
+        responses={409: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["control-room"],
     )
     def trigger_worker_failover(request: Request) -> dict[str, Any] | JSONResponse:
+        conflict = _cluster_conflict(request, "worker failover recovery", exclude="failover")
+        if conflict is not None:
+            return conflict
         try:
             snapshot = request.app.state.worker_recovery_runner.start()
         except RuntimeError as exc:

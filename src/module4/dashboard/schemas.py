@@ -309,7 +309,7 @@ class HybridServeResponse(StrictResponse):
 
 
 class StreamTriggerRequest(StrictResponse):
-    scenario: Literal["normal", "peak_hour_rush", "out_of_order_late", "feed_replay"] = "peak_hour_rush"
+    scenario: Literal["normal", "peak_hour_rush", "out_of_order_late", "cancellation_undo", "feed_replay"] = "peak_hour_rush"
     count: StrictInt = Field(default=600, ge=50, le=3000)
     focus_product_id: StrictInt | None = Field(default=None, gt=0)
 
@@ -374,5 +374,49 @@ class WorkerFailoverResponse(StrictResponse):
     workers_current: StrictInt = Field(ge=0)
     cores_before: StrictInt = Field(ge=0)
     cores_current: StrictInt = Field(ge=0)
+    logs: list[StrictStr]
+    observed_at: datetime
+
+
+class DlqRecord(StrictResponse):
+    topic: StrictStr
+    partition: StrictInt = Field(ge=0)
+    offset: StrictInt = Field(ge=0)
+    reason: StrictStr
+    payload: StrictStr
+    quarantined_at_utc: StrictStr | None = None
+
+
+class DlqInspectResponse(StrictResponse):
+    dlq_topic: StrictStr
+    total_messages: StrictInt = Field(ge=0)
+    records: list[DlqRecord]
+    observed_at: datetime
+
+
+class LakehouseTableStatus(StrictResponse):
+    table: StrictStr
+    exists: StrictBool
+    current_snapshot_id: StrictInt | None
+    total_records: StrictInt = Field(ge=0)
+    total_data_files: StrictInt = Field(ge=0)
+    snapshots: list[dict[str, Any]]
+
+
+class LakehouseTablesResponse(StrictResponse):
+    catalog: StrictStr
+    namespace: StrictStr
+    live_webhdfs: StrictBool
+    tables: list[LakehouseTableStatus]
+    observed_at: datetime
+
+
+class LakehouseMaintainResponse(StrictResponse):
+    available: StrictBool
+    running: StrictBool
+    status: Literal["idle", "running", "completed", "failed", "unavailable"]
+    elapsed_seconds: FiniteFloat = Field(ge=0)
+    last_sync: dict[str, Any] | None = None
+    last_compact: dict[str, Any] | None = None
     logs: list[StrictStr]
     observed_at: datetime

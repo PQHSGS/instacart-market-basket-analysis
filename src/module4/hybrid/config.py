@@ -64,7 +64,7 @@ class HybridRankingConfig:
     ) -> "HybridRankingConfig":
         cfg_path = Path(path) if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
         hybrid_cfg = config_section(read_yaml_mapping(cfg_path), "models", "hybrid")
-        allowed = {"alpha", "beta", "gamma", "output_top_k"}
+        allowed = {"alpha", "beta", "gamma", "output_top_k", "ablation_weights"}
         if set(hybrid_cfg) - allowed:
             raise ValueError("models.hybrid contains unsupported settings")
         defaults = cls()
@@ -87,6 +87,32 @@ class HybridRankingConfig:
             ),
         }
         return cls(**values)
+
+
+def load_ablation_weights(path: Any = None) -> tuple[dict[str, Any], ...]:
+    """Load validated hybrid sensitivity weight arms from config/pipeline.yaml."""
+    cfg_path = Path(path) if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
+    hybrid_cfg = config_section(read_yaml_mapping(cfg_path), "models", "hybrid")
+    raw_arms = hybrid_cfg.get("ablation_weights")
+    if not isinstance(raw_arms, list) or not raw_arms:
+        raise ValueError("models.hybrid.ablation_weights must be a non-empty list")
+    arms = []
+    seen_labels: set[str] = set()
+    for idx, entry in enumerate(raw_arms):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"models.hybrid.ablation_weights[{idx}] must be a mapping")
+        label = nonempty_str(entry.get("label"), f"models.hybrid.ablation_weights[{idx}].label")
+        if label in seen_labels:
+            raise ValueError(f"duplicate ablation weight label: {label!r}")
+        seen_labels.add(label)
+        cfg = HybridRankingConfig(
+            alpha=finite_number(entry.get("alpha"), f"{label}.alpha"),
+            beta=finite_number(entry.get("beta"), f"{label}.beta"),
+            gamma=finite_number(entry.get("gamma"), f"{label}.gamma"),
+            output_top_k=positive_int(hybrid_cfg.get("output_top_k", 20), "models.hybrid.output_top_k"),
+        )
+        arms.append({"label": label, "alpha": cfg.alpha, "beta": cfg.beta, "gamma": cfg.gamma})
+    return tuple(arms)
 
 
 @dataclass(frozen=True, slots=True)
