@@ -39,6 +39,7 @@ $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($remote))
 ```
 
 **Why this exact form:**
+- Never run inline double-quoted PowerShell strings containing Linux redirections (`2>/dev/null`) or `$()` through `gh codespace ssh -- "..."`; PowerShell parses them locally before SSH invokes Bash.
 - Writing `/tmp/cs.sh` prevents `docker compose exec -T` or `docker compose run` from draining `base64 -d | bash` stdin and silently skipping trailing lines.
 - Single-quoting `('echo {0} ...' -f $b64)` stops PowerShell from expanding `$()` inside the remote string.
 - Omitting extra `-o ...` OpenSSH flags after `--` avoids relay `Connection to UNKNOWN port -1` errors in `gh codespace ssh`.
@@ -63,8 +64,8 @@ tmux new-session -d -s build 'cd /workspaces/instacart-market-basket-analysis &&
 
 - Before full `33.8M`-row synthesis or HDFS staging, inspect `nproc`, `free -h`, and `df -h /workspaces` (typical Codespace: `4 vCPU`, `15 GiB RAM`, `0 swap`, `32 GB` disk).
 - Verify all 6 curated files in `data/clean/*.parquet` (`orders`, `order_products__prior`, `order_products__train`, `products`, `aisles`, `departments`) pass PyArrow metadata checks, then purge any stale/corrupted `data/synthesized/latest`, Docker root-owned `results/module*/live` (`sudo rm -rf results/module2/live results/module4/live`), and temporary `.tar.gz` archives.
-- Keep local workspace tests that skip on missing Windows `pyspark` (such as `tests/test_module2_cli.py`) verified inside `spark-master` when changing Spark/Module 2/Module 4 boundaries:
+- Keep local workspace tests that skip on missing Windows `pyspark` (Spark/Iceberg/ranking/API container paths) verified inside `spark-master` whenever batch, streaming, schema, or ranking boundaries change:
   ```bash
-  docker compose exec -T spark-master python3 -m pytest -q /workspace/tests/test_module2_cli.py
+  docker compose exec -T spark-master python3 -m pytest -q /workspace/tests/<suite>.py
   ```
 - Remote interactive agent CLIs live at `~/.local/bin/agy` and `~/.opencode/bin/opencode`. Avoid heavy concurrent jobs inside the Codespace while Spark batch/streaming containers are active.
