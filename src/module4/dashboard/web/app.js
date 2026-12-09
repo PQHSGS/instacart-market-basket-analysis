@@ -250,7 +250,7 @@
         .map(([k, label]) => [label, m4Spark[k]]);
       const head = $("spark-stages-heading");
       if (head && m4Spark.run_dir) {
-        head.textContent = `Distributed Spark Job Execution Telemetry (Run: ${m4Spark.run_dir} · 2.8 GiB × 2 Executors)`;
+        head.textContent = `Distributed Spark Job Execution Telemetry (Run: ${m4Spark.run_dir})`;
       }
       stageWrap.innerHTML = stageRows.length
         ? `<table>

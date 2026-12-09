@@ -41,20 +41,32 @@ def prior_only_hybrid_evaluation_provenance(
     product_catalog = inputs.get("products")
     if not all(isinstance(item, dict) for item in (prior, train, product_catalog)):
         raise ValueError("source receipt must identify prior, train, and product catalog inputs")
-    prior_sha = str(prior.get("sha256", "")).lower()
-    train_sha = str(train.get("sha256", "")).lower()
-    product_sha = str(product_catalog.get("sha256", "")).lower()
+    for label, item in (
+        ("order_products_prior", prior),
+        ("order_products_train", train),
+        ("products", product_catalog),
+    ):
+        if (
+            not isinstance(item.get("table"), str)
+            or not item["table"].strip()
+            or type(item.get("snapshot_id")) is not int
+            or item["snapshot_id"] < 0
+        ):
+            raise ValueError(f"source receipt has invalid Iceberg snapshot identity for {label}")
     receipt_sha = str(source_receipt.get("receipt_sha256", "")).lower()
-    if not all(_SHA256.fullmatch(value) for value in (prior_sha, train_sha, product_sha, receipt_sha)):
-        raise ValueError("source receipt has invalid curated input SHA-256 identity")
+    if not _SHA256.fullmatch(receipt_sha):
+        raise ValueError("source receipt has invalid SHA-256 checksum")
     return {
         "status": "provenance_validated",
         "training_features_source": "curated order_products_prior joined only to orders.eval_set='prior'",
         "trend_candidate_source": "global product frequency aggregated from prior-only interactions",
         "truth_source": "curated order_products_train joined only to orders.eval_set='train'",
-        "prior_source_sha256": prior_sha,
-        "official_train_source_sha256": train_sha,
-        "product_catalog_source_sha256": product_sha,
+        "prior_table": prior["table"],
+        "prior_snapshot_id": prior["snapshot_id"],
+        "official_train_table": train["table"],
+        "official_train_snapshot_id": train["snapshot_id"],
+        "product_catalog_table": product_catalog["table"],
+        "product_catalog_snapshot_id": product_catalog["snapshot_id"],
         "source_receipt_sha256": receipt_sha,
         "official_train_used_for_fit": False,
         "official_train_used_for_tuning": False,
@@ -94,19 +106,21 @@ def validate_prior_only_hybrid_evaluation(evaluation: dict, source_receipt: dict
     product_input = inputs.get("products")
     if not all(isinstance(item, dict) for item in (prior_input, train_input, product_input)):
         raise ValueError("validated source receipt is missing prior, train, or catalog input identities")
-    expected_hashes = {
-        "prior_source_sha256": prior_input.get("sha256"),
-        "official_train_source_sha256": train_input.get("sha256"),
-        "product_catalog_source_sha256": product_input.get("sha256"),
-        "source_receipt_sha256": source_receipt.get("receipt_sha256"),
+    expected_snapshots = {
+        "prior_snapshot_id": prior_input.get("snapshot_id"),
+        "official_train_snapshot_id": train_input.get("snapshot_id"),
+        "product_catalog_snapshot_id": product_input.get("snapshot_id"),
     }
-    for field, expected in expected_hashes.items():
-        if (
-            not isinstance(expected, str)
-            or not _SHA256.fullmatch(expected.lower())
-            or provenance.get(field) != expected.lower()
-        ):
+    for field, expected in expected_snapshots.items():
+        if type(expected) is not int or expected < 0 or provenance.get(field) != expected:
             raise ValueError(f"Hybrid evaluation {field} does not match the validated source receipt")
+    receipt_sha = source_receipt.get("receipt_sha256")
+    if (
+        not isinstance(receipt_sha, str)
+        or not _SHA256.fullmatch(receipt_sha.lower())
+        or provenance.get("source_receipt_sha256") != receipt_sha.lower()
+    ):
+        raise ValueError("Hybrid evaluation source_receipt_sha256 does not match the validated source receipt")
     if any(
         provenance.get(field) is not False
         for field in (

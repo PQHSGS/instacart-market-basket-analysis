@@ -30,7 +30,7 @@ FastAPI + 3-Tab Control Room (:18000) ◀─────────────
 All Control Room views run on **`http://127.0.0.1:18000/`**:
 
 ### Full Live Stack (HDFS + Iceberg + Kafka + Spark Streaming + ML/Graph + Web UI)
-Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose (`4` Spark cores across `2` workers `× 3584m`; batch `2 × 2c × 2816m`, streaming `2 × 1c × 768m`):
+Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose (`4` Spark cores across `2` workers `× 3584m`; batch `2 × 2c × 2560m`, streaming `2 × 1c × 768m`):
 
 ```bash
 python scripts/dashboard/demo.py live-up

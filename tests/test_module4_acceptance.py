@@ -12,9 +12,9 @@ def _full_report():
     source_receipt = {
         "receipt_sha256": "d" * 64,
         "inputs": {
-            "order_products_prior": {"sha256": "a" * 64},
-            "order_products_train": {"sha256": "b" * 64},
-            "products": {"sha256": "c" * 64},
+            "order_products_prior": {"table": "lakehouse.instacart.order_products_prior", "snapshot_id": 101},
+            "order_products_train": {"table": "lakehouse.instacart.order_products_train", "snapshot_id": 102},
+            "products": {"table": "lakehouse.instacart.products", "snapshot_id": 103},
         },
     }
     provenance = prior_only_hybrid_evaluation_provenance(source_receipt)

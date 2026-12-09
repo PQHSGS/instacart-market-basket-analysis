@@ -38,10 +38,10 @@ class Config:
     graph_min_edge_weight: int = 2
     graph_reset_probability: float = 0.15
     graph_max_iter: int = 10
-    executor_memory: str = "2816m"
+    executor_memory: str = "2560m"
     executor_cores: int = 2
     total_cores: int = 4
-    driver_memory: str = "2048m"
+    driver_memory: str = "1536m"
     als_blocks: int = 16
     mongodb_uri: str = "mongodb://localhost:27017/instacart"
     mongo_database: str = "instacart"
