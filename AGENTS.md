@@ -27,3 +27,9 @@
 ## 6. Repo Test & Docs Discipline
 - During batched edits run `ruff check .` plus targeted affected tests; run full `pytest -q` before pushing.
 - Keep [README.md](file:///D:/Code/BigData/Project/README.md) and `docs/` pruned and aligned with current code (`unified_logreg`, `profiles.full`, `streaming.live`, standalone Spark on K8s).
+
+## 7. Remote Codespace Execution
+- When driving a GitHub Codespace from Windows, `gh` may reside at `C:\Program Files\GitHub CLI\gh.exe` outside non-interactive `PATH`; discover instances with `gh codespace list` and run remote commands via `gh codespace ssh -c <name> -- "echo <base64> | base64 -d | bash"` (base64-encoding avoids PowerShell/SSH nested-quote mangling; avoid appending extra `-o` SSH options after `--`).
+- Run long pipeline orchestrations (`python3 scripts/dashboard/demo.py live-up --rebuild`) inside a detached `tmux` session (e.g. `tmux new-session -d -s build`) tee'd to `/tmp/live-up.log` with an exit marker (`/tmp/live-up.rc`) so SSH drops never abort Spark/Docker jobs.
+- Before running full-scale synthesis or HDFS staging remotely, verify `df -h /workspaces` has headroom and purge corrupted/stale `data/synthesized/latest` or leftover `.tar.gz` archives once `data/clean/*.parquet` integrity is confirmed.
+- Codespace interactive agent CLIs (`agy`, `opencode`) live under `~/.local/bin` and `~/.opencode/bin`; inspect `AGENTS.md` and `/workspaces/instacart-market-basket-analysis` before launching concurrent jobs so extra processes do not starve Spark/Kafka/MongoDB memory.
