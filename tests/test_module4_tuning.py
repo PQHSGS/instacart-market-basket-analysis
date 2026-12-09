@@ -143,7 +143,7 @@ def experiment(monkeypatch, tmp_path):
     ranking = MagicMock(side_effect=metrics)
     monkeypatch.setattr(tuning, "ranking_metrics", ranking)
     return SimpleNamespace(
-        split={"training": object(), "validation_truth": truth}, config=Config(seed=7),
+        split={"training": MagicMock(name="split_training"), "validation_truth": truth}, config=Config(seed=7),
         path=tmp_path / "trials.json", params=params, training=training, truth=truth, users=users,
         pilot_training=pilot_training, pilot_truth=pilot_truth, full_users=full_users,
         models=models, predictions=predictions, fit=fit_model, recommend=recommendations,

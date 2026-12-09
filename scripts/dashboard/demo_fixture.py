@@ -221,13 +221,13 @@ def _seed_ab(spark: SparkSession, admin_client: MongoClient, database_name: str)
         recommendation_k=20,
     )
     recommendation_rows = [
-        (user_id, 1001 + (user_id - WARM_USER_ID) * 20 + rank - 1, float(21 - rank), rank)
+        (user_id, 1001 + (user_id - WARM_USER_ID) * 20 + rank - 1, float(21 - rank), rank, "unified_logreg_v1")
         for user_id in (WARM_USER_ID, FALLBACK_USER_ID)
         for rank in range(1, 21)
     ]
     recommendation_frame = spark.createDataFrame(
         recommendation_rows,
-        ["user_id", "product_id", "als_score", "als_rank"],
+        ["user_id", "product_id", "als_score", "als_rank", "ranker_model"],
     )
     graph_rows = [
         (product_id, f"Fixture product {product_id}", 4, 15, product_id / 100_000.0)

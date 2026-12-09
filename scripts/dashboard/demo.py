@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -201,14 +202,29 @@ def _load_live_profile() -> tuple[dict[str, object], dict[str, object], dict[str
 
 
 def _ensure_full_dataset_prepared(scatter_weeks: int) -> None:
-    """Verify full cleaned Parquet & synthesized event feed exist for unified HDFS staging."""
+    """Verify full cleaned Parquet & synthesized event feed exist and are readable."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    import pyarrow.parquet as pq
+    from src.module1.stage_hdfs import validate_clean_parquets
+
     clean_dir = ROOT / "data" / "clean"
-    if not (clean_dir / "orders.parquet").is_file():
-        raise DemoError(
-            "data/clean/orders.parquet not found; run `python -m src.module1.clean` first or use `demo.py up` for synthetic fixture UI."
-        )
+    try:
+        validate_clean_parquets(clean_dir)
+    except (FileNotFoundError, ValueError) as exc:
+        raise DemoError(str(exc)) from exc
+
     feed_file = ROOT / "data" / "synthesized" / "latest" / "events.parquet"
-    if not feed_file.is_file():
+    need_generate = not feed_file.is_file()
+    if not need_generate:
+        try:
+            need_generate = pq.ParquetFile(feed_file).metadata.num_rows <= 0
+        except Exception:
+            need_generate = True
+        if need_generate:
+            print(f"[warn] Regenerating incomplete or unreadable event feed: {feed_file}", flush=True)
+            feed_file.unlink(missing_ok=True)
+    if need_generate:
         run(
             [
                 sys.executable, "-m", "src.module1.generate",
@@ -273,15 +289,11 @@ def start_live_demo(*, rebuild: bool = False) -> None:
             run(["docker", "compose", "exec", "-T", "namenode", "hdfs", "dfsadmin", "-safemode", "wait"])
             run(
                 [
-                    "docker", "compose", "exec", "-T", "spark-master", "python3", "-c",
-                    (
-                        "from pathlib import Path; from hdfs import InsecureClient; "
-                        "from src.module1.stage_hdfs import stage_curated, stage_places, stage_interactions; "
-                        "c = InsecureClient('http://namenode:9870', user='root'); "
-                        "stage_curated(c, 'http://namenode:9870', 'root', clean_dir=Path('data/clean'), rewrite_datanode_to_localhost=False); "
-                        "stage_places(c); "
-                        "stage_interactions(c, Path('data/synthesized/latest'), 'http://namenode:9870', 'root', rewrite_datanode_to_localhost=False)"
-                    ),
+                    "docker", "compose", "exec", "-T", "spark-master", "python3",
+                    "-m", "src.module1.stage_hdfs",
+                    "--curated-only",
+                    "--webhdfs", "http://namenode:9870",
+                    "--no-rewrite-datanode-to-localhost",
                 ]
             )
 
@@ -386,7 +398,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as resp:
                     if resp.status == 200:
                         break
-            except Exception:
+            except (OSError, urllib.error.URLError):
                 time.sleep(1)
         else:
             raise DemoError(f"Live Control Room did not respond healthy on http://127.0.0.1:{port}/health")
@@ -399,7 +411,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
         try:
             with urllib.request.urlopen(req, timeout=10):
                 pass
-        except Exception:
+        except (OSError, urllib.error.URLError):
             pass
     except Exception:
         stop_live_demo(down_compose=False)

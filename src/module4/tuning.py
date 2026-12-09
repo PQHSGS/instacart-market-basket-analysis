@@ -358,5 +358,5 @@ def tune_als(
         full_training.unpersist(blocking=False)
         for key in ("training", "validation"):
             frame = split.get(key)
-            if frame is not None and hasattr(frame, "unpersist"):
+            if frame is not None:
                 frame.unpersist(blocking=False)

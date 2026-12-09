@@ -139,19 +139,27 @@ class Collection:
                 and as_utc(row["window_end"]) <= cutoff_utc
             ]
         else:
-            def matches(row):
-                for key, value in query.items():
-                    if isinstance(value, dict) and "$in" in value:
-                        if row.get(key) not in value["$in"]:
-                            return False
-                    elif row.get(key) != value:
-                        return False
-                return True
-
-            rows = [deepcopy(row) for row in self.documents if matches(row)]
+            rows = [deepcopy(row) for row in self.documents if self._matches(row, query)]
         cursor = Cursor(rows)
         self.cursors.append(cursor)
         return cursor
+
+    @staticmethod
+    def _matches(row, query):
+        for key, value in query.items():
+            if isinstance(value, dict):
+                if "$in" in value and row.get(key) not in value["$in"]:
+                    return False
+                if "$ne" in value and row.get(key) == value["$ne"]:
+                    return False
+            elif row.get(key) != value:
+                return False
+        return True
+
+    def count_documents(self, query, **kwargs):
+        if self.fail_find:
+            raise OSError("mongodb://private-user:secret@private-host")
+        return sum(1 for row in self.documents if self._matches(row, query))
 
     def __getattr__(self, name):
         if name in {"insert_one", "insert_many", "update_one", "replace_one", "delete_one", "delete_many", "drop", "rename", "create_index"}:

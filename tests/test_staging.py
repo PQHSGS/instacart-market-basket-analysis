@@ -323,3 +323,42 @@ def test_generator_enforces_and_validates_monotonicity():
     o1_max = final[final["order_id"] == 101]["event_time_epoch_ms"].max()
     o2_min = final[final["order_id"] == 102]["event_time_epoch_ms"].min()
     assert o2_min >= o1_max + 1000
+
+
+def test_validate_clean_parquets_rejects_corrupt_file_before_hdfs_upload(tmp_path):
+    from src.module1.stage_hdfs import CURATED_TABLES, DIMENSION_TABLES, stage_curated, validate_clean_parquets
+
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    for _, filename in CURATED_TABLES + DIMENSION_TABLES:
+        pq.write_table(pa.table({"x": [1]}), clean_dir / filename)
+    (clean_dir / "order_products__prior.parquet").write_bytes(b"TRUNCATED_NO_FOOTER")
+
+    with pytest.raises(ValueError, match="order_products__prior\\.parquet.*corrupted"):
+        validate_clean_parquets(clean_dir)
+
+    mock_client = Mock()
+    with patch("src.module1.stage_hdfs.upload_file") as upload_mock:
+        with pytest.raises(ValueError, match="order_products__prior\\.parquet"):
+            stage_curated(mock_client, "http://namenode:9870", "root", clean_dir=clean_dir)
+    upload_mock.assert_not_called()
+
+
+def test_stage_hdfs_curated_only_skips_raw_upload(tmp_path):
+    from src.module1.stage_hdfs import main as stage_main
+
+    with (
+        patch("src.module1.stage_hdfs.InsecureClient") as client_cls,
+        patch("src.module1.stage_hdfs.stage_raw") as raw_mock,
+        patch("src.module1.stage_hdfs.stage_curated") as curated_mock,
+        patch("src.module1.stage_hdfs.stage_places") as places_mock,
+        patch("src.module1.stage_hdfs.stage_interactions") as interactions_mock,
+        patch("src.module1.stage_hdfs.print_tree"),
+    ):
+        rc = stage_main(["--curated-only", "--webhdfs", "http://namenode:9870", "--clean-dir", str(tmp_path)])
+    assert rc == 0
+    client_cls.assert_called_once()
+    raw_mock.assert_not_called()
+    curated_mock.assert_called_once()
+    places_mock.assert_called_once()
+    interactions_mock.assert_called_once()

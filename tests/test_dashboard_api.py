@@ -594,6 +594,83 @@ def test_hybrid_serve_matches_canonical_ranker_and_reranks_from_trend_snapshot()
         ]
 
 
+def test_live_hybrid_serve_requires_ranker_model_and_tags_trend_only_items():
+    from datetime import datetime, timezone
+    from tests.test_dashboard_readers import Collection
+
+    now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+    win_start = now_utc - timedelta(minutes=2)
+    win_end = now_utc - timedelta(seconds=10)
+    trend_doc = build_document(
+        {
+            "window_start": win_start,
+            "window_end": win_end,
+            "items": [
+                {
+                    "window_start": win_start,
+                    "window_end": win_end,
+                    "product_id": 599,
+                    "purchase_count_30m": 300,
+                    "purchase_count_120m": 320,
+                    "trend_score": 1.0,
+                    "trend_rank": 1,
+                }
+            ],
+            "_row_count": 1,
+        },
+        source_namespace=NAMESPACE,
+        source_scope="historical_api_test",
+        top_k=20,
+        config_hash=hashlib.sha256(b"api trend config").hexdigest(),
+        published_at=now_utc,
+        retention_seconds=0,
+    )
+    missing_ranker_db = ALSDatabase(
+        recommendations=[
+            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42"},
+        ],
+        products=[
+            {
+                "_id": "graph-v42__501", "graph_version": "graph-v42", "run_id": "run-42",
+                "product_id": 501, "product_name": "Organic Banana", "department": "produce",
+                "pagerank": 0.2, "weighted_degree": 10, "neighbor_count": 1, "top_neighbors": [],
+            },
+        ],
+    )
+    with TestClient(_app(missing_ranker_db)) as client:
+        resp = client.get("/api/v1/hybrid/serve/71?mode=batch_only")
+        assert resp.status_code == 502
+
+    valid_db = ALSDatabase(
+        recommendations=[
+            {
+                "user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95,
+                "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg_v1",
+            },
+        ],
+        products=[
+            {
+                "_id": "graph-v42__501", "graph_version": "graph-v42", "run_id": "run-42",
+                "product_id": 501, "product_name": "Organic Banana", "department": "produce",
+                "pagerank": 0.2, "weighted_degree": 10, "neighbor_count": 1, "top_neighbors": [],
+            },
+            {
+                "_id": "graph-v42__599", "graph_version": "graph-v42", "run_id": "run-42",
+                "product_id": 599, "product_name": "Sparkling Water", "department": "beverages",
+                "pagerank": 0.8, "weighted_degree": 20, "neighbor_count": 1, "top_neighbors": [],
+            },
+        ],
+    )
+    valid_db.collections["realtime_trending_windows"] = Collection([trend_doc], "realtime_trending_windows")
+    with TestClient(_app(valid_db)) as client:
+        resp = client.get(f"/api/v1/hybrid/serve/71?source_namespace={NAMESPACE}&mode=hybrid")
+        assert resp.status_code == 200
+        by_pid = {item["product_id"]: item for item in resp.json()["items"]}
+        assert by_pid[501]["ranker_model"] == "unified_logreg_v1"
+        assert by_pid[599]["from_model"] is False
+        assert by_pid[599]["ranker_model"] == "trending_only"
+
+
 def test_parallel_benchmark_returns_503_when_clean_dataset_absent(tmp_path):
     cfg = ApiConfig(
         "mongodb://demo-user:demo-secret@mongo.invalid:27017/d1a_test",

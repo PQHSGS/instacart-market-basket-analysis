@@ -126,7 +126,11 @@ def _write_snapshot(db, collection_name, documents, ensure_fn, version_field, ve
 def _check_recommendations(frame, config):
     from pyspark.sql import functions as F
 
-    require_columns(frame.columns, frozenset({"user_id", "product_id", "als_score", "als_rank"}), "recommendations")
+    require_columns(
+        frame.columns,
+        frozenset({"user_id", "product_id", "als_score", "als_rank", "ranker_model"}),
+        "recommendations",
+    )
     score = F.col("als_score").cast("double")
     if frame.where(
         F.col("user_id").isNull()
@@ -137,11 +141,13 @@ def _check_recommendations(frame, config):
         | (F.col("als_rank") < 1)
         | (F.col("als_rank") > config.recommendation_k)
         | (F.col("als_rank") != F.col("als_rank").cast("long"))
+        | F.col("ranker_model").isNull()
+        | (F.trim(F.col("ranker_model").cast("string")) == "")
         | score.isNull()
         | F.isnan(score)
         | (F.abs(score) == float("inf"))
     ).limit(1).count():
-        raise ValueError("recommendations contain invalid IDs, ranks or scores")
+        raise ValueError("recommendations contain invalid IDs, ranks, models or scores")
     for keys in (("user_id", "product_id"), ("user_id", "als_rank")):
         if frame.groupBy(*keys).count().where("count > 1").limit(1).count():
             raise ValueError(f"recommendations contain duplicate key {keys}")

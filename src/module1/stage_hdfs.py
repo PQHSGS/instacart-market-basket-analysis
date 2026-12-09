@@ -18,6 +18,7 @@ import shutil
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Any
 
 import pyarrow.parquet as pq
 import requests
@@ -105,10 +106,37 @@ def stage_raw(
                     rewrite_datanode_to_localhost=rewrite_datanode_to_localhost)
 
 
+def validate_clean_parquets(clean_dir: Path = CLEAN_DATA_DIR) -> dict[str, dict[str, Any]]:
+    """Validate all six cleaned Parquet files before starting any HDFS transfer."""
+    sources: dict[str, dict[str, Any]] = {}
+    for table, filename in CURATED_TABLES + DIMENSION_TABLES:
+        file_path = clean_dir / filename
+        if not file_path.is_file():
+            raise FileNotFoundError(
+                f"Cleaned Parquet table {file_path} is missing; run `python3 -m src.module1.clean` first."
+            )
+        try:
+            num_rows = int(pq.ParquetFile(file_path).metadata.num_rows)
+        except Exception as exc:
+            raise ValueError(
+                f"Cleaned Parquet file {file_path} is corrupted or incomplete "
+                f"({type(exc).__name__}: {exc}). Re-upload it cleanly or re-run `python3 -m src.module1.clean`."
+            ) from exc
+        if num_rows <= 0:
+            raise ValueError(f"Cleaned Parquet file {file_path} is empty (0 rows).")
+        sources[table] = {
+            "rows": num_rows,
+            "sha256": file_sha256(file_path),
+        }
+    return sources
+
+
 def stage_curated(
     client: InsecureClient, webhdfs_url: str, user: str, *, clean_dir: Path = CLEAN_DATA_DIR, hdfs_root: str = HDFS_ROOT,
     rewrite_datanode_to_localhost: bool = True,
 ) -> None:
+    print("[curated] validating local cleaned parquet tables", flush=True)
+    sources = validate_clean_parquets(clean_dir)
     print("[curated] uploading cleaned parquet tables", flush=True)
     for table, filename in CURATED_TABLES:
         upload_file(client, f"{hdfs_root}/curated/{table}/{filename}", clean_dir / filename, webhdfs_url, user,
@@ -117,13 +145,6 @@ def stage_curated(
         upload_file(client, f"{hdfs_root}/curated/dimensions/{table}/{filename}", clean_dir / filename, webhdfs_url, user,
                     rewrite_datanode_to_localhost=rewrite_datanode_to_localhost)
 
-    sources = {}
-    for table, filename in CURATED_TABLES + DIMENSION_TABLES:
-        file_path = clean_dir / filename
-        sources[table] = {
-            "rows": pq.ParquetFile(file_path).metadata.num_rows,
-            "sha256": file_sha256(file_path),
-        }
     with tempfile.TemporaryDirectory(prefix="hdfs_sources_") as temporary_dir:
         manifest_path = Path(temporary_dir) / "_sources.json"
         manifest_path.write_text(json.dumps(sources, indent=2), encoding="utf-8")
@@ -224,8 +245,13 @@ def main(argv: list[str] | None = None) -> int:
         "--rewrite-datanode-to-localhost", action=argparse.BooleanOptionalAction, default=True,
         help="Pass --no-rewrite-datanode-to-localhost when running in Kubernetes.",
     )
-    parser.add_argument("--interactions-only", action="store_true")
-    parser.add_argument("--tree-only", action="store_true")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--curated-only", action="store_true",
+        help="Upload only pre-cleaned Parquet tables, workspace directories, and partitioned interactions (skip raw CSVs).",
+    )
+    mode_group.add_argument("--interactions-only", action="store_true")
+    mode_group.add_argument("--tree-only", action="store_true")
     args = parser.parse_args(argv)
     if not args.hdfs_root.startswith("/") or args.hdfs_root == "/":
         parser.error("--hdfs-root must be an isolated non-root absolute HDFS path")
@@ -236,7 +262,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.tree_only:
         print_tree(client, args.hdfs_root)
         return 0
-    if not args.interactions_only:
+    if args.curated_only:
+        stage_curated(client, args.webhdfs, args.user, clean_dir=args.clean_dir, hdfs_root=args.hdfs_root,
+                      rewrite_datanode_to_localhost=args.rewrite_datanode_to_localhost)
+        stage_places(client, hdfs_root=args.hdfs_root)
+    elif not args.interactions_only:
         stage_raw(client, args.webhdfs, args.user, raw_dir=args.raw_dir, hdfs_root=args.hdfs_root,
                   rewrite_datanode_to_localhost=args.rewrite_datanode_to_localhost)
         stage_curated(client, args.webhdfs, args.user, clean_dir=args.clean_dir, hdfs_root=args.hdfs_root,

@@ -937,18 +937,12 @@ def read_control_room_catalog(
                 if val not in seen:
                     seen.add(val)
                     sample_users.append(val)
-        try:
-            total_indexed_users = int(
-                database[ALS_RECOMMENDATIONS_COLLECTION].count_documents(user_query, maxTimeMS=max_time_ms)
-            )
-        except Exception:
-            total_indexed_users = len(sample_users)
-        try:
-            total_graph_products = int(
-                database[GRAPH_METRICS_COLLECTION].count_documents(graph_query, maxTimeMS=max_time_ms)
-            )
-        except Exception:
-            total_graph_products = len(graph_rows)
+        total_indexed_users = int(
+            database[ALS_RECOMMENDATIONS_COLLECTION].count_documents(user_query, maxTimeMS=max_time_ms)
+        )
+        total_graph_products = int(
+            database[GRAPH_METRICS_COLLECTION].count_documents(graph_query, maxTimeMS=max_time_ms)
+        )
     except Exception as exc:
         raise DatabaseReadFailure("failed to query sample user catalog") from exc
 
@@ -1030,21 +1024,18 @@ def catalog_name_lookup(application_root: str) -> dict[int, tuple[str, str | Non
     products_path = clean_dir / "products.parquet"
     if not products_path.is_file():
         return {}
-    try:
-        import pandas as pd
+    import pandas as pd
 
-        depts_path = clean_dir / "departments.parquet"
-        dept_names: dict[int, str] = {}
-        if depts_path.is_file():
-            ddf = pd.read_parquet(depts_path, columns=["department_id", "department"])
-            dept_names = {int(r.department_id): str(r.department) for r in ddf.itertuples(index=False)}
-        pdf = pd.read_parquet(products_path, columns=["product_id", "product_name", "department_id"])
-        return {
-            int(r.product_id): (str(r.product_name), dept_names.get(int(r.department_id)))
-            for r in pdf.itertuples(index=False)
-        }
-    except Exception:
-        return {}
+    depts_path = clean_dir / "departments.parquet"
+    dept_names: dict[int, str] = {}
+    if depts_path.is_file():
+        ddf = pd.read_parquet(depts_path, columns=["department_id", "department"])
+        dept_names = {int(r.department_id): str(r.department) for r in ddf.itertuples(index=False)}
+    pdf = pd.read_parquet(products_path, columns=["product_id", "product_name", "department_id"])
+    return {
+        int(r.product_id): (str(r.product_name), dept_names.get(int(r.department_id)))
+        for r in pdf.itertuples(index=False)
+    }
 
 
 def read_cluster_status(
@@ -1231,15 +1222,22 @@ def serve_live_hybrid_inspector(
         raise DatabaseReadFailure("failed to query graph metadata for hybrid view") from exc
 
     name_lookup = catalog_name_lookup(str(application_root)) if application_root else {}
-    als_inputs = [
-        ALSRecommendation(
-            user_id=user_id,
-            product_id=int(r["product_id"]),
-            als_score=float(r.get("als_score", 0.0)),
-            als_rank=idx,
+    als_inputs = []
+    for idx, r in enumerate(model_rows, start=1):
+        try:
+            score_val = float(r["als_score"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidSnapshot(f"user recommendation {r.get('product_id')} has invalid als_score") from exc
+        if not math.isfinite(score_val):
+            raise InvalidSnapshot(f"user recommendation {r.get('product_id')} has non-finite als_score")
+        als_inputs.append(
+            ALSRecommendation(
+                user_id=user_id,
+                product_id=int(r["product_id"]),
+                als_score=score_val,
+                als_rank=idx,
+            )
         )
-        for idx, r in enumerate(model_rows, start=1)
-    ]
     catalog_inputs = [
         ProductMetadata(
             product_id=pid,
@@ -1290,8 +1288,8 @@ def serve_live_hybrid_inspector(
             hi_pr = float(max_doc[0]["pagerank"])
             if hi_pr >= lo_pr >= 0.0:
                 pagerank_bounds = (lo_pr, hi_pr)
-    except Exception:
-        pagerank_bounds = None
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query graph pagerank bounds") from exc
 
     ranked = rank_hybrid_recommendations(
         user_id,
@@ -1309,6 +1307,14 @@ def serve_live_hybrid_inspector(
         m = model_meta.get(pid, {})
         g = graph_meta.get(pid, {})
         fallback_dept = name_lookup.get(pid, (None, None))[1]
+        if rec.from_als:
+            raw_ranker = m.get("ranker_model")
+            if not isinstance(raw_ranker, str) or not raw_ranker.strip():
+                raise InvalidSnapshot(f"user recommendation {pid} is missing ranker_model")
+            ranker_model = raw_ranker
+        else:
+            # Items injected strictly by the live Kafka trending stream never come from batch user_recommendations.
+            ranker_model = "trending_only"
         items.append(
             {
                 "rank": rec.rank,
@@ -1317,7 +1323,7 @@ def serve_live_hybrid_inspector(
                 "department": str(g["department"]) if g.get("department") else fallback_dept,
                 "from_model": rec.from_als,
                 "from_trend": rec.from_trend,
-                "ranker_model": str(m.get("ranker_model") or ("unified_logreg_v1" if rec.from_als else "trending_only")),
+                "ranker_model": ranker_model,
                 "final_score": round(rec.final_score, 6),
                 "normalized_model_score": round(rec.normalized_als_score, 6),
                 "trend_score": round(rec.normalized_trend_score, 6),

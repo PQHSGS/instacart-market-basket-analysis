@@ -238,14 +238,15 @@ def _run_user_features(args, config: Config) -> int:
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    arg_values = vars(args)
     overrides = {
-        key: getattr(args, key)
+        key: arg_values[key]
         for key in (
             "root", "master", "shuffle_partitions", "seed", "recommendation_k",
             "graph_min_edge_weight", "graph_reset_probability", "graph_max_iter",
             "graph_top_products", "executor_memory", "executor_cores", "total_cores", "als_blocks",
         )
-        if getattr(args, key) is not None
+        if arg_values[key] is not None
     }
     config = Config.from_pipeline_config(**overrides)
     from ..common.runtime import config_section, read_yaml_mapping
