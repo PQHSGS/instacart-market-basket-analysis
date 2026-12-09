@@ -76,17 +76,17 @@
           <h3 class="subhead" id="spark-stages-heading">Distributed Spark Job Execution Telemetry</h3>
           <div id="spark-stages-wrap" class="table-wrap"></div>
           <hr class="sep" />
-          <h3 class="subhead" id="integrity-contracts-heading">Big-Data Correctness &amp; Integrity Contracts</h3>
+          <h3 class="subhead" id="integrity-contracts-heading">Data Integrity &amp; Iceberg Snapshots</h3>
           <div id="integrity-contracts-wrap" class="proof-box"></div>
           <hr class="sep" />
-          <h3 class="subhead" id="eval-als-heading">Chronological Offline Evaluation (@K=10 / @K=20, Diversity &amp; History Cohorts)</h3>
+          <h3 class="subhead" id="eval-als-heading">Offline Ranking Evaluation (@K)</h3>
           <div id="eval-als-wrap" class="table-wrap"></div>
           <hr class="sep" />
           <div class="scenario-bar">
-            <h3 class="subhead" style="margin:0;">Serving Batch Catalog Preview (Top Products &amp; Departments)</h3>
-            <button id="btn-batch-catalog" class="btn btn-secondary" type="button">Inspect Live Catalog</button>
+            <h3 class="subhead" style="margin:0;">Served Product &amp; Department Mix</h3>
+            <button id="btn-batch-catalog" class="btn btn-secondary" type="button">Load Catalog</button>
           </div>
-          <div id="batch-catalog-wrap" class="table-wrap muted small-note">Click to inspect served batch catalog &amp; department mix from MongoDB.</div>
+          <div id="batch-catalog-wrap" class="table-wrap muted small-note"></div>
         </article>
 
         <article class="panel">
@@ -131,7 +131,7 @@
             Trigger Peak-Hour Rush Wave (1,200)
           </button>
           <button type="button" class="btn btn-warn stream-trigger" data-scenario="out_of_order_late" data-count="600">
-            Inject Late, Dup &amp; Poison Events (600 + 60 dups)
+            Inject Chaos Wave (Late + Dups + Poison)
           </button>
           <button type="button" class="btn btn-secondary stream-trigger" data-scenario="normal" data-count="600">
             Send Normal Flow (600)
@@ -147,7 +147,7 @@
           <span id="stm-rate-sub" class="kpi-sub">Latest Spark batch &amp; trigger policy</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Dedup, Watermark &amp; Poison Gates</span>
+          <span class="kpi-label">Dedup, Late &amp; DLQ Drops</span>
           <strong id="stm-dedup-val" class="kpi-value">—</strong>
           <span id="stm-dedup-sub" class="kpi-sub">Spark consumer-side cumulative filter</span>
         </div>
@@ -232,7 +232,7 @@
                 <option value="batch_only">Batch + Graph Views Only (Speed Layer Off)</option>
               </select>
             </label>
-            <label>Blend Weights (α / β / γ)
+            <label>Weights (α / β / γ)
               <select id="serve-weights">
                 <option value="0.5,0.2,0.3">Balanced (0.50 / 0.20 / 0.30)</option>
                 <option value="0.7,0.2,0.1">Batch-Heavy (0.70 / 0.20 / 0.10)</option>

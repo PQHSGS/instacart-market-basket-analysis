@@ -836,12 +836,24 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
                 als_section = m4_summary.get("als") or {}
                 if isinstance(als_section.get("split_summary"), dict):
                     artifacts["live_module4_split"] = {"run_dir": latest.name, **als_section["split_summary"]}
-                if isinstance(als_section.get("unified_ranker"), dict):
-                    artifacts["live_module4_ranker"] = {"run_dir": latest.name, **als_section["unified_ranker"]}
+                if isinstance(als_section.get("ranker"), dict):
+                    artifacts["live_module4_ranker"] = {"run_dir": latest.name, **als_section["ranker"]}
                 if isinstance(als_section.get("evaluation"), dict):
                     artifacts["live_module4_evaluation"] = {"run_dir": latest.name, **als_section["evaluation"]}
                 if isinstance(m4_summary.get("checkpoint"), dict):
                     artifacts["live_module4_checkpoint"] = {"run_dir": latest.name, **m4_summary["checkpoint"]}
+
+    m1_dir = base / "results" / "module1"
+    if m1_dir.is_dir():
+        m1_candidates = sorted(
+            [p for p in m1_dir.iterdir() if p.is_dir() and (p / "iceberg_commit.json").is_file()],
+            key=lambda p: (1 if (m4_run_dir and p.name == m4_run_dir) else 0, p.stat().st_mtime),
+            reverse=True,
+        )
+        if m1_candidates:
+            commit_doc = _safe_load(m1_candidates[0] / "iceberg_commit.json")
+            if isinstance(commit_doc, dict):
+                artifacts["live_lakehouse_snapshots"] = {"run_dir": m1_candidates[0].name, **commit_doc}
 
     m2_dir = base / "results" / "module2"
     if m2_dir.is_dir():

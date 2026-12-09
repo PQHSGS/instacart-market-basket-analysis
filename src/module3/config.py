@@ -22,6 +22,7 @@ from ..common.runtime import (
 )
 
 DEFAULT_TOPIC = "instacart-purchase-events"
+DEFAULT_DLQ_TOPIC = "instacart.events.dlq"
 DEFAULT_MONGO_TOP_K = 20
 DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60
 MAX_TREND_BUNDLE_TOP_K = 20
@@ -89,6 +90,7 @@ class Config:
     # Kafka source
     bootstrap_servers: str = "kafka:29092"
     topic: str = DEFAULT_TOPIC
+    dlq_topic: str = DEFAULT_DLQ_TOPIC
     starting_offsets: str = "earliest"
     fail_on_data_loss: bool = True
     max_offsets_per_trigger: int | None = None
@@ -150,6 +152,8 @@ class Config:
         positive_int(self.mongo_top_k_per_window, "mongo_top_k_per_window")
         if not isinstance(self.topic, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,249}", self.topic) or self.topic in {".", ".."}:
             raise ValueError("topic must be a valid Kafka topic name")
+        if not isinstance(self.dlq_topic, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,249}", self.dlq_topic) or self.dlq_topic in {".", ".."}:
+            raise ValueError("dlq_topic must be a valid Kafka topic name")
         if not isinstance(self.bootstrap_servers, str) or not self.bootstrap_servers.strip() or "\x00" in self.bootstrap_servers:
             raise ValueError("Kafka topic and bootstrap servers are required")
         if not isinstance(self.mongodb_uri, str) or not self.mongodb_uri.strip() or "\x00" in self.mongodb_uri:
@@ -202,6 +206,7 @@ class Config:
         section = config_section(read_yaml_mapping(yaml_path), "streaming")
         yaml_values: dict[str, object] = {}
         for key in (
+            "dlq_topic",
             "window_short",
             "window_long",
             "slide",
@@ -228,6 +233,7 @@ class Config:
             "bootstrap_servers": os.environ.get(
                 "KAFKA_BOOTSTRAP_SERVERS", cls.bootstrap_servers
             ),
+            "dlq_topic": os.environ.get("KAFKA_DLQ_TOPIC", cls.dlq_topic),
             "mongodb_uri": os.environ.get("MONGODB_URI", cls.mongodb_uri),
             "trend_source_namespace": os.environ.get(
                 "MODULE3_TREND_SOURCE_NAMESPACE", cls.trend_source_namespace

@@ -22,6 +22,7 @@ RUN set -eu; \
     fetch org/apache/spark/spark-token-provider-kafka-0-10_2.12/3.5.5/spark-token-provider-kafka-0-10_2.12-3.5.5.jar e01ff13050ef5a97b9e98dc1fd75245dd08e9a0ed7ad12a46ac0a5e0203a9e01fcdb12d6fe1640ab26f1d7067ac3884563b16aebb0334b23c9182e86efd7dfc5; \
     fetch org/apache/kafka/kafka-clients/3.4.1/kafka-clients-3.4.1.jar b111e1980fd6bf65ca546f6b517fb31a140b19b4dc88646e723b11b54b521e48643f33aa341f47b3111a4556af131200f80c851e1b68d37cb4e747e283eefd7e; \
     fetch org/apache/commons/commons-pool2/2.11.1/commons-pool2-2.11.1.jar 7177d8a9e45ae47881ec323150dc7bd3372ce32eff9866029b47a77cb734535d5e987f22e6cb7009104832c3772079fb6322b2919650765b76a4b4aa8eae648e; \
+    fetch org/apache/iceberg/iceberg-spark-runtime-3.5_2.12/1.12.0/iceberg-spark-runtime-3.5_2.12-1.12.0.jar dcf9e77768d6d635725f76c314d94eb561c2068ecd0dad6318688ee0893435a26d6705bdb5bc2fedbcaa61909eff4e8beed35eb5f743b0292125c8341c44672e; \
     curl -fsSL https://repos.spark-packages.org/graphframes/graphframes/0.8.3-spark3.5-s_2.12/graphframes-0.8.3-spark3.5-s_2.12.jar \
       -o /opt/spark/jars/graphframes-0.8.3-spark3.5-s_2.12.jar; \
     echo "0778fb638a84f43de4e9a7d5ebeb8fb489bf0ed0542183e443a1b7a1f67051362095a7dfe98f6aabf16ccb8c77f59d14a09f744bf588a8711964424eb39927e5  /opt/spark/jars/graphframes-0.8.3-spark3.5-s_2.12.jar" | sha512sum -c -

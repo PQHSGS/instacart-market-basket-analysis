@@ -6,7 +6,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 
 from ..common.runtime import sha256_json
-from ..common.spark import hdfs_read_json, hdfs_sha256, hdfs_size_bytes
+from ..common.spark import read_iceberg_snapshots
 from .config import TABLES
 
 
@@ -25,8 +25,8 @@ def _require_input_columns(columns: Sequence[str], required: set[str], name: str
 
 
 def read_inputs(spark, config):
-    """Read the four Module 4 inputs and fail early on missing columns."""
-    tables = {name: spark.read.parquet(config.table(name)) for name in TABLES}
+    """Read the four Module 4 Iceberg inputs and fail early on missing columns."""
+    tables = {name: spark.table(config.table(name)) for name in ("orders", "prior", "train", "products")}
     for name, required in REQUIRED.items():
         _require_input_columns(tables[name].columns, required, name)
     return tables
@@ -75,50 +75,35 @@ def _invalid_integer(column, maximum=2147483647):
 
 
 def validate_source_receipts(spark, config, tables) -> dict:
-    """Compare staged Parquet bytes and row counts with Module 1's receipt."""
-    root = config.root.rstrip("/") + "/curated/_sources.json"
-    sources = hdfs_read_json(spark, root)
-    jvm = spark._jvm
-    hadoop_config = spark.sparkContext._jsc.hadoopConfiguration()
+    """Verify source Iceberg ACID snapshot parity and record committed lineage."""
     inputs = {}
     for name, frame in tables.items():
-        source_name = TABLES[name].split("/")[-1]
-        expected = sources.get(source_name)
-        if not isinstance(expected, dict) or "rows" not in expected or "sha256" not in expected:
-            raise ValueError(f"_sources.json is missing rows/sha256 for {source_name}")
+        source_name = TABLES[name]
+        table_fqn = config.table(name)
+        snaps = read_iceberg_snapshots(spark, table_fqn, limit=1)
+        if not snaps:
+            raise ValueError(f"{source_name}: missing committed Iceberg snapshot for {table_fqn}")
+        snap = snaps[0]
         actual_rows = frame.count()
-        if int(expected["rows"]) != actual_rows:
+        committed_rows = int(snap["summary"].get("total-records", -1))
+        if committed_rows != actual_rows:
             raise ValueError(
-                f"{source_name}: receipt row count {expected['rows']} != staged rows {actual_rows}"
+                f"{source_name}: Iceberg snapshot total-records {committed_rows} != rows {actual_rows}"
             )
-        location = jvm.org.apache.hadoop.fs.Path(config.table(name))
-        fs = location.getFileSystem(hadoop_config)
-        files = sorted(
-            (status.getPath() for status in fs.listStatus(location) if status.isFile()),
-            key=lambda item: item.getName(),
-        )
-        parquet_files = [path for path in files if path.getName().lower().endswith(".parquet")]
-        if len(parquet_files) != 1:
-            raise ValueError(
-                f"{source_name}: expected exactly one staged Parquet file for the SHA-256 receipt; "
-                f"found {len(parquet_files)}"
-            )
-        parquet_path = parquet_files[0].toString()
-        actual_hash = hdfs_sha256(spark, parquet_path)
-        if actual_hash.lower() != str(expected["sha256"]).lower():
-            raise ValueError(f"{source_name}: staged Parquet SHA-256 does not match _sources.json")
         inputs[source_name] = {
+            "table": table_fqn,
+            "snapshot_id": snap["snapshot_id"],
+            "operation": snap["operation"],
+            "committed_at_utc": snap["committed_at_utc"],
             "rows": actual_rows,
-            "sha256": actual_hash,
-            "path": parquet_path,
-            "file_bytes": hdfs_size_bytes(spark, parquet_path),
         }
     return {
         "validated_at_utc": datetime.now(timezone.utc).isoformat(),
-        "receipt_path": root,
-        "receipt_sha256": sha256_json(sources),
+        "catalog": config.catalog,
+        "namespace": config.namespace,
+        "receipt_sha256": sha256_json(inputs),
         "inputs": inputs,
-        "source_scope": "staged",
+        "source_scope": "iceberg_acid_snapshot",
     }
 
 

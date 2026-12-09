@@ -918,3 +918,84 @@ def test_spark_state_operators_dedup_and_watermark_telemetry_survives_bson():
     assert m["trigger_execution_ms"] == 2750
     assert m["event_time_watermark"] == "2026-12-08T05:00:00.000Z"
     assert m["kafka_end_offsets"] == {"instacart-purchase-events": {"0": 400, "1": 380}}
+
+
+def test_dlq_routing_classifies_poison_and_forwards_bounded_samples(monkeypatch):
+    import sys
+    import types
+    from types import SimpleNamespace
+    from src.module3.dlq import classify_event_payload, extract_kafka_offset_ranges, route_poison_to_dlq
+
+    assert classify_event_payload(b'{"event_id":"e1","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":1,"event_time_iso":"2026-12-09T00:00:00"}')[0] is True
+    assert classify_event_payload(b'{"event_id":"e2","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":1,"event_time_iso":"2026-12-09T00:00:00"}')[1] == "invalid_product_id"
+    assert classify_event_payload(b"not-json")[1] == "invalid_json"
+
+    starts, ends = extract_kafka_offset_ranges(
+        {"sources": [{"startOffset": {"t": {"0": 10}}, "endOffset": {"t": {"0": 12}}}]},
+        "t",
+    )
+    assert starts == {"0": 10} and ends == {"0": 12}
+
+    sent = []
+
+    class FakeTP:
+        def __init__(self, topic, partition):
+            self.topic = topic
+            self.partition = partition
+
+    class FakeConsumer:
+        def __init__(self, **kwargs):
+            pass
+
+        def assign(self, tps):
+            self.tps = tps
+
+        def seek(self, tp, off):
+            self.off = off
+
+        def __iter__(self):
+            return iter([
+                SimpleNamespace(partition=0, offset=10, value=b'{"event_id":"ok","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":0,"event_time_iso":"2026-12-09T00:00:00"}'),
+                SimpleNamespace(partition=0, offset=11, value=b'{"event_id":"bad","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":0,"event_time_iso":"2026-12-09T00:00:00"}'),
+            ])
+
+        def close(self):
+            pass
+
+    class FakeProducer:
+        def __init__(self, **kwargs):
+            pass
+
+        def send(self, topic, value=None):
+            sent.append((topic, value))
+
+        def flush(self, timeout=None):
+            pass
+
+        def close(self):
+            pass
+
+    fake_kafka = types.ModuleType("kafka")
+    fake_kafka.KafkaConsumer = FakeConsumer
+    fake_kafka.KafkaProducer = FakeProducer
+    fake_kafka.TopicPartition = FakeTP
+    monkeypatch.setitem(sys.modules, "kafka", fake_kafka)
+
+    count, samples = route_poison_to_dlq("kafka:9092", "t", "instacart.events.dlq", starts, ends)
+    assert count == 1
+    assert len(sent) == 1 and sent[0][0] == "instacart.events.dlq"
+    assert samples[0]["reason"] == "invalid_product_id"
+    assert samples[0]["offset"] == 11
+
+    dlq_doc = build_snapshot(
+        {"id": "query-dlq", "batchId": 5, "numInputRows": 2, "inputRowsPerSecond": 1.0, "processedRowsPerSecond": 2.0,
+         "observedMetrics": {"record_quality": {"valid_records": 1, "invalid_records": 1}}},
+        {"batch_id": 5, "finalized_rows": 0, "bundles_created": 0,
+         "ingestion_to_output_latency": {"status": "unavailable", "reason": "no_valid_ingestion_timestamps_in_finalized_output", "sample_count": 0}},
+        source_namespace="test/replay", source_scope="live", run_id="run-dlq",
+        dlq_events=1, dlq_recent_samples=samples,
+    )
+    wire = BSONDatabase(dlq_doc)
+    read_back = read_streaming_metrics(wire, "test/replay", max_time_ms=5000)["metrics"]
+    assert read_back["session_totals"]["dlq_events"] == 1
+    assert read_back["dlq_recent_samples"][0]["topic"] == "instacart.events.dlq"

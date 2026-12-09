@@ -14,13 +14,16 @@ from ..common.runtime import (
     positive_int,
     read_yaml_mapping,
 )
+from ..common.spark import ICEBERG_CATALOG, ICEBERG_NAMESPACE, iceberg_table_name
 
 
 TABLES = {
     "orders": "orders",
     "prior": "order_products_prior",
     "train": "order_products_train",
-    "products": "dimensions/products",
+    "products": "products",
+    "aisles": "aisles",
+    "departments": "departments",
 }
 
 
@@ -43,6 +46,8 @@ class Config:
     mongo_database: str = "instacart"
     mongo_recommendation_collection: str = "user_recommendations"
     mongo_graph_collection: str = "product_graph_metrics"
+    catalog: str = ICEBERG_CATALOG
+    namespace: str = ICEBERG_NAMESPACE
 
     def __post_init__(self):
         if not isinstance(self.root, str) or not self.root.strip() or "\x00" in self.root or self.root.rstrip("/") in ("", "hdfs:", "file:"):
@@ -78,10 +83,10 @@ class Config:
 
     def table(self, name: str) -> str:
         try:
-            relative = TABLES[name]
+            table_name = TABLES[name]
         except KeyError as exc:
             raise ValueError(f"Unknown Module 4 table: {name}") from exc
-        return self.root.rstrip("/") + "/curated/" + relative
+        return iceberg_table_name(table_name, namespace=self.namespace, catalog=self.catalog)
 
     def model_path(self, model_version: str) -> str:
         return self.root.rstrip("/") + "/models/als/" + model_version

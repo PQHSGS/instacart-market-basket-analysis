@@ -1,14 +1,12 @@
 import hashlib
-import json
 from unittest.mock import Mock, patch
 import pandas as pd
 import pyarrow as pa
-import pyarrow.dataset as ds
 import pyarrow.parquet as pq
 import pytest
-from src.module1.partition_events import file_sha256, partition_events
+from src.common.runtime import file_sha256
 from src.module1.clean import clean_orders
-from src.module1.stage_hdfs import stage_interactions
+from src.module1.stage_hdfs import LANDING_FILES, stage_landing, validate_clean_parquets, validate_events_parquet
 
 
 @pytest.mark.parametrize("size", [0, 8 * 1024 * 1024 + 1])
@@ -62,91 +60,6 @@ def source(path, dates=("2024-01-01", "2024-01-02") * 3):
     return table
 
 
-def test_old_writer_loses_overlapping_rows(tmp_path):
-    # Executable evidence of the exact original defect, not a hypothetical mock.
-    original = source(tmp_path / "events.parquet")
-    parquet = pq.ParquetFile(tmp_path / "events.parquet")
-    for i in range(parquet.num_row_groups):
-        ds.write_dataset(
-            parquet.read_row_group(i),
-            tmp_path / "old",
-            format="parquet",
-            partitioning=["synthetic_date"],
-            partitioning_flavor="hive",
-            existing_data_behavior="overwrite_or_ignore",
-        )
-    assert ds.dataset(tmp_path / "old", format="parquet", partitioning="hive").count_rows() == 2
-    assert original.num_rows == 6
-
-
-def test_lossless_partition_and_bounded_files(tmp_path):
-    expected = source(tmp_path / "events.parquet")
-    receipt = partition_events(tmp_path / "events.parquet", tmp_path / "new")
-    actual = ds.dataset(tmp_path / "new", format="parquet", partitioning="hive").to_table()
-    assert actual.select(expected.column_names).sort_by("event_id").equals(expected.sort_by("event_id"))
-    assert receipt["source_rows"] == receipt["local_rows"] == 6
-    assert receipt["files"] == receipt["partitions"] == 2
-    assert actual["synthetic_year"].to_pylist() == [2024] * 6
-    assert actual["synthetic_month"].to_pylist() == [1] * 6
-    assert sorted(actual["synthetic_day"].to_pylist()) == [1, 1, 1, 2, 2, 2]
-    with pytest.raises(pa.ArrowInvalid):
-        partition_events(tmp_path / "events.parquet", tmp_path / "new")
-
-
-def test_invalid_date_or_manifest_fails(tmp_path):
-    source(tmp_path / "events.parquet", ["not-a-date"])
-    with pytest.raises(pa.ArrowInvalid):
-        partition_events(tmp_path / "events.parquet", tmp_path / "bad")
-    source(tmp_path / "events.parquet")
-    (tmp_path / "manifest.json").write_text(json.dumps({"events": 999}))
-    with pytest.raises(ValueError, match="manifest"):
-        partition_events(tmp_path / "events.parquet", tmp_path / "mismatch")
-
-
-def test_staging_refresh_scope_and_failed_upload(tmp_path):
-    source(tmp_path / "events.parquet")
-    client = Mock()
-    client.status.return_value = {"type": "DIRECTORY"}
-    with patch("src.module1.stage_hdfs.webhdfs_upload") as upload:
-        stage_interactions(client, tmp_path, "http://localhost:9870", "root")
-        assert upload.call_count == 3
-    backup_path = client.rename.call_args_list[0].args[1]
-    assert backup_path.startswith("/instacart/curated/interactions.__backup_")
-    assert client.rename.call_args_list[1].args[1] == "/instacart/curated/interactions"
-    client.delete.assert_called_once_with(backup_path, recursive=True)
-    client.reset_mock()
-    with patch("src.module1.stage_hdfs.webhdfs_upload", side_effect=RuntimeError("network")):
-        with pytest.raises(RuntimeError):
-            stage_interactions(client, tmp_path, "http://localhost:9870", "root")
-    assert client.delete.call_count == 1
-    failed_path = client.delete.call_args.args[0]
-    assert failed_path.startswith("/instacart/curated/interactions.__staging_")
-    assert client.delete.call_args.kwargs == {"recursive": True}
-    client.rename.assert_not_called()
-
-
-def test_staging_promotion_failure_restores_previous_target(tmp_path):
-    source(tmp_path / "events.parquet")
-    client = Mock()
-    client.status.side_effect = [
-        {"type": "DIRECTORY"},  # Existing target is moved to the backup.
-        None,  # Failed promotion did not create a replacement target.
-    ]
-    client.rename.side_effect = [None, RuntimeError("promotion failed"), None]
-
-    with patch("src.module1.stage_hdfs.webhdfs_upload"):
-        with pytest.raises(RuntimeError, match="promotion failed"):
-            stage_interactions(client, tmp_path, "http://localhost:9870", "root")
-
-    target = "/instacart/curated/interactions"
-    backup = client.rename.call_args_list[0].args[1]
-    staging = client.rename.call_args_list[1].args[0]
-    assert client.rename.call_args_list[0].args == (target, backup)
-    assert client.rename.call_args_list[1].args == (staging, target)
-    assert client.rename.call_args_list[2].args == (backup, target)
-    client.delete.assert_called_once_with(staging, recursive=True)
-
-
 def test_cap30_mask_tracks_rows_after_sort():
     orders = pd.DataFrame(
         {
@@ -162,64 +75,6 @@ def test_cap30_mask_tracks_rows_after_sort():
     assert cleaned.set_index("order_id").loc[2, "days_since_prior_order"] == 31
     assert cleaned.set_index("order_id").loc[1, "days_since_prior_order"] == 0
     assert stats["dow_mismatch_after_recovery"] == 0
-
-
-def test_refresh_replaces_stale_dates_and_preserves_other_tables(tmp_path):
-    import shutil
-
-    storage = tmp_path / "hdfs"
-    storage.mkdir()
-    preserved = storage / "instacart/curated/orders/keep.txt"
-    preserved.parent.mkdir(parents=True)
-    preserved.write_text("untouched")
-
-    class LocalHdfs:
-        def location(self, path):
-            result = storage / path.lstrip("/")
-            assert result.resolve().is_relative_to(storage.resolve())
-            return result
-
-        def makedirs(self, path):
-            self.location(path).mkdir(parents=True, exist_ok=True)
-
-        def status(self, path, strict=False):
-            location = self.location(path)
-            if not location.exists():
-                if strict:
-                    raise FileNotFoundError(path)
-                return None
-            return {"type": "DIRECTORY" if location.is_dir() else "FILE"}
-
-        def delete(self, path, recursive):
-            if self.location(path).exists():
-                shutil.rmtree(self.location(path))
-
-        def rename(self, src, dst):
-            self.location(src).rename(self.location(dst))
-
-    client = LocalHdfs()
-
-    uploaded_rewrite_options = []
-
-    def upload(path, local, webhdfs_url, user, *, rewrite_datanode_to_localhost=True):
-        uploaded_rewrite_options.append(rewrite_datanode_to_localhost)
-        shutil.copyfile(local, client.location(path))
-
-    feed = tmp_path / "feed"
-    feed.mkdir()
-    with patch("src.module1.stage_hdfs.webhdfs_upload", side_effect=upload):
-        source(feed / "events.parquet")
-        stage_interactions(client, feed, "unused", "root")
-        source(feed / "events.parquet", ["2025-02-03"] * 4)
-        stage_interactions(client, feed, "unused", "root")
-    result = ds.dataset(
-        storage / "instacart/curated/interactions", format="parquet", partitioning="hive"
-    ).to_table()
-    assert result.num_rows == 4
-    assert set(result["synthetic_date"].to_pylist()) == {"2025-02-03"}
-    assert uploaded_rewrite_options
-    assert all(option is True for option in uploaded_rewrite_options)
-    assert preserved.read_text() == "untouched"
 
 
 def test_webhdfs_must_not_accept_empty_single_hop_create(tmp_path):
@@ -325,40 +180,48 @@ def test_generator_enforces_and_validates_monotonicity():
     assert o2_min >= o1_max + 1000
 
 
-def test_validate_clean_parquets_rejects_corrupt_file_before_hdfs_upload(tmp_path):
-    from src.module1.stage_hdfs import CURATED_TABLES, DIMENSION_TABLES, stage_curated, validate_clean_parquets
-
+def test_validate_clean_parquets_and_events_preflight_before_landing_upload(tmp_path):
     clean_dir = tmp_path / "clean"
     clean_dir.mkdir()
-    for _, filename in CURATED_TABLES + DIMENSION_TABLES:
+    for _, filename in LANDING_FILES:
         pq.write_table(pa.table({"x": [1]}), clean_dir / filename)
-    (clean_dir / "order_products__prior.parquet").write_bytes(b"TRUNCATED_NO_FOOTER")
+    pq.write_table(pa.table({"event_id": ["1_1"], "synthetic_date": ["2024-01-01"]}), tmp_path / "events.parquet")
 
+    validate_clean_parquets(clean_dir)
+    assert validate_events_parquet(tmp_path / "events.parquet") == 1
+
+    (clean_dir / "order_products__prior.parquet").write_bytes(b"TRUNCATED_NO_FOOTER")
     with pytest.raises(ValueError, match="order_products__prior\\.parquet.*corrupted"):
         validate_clean_parquets(clean_dir)
 
     mock_client = Mock()
-    with patch("src.module1.stage_hdfs.upload_file") as upload_mock:
+    with patch("src.module1.stage_hdfs.webhdfs_upload") as upload_mock:
         with pytest.raises(ValueError, match="order_products__prior\\.parquet"):
-            stage_curated(mock_client, "http://namenode:9870", "root", clean_dir=clean_dir)
+            stage_landing(mock_client, tmp_path, "http://namenode:9870", "root", clean_dir=clean_dir)
     upload_mock.assert_not_called()
 
 
-def test_stage_hdfs_curated_only_skips_raw_upload(tmp_path):
+def test_stage_landing_uploads_all_clean_parquets_and_events_atomically(tmp_path):
     from src.module1.stage_hdfs import main as stage_main
+
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    for _, filename in LANDING_FILES:
+        pq.write_table(pa.table({"x": [1]}), clean_dir / filename)
+    feed_dir = tmp_path / "feed"
+    feed_dir.mkdir()
+    pq.write_table(pa.table({"event_id": ["1_1"], "synthetic_date": ["2024-01-01"]}), feed_dir / "events.parquet")
 
     with (
         patch("src.module1.stage_hdfs.InsecureClient") as client_cls,
-        patch("src.module1.stage_hdfs.stage_raw") as raw_mock,
-        patch("src.module1.stage_hdfs.stage_curated") as curated_mock,
-        patch("src.module1.stage_hdfs.stage_places") as places_mock,
-        patch("src.module1.stage_hdfs.stage_interactions") as interactions_mock,
-        patch("src.module1.stage_hdfs.print_tree"),
+        patch("src.module1.stage_hdfs.ensure_dirs") as mkdir_mock,
+        patch("src.module1.stage_hdfs.webhdfs_upload") as upload_mock,
     ):
-        rc = stage_main(["--curated-only", "--webhdfs", "http://namenode:9870", "--clean-dir", str(tmp_path)])
+        rc = stage_main(["--webhdfs", "http://namenode:9870", "--clean-dir", str(clean_dir), "--feed", str(feed_dir)])
     assert rc == 0
     client_cls.assert_called_once()
-    raw_mock.assert_not_called()
-    curated_mock.assert_called_once()
-    places_mock.assert_called_once()
-    interactions_mock.assert_called_once()
+    assert mkdir_mock.call_count == 3
+    uploaded_targets = sorted(call.args[0] for call in upload_mock.call_args_list)
+    assert len(uploaded_targets) == 7
+    assert "/instacart/landing/events.parquet" in uploaded_targets
+    assert "/instacart/landing/orders.parquet" in uploaded_targets

@@ -832,6 +832,13 @@ def test_control_room_benchmarks_projects_live_module4_summary(tmp_path):
     src_asset = Path(__file__).resolve().parents[1] / "docs" / "assets" / "current-hardening-2026-10-03.json"
     (assets / "current-hardening-2026-10-03.json").write_text(src_asset.read_text(encoding="utf-8"), encoding="utf-8")
 
+    m1_dir = tmp_path / "results" / "module1" / "live"
+    m1_dir.mkdir(parents=True)
+    (m1_dir / "iceberg_commit.json").write_text(
+        json_mod.dumps({"catalog": "lakehouse", "namespace": "instacart", "tables": {"orders": {"snapshot_id": 99}}}),
+        encoding="utf-8",
+    )
+
     m4_dir = tmp_path / "results" / "module4" / "live"
     m4_dir.mkdir(parents=True)
     (m4_dir / "performance.json").write_text(json_mod.dumps({"stages": []}), encoding="utf-8")
@@ -839,12 +846,13 @@ def test_control_room_benchmarks_projects_live_module4_summary(tmp_path):
         "checkpoint": {"reused_als_model": False, "model_path": "hdfs:///instacart/models/als/als-live"},
         "als": {
             "split_summary": {"official_train_overlap": 0, "order_sets_disjoint": True},
-            "unified_ranker": {"holdout_roc_auc": 0.812, "auc_evaluation_scope": "out_of_sample_user_fold"},
+            "ranker": {"holdout_roc_auc": 0.812, "auc_evaluation_scope": "out_of_sample_user_fold"},
             "evaluation": {"cohorts": {"all_official_train_users": {"metrics": {"unified_ranker": {"10": {"ndcg_at_k": 0.14}}}}}},
         },
     }
     (m4_dir / "summary.json").write_text(json_mod.dumps(summary), encoding="utf-8")
     loaded = read_control_room_benchmarks(tmp_path)
+    assert loaded["live_lakehouse_snapshots"]["tables"]["orders"]["snapshot_id"] == 99
     assert loaded["live_module4_split"]["official_train_overlap"] == 0
     assert loaded["live_module4_split"]["order_sets_disjoint"] is True
     assert loaded["live_module4_ranker"]["auc_evaluation_scope"] == "out_of_sample_user_fold"

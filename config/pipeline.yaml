@@ -12,7 +12,13 @@ synthesis:
     lo_s: 5.0
     hi_s: 120.0
 
-# 1b. Batch Analytics Knobs
+# 1b. Lakehouse Storage (Apache Iceberg ACID on HDFS) & Batch Analytics Knobs
+storage:
+  iceberg:
+    catalog: "lakehouse"
+    namespace: "instacart"
+    warehouse_subpath: "warehouse"
+
 analytics:
   min_support: 100                 # Minimum prior purchases for Top Reordered leaderboard (full data)
 
@@ -78,6 +84,7 @@ streaming:
   mongo_top_k: 20
   full_max_offsets_per_trigger: 25000
   kafka_partitions: 4
+  dlq_topic: "instacart.events.dlq"
   spark_total_cores: 2             # 2 executors x 1 core x 768m across BOTH workers; leaves 2c free for Workspace 1
   spark_executor_cores: 1
   spark_executor_memory: "768m"

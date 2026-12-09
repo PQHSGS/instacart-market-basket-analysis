@@ -120,7 +120,7 @@ def test_browser_workflow_cleanup_owns_resources_and_preserves_failures(tmp_path
         "config/pipeline.yaml", "pyproject.toml", "deploy/dashboard/requirements/api.txt",
     ]),
     ("module3-full.yml", ["main", "feat/**"], [
-        "src/common/runtime.py", "src/module1/clean.py", "src/module1/partition_events.py",
+        "src/common/runtime.py", "src/module1/clean.py", "src/module1/lakehouse_ingest.py",
         "src/module3/stream.py", "scripts/compose_runner.py", "scripts/fetch_instacart.py",
         "scripts/dashboard/api_validation.py", "config/pipeline.yaml", "pyproject.toml",
         "tests/helpers.py", "tests/test_module3_checkpoint_version.py",

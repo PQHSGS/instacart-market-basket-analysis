@@ -24,8 +24,8 @@ from pymongo import MongoClient
 from src.module2.analytics import analyze
 from src.module2.config import Config as BatchConfig
 from src.module2.data import read_tables, validate
-from src.module2.fixtures import create_fixture
-from src.common.spark import hdfs_sha256, hdfs_write_json
+from src.module2.fixtures import create_fixture, ingest_fixture
+from src.common.spark import ICEBERG_CATALOG, ICEBERG_NAMESPACE, iceberg_table_name, read_iceberg_snapshots
 from src.module4.config import Config, session
 from src.module4.data import read_inputs, validate_inputs, validate_source_receipts
 from src.module4.graph import pagerank
@@ -80,26 +80,17 @@ def _fixture_frames(spark):
 
 def _prepare_fixture(spark, root: str):
     tables = _fixture_frames(spark)
-    jvm = spark._jvm
-    hadoop_config = spark.sparkContext._jsc.hadoopConfiguration()
-    sources = {}
+    spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {ICEBERG_CATALOG}.{ICEBERG_NAMESPACE}")
+    snapshots = {}
     for name, frame in tables.items():
-        relative = "dimensions/products" if name == "products" else name
-        path = f"{root}/curated/{relative}"
-        frame.coalesce(1).write.parquet(path)
-        location = jvm.org.apache.hadoop.fs.Path(path)
-        fs = location.getFileSystem(hadoop_config)
-        files = [status.getPath() for status in fs.listStatus(location) if status.isFile()]
-        parquet_files = [file_path for file_path in files if file_path.getName().endswith(".parquet")]
-        if len(parquet_files) != 1:
-            raise RuntimeError(f"Fixture staging expected one Parquet file under {path}")
-        source_name = "products" if name == "products" else name
-        sources[source_name] = {
+        fqn = iceberg_table_name(name)
+        frame.writeTo(fqn).using("iceberg").createOrReplace()
+        latest = read_iceberg_snapshots(spark, fqn, limit=1)
+        snapshots[name] = {
             "rows": frame.count(),
-            "sha256": hdfs_sha256(spark, parquet_files[0].toString()),
+            "snapshot_id": latest[0]["snapshot_id"] if latest else None,
         }
-    hdfs_write_json(spark, f"{root}/curated/_sources.json", sources)
-    return sources
+    return snapshots
 
 
 def run_cli(root: Path, fixture_root: str, output_root: str, run_id: str, model_version: str, graph_version: str):
@@ -300,7 +291,7 @@ def run_cross_module() -> int:
     root = runtime.root.rstrip("/") + f"/_module4_cross_module/{token}"
     database = f"module4_cross_{token}"
     os.environ["MODULE4_MONGO_DATABASE"] = database
-    spark = session(runtime)
+    spark = session(Config(root=root, master=runtime.master, shuffle_partitions=2))
     path = spark._jvm.org.apache.hadoop.fs.Path(root)
     fs = path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
     try:
@@ -309,12 +300,13 @@ def run_cross_module() -> int:
         with tempfile.TemporaryDirectory(prefix="module4-cross-") as directory:
             fixture = create_fixture(Path(directory) / "fixture")
             fs.copyFromLocalFile(False, False, spark._jvm.org.apache.hadoop.fs.Path(str(fixture)), path)
+        ingest_fixture(spark, root)
         batch_config = BatchConfig(root=root, master=runtime.master, shuffle_partitions=2)
         tables = read_tables(spark, batch_config)
         batch_validation = validate(spark, batch_config, tables)
         _, outputs = analyze(spark, tables, batch_validation["counts"], min_support=1)
-        outputs["user_features"].write.mode("error").parquet(batch_config.features())
-        feature_users = spark.read.parquet(batch_config.features()).count()
+        outputs["user_features"].writeTo(batch_config.features()).using("iceberg").createOrReplace()
+        feature_users = spark.table(batch_config.features()).count()
         module4_tables = read_inputs(spark, Config(root=root))
         module4_validation = validate_inputs(module4_tables)
         receipt = validate_source_receipts(spark, Config(root=root), module4_tables)

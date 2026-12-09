@@ -6,11 +6,8 @@ from src.module2.eventlog import parse_event_logs, attach_metrics
 
 
 def test_paths_and_protocol():
-    assert (
-        Config(root="hdfs://namenode:8020/instacart/").table("products")
-        == "hdfs://namenode:8020/instacart/curated/dimensions/products"
-    )
-    assert Config(root="file:///tmp/fixture").features() == "file:///tmp/fixture/features/user_features"
+    assert Config(root="hdfs://namenode:8020/instacart/").table("products") == "lakehouse.instacart.products"
+    assert Config(root="file:///tmp/fixture").features() == "lakehouse.instacart.user_features"
     with pytest.raises(ValueError):
         Config(repetitions=1)
     with pytest.raises(ValueError):
@@ -24,9 +21,13 @@ def test_benchmark_checks():
     verify_join("SortMergeJoin SortMergeJoin", "SortMergeJoin")
     with pytest.raises(ValueError):
         verify_join("BroadcastHashJoin", "SortMergeJoin")
-    verify_pruning("PartitionFilters: [], PushedFilters: []", False)
+    verify_pruning("BatchScan lakehouse.instacart.interactions[]", False)
     with pytest.raises(ValueError):
-        verify_pruning("PartitionFilters: [], PushedFilters: []", True)
+        verify_pruning("BatchScan lakehouse.instacart.interactions[]", True)
+    verify_pruning(
+        "BatchScan lakehouse.instacart.interactions[id#1] filters=[synthetic_year=2024, synthetic_month=1, synthetic_day=1]",
+        True,
+    )
 
 
 def test_event_metrics_retry_speculation_and_attribution(tmp_path):

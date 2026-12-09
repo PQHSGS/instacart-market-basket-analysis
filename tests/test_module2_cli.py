@@ -199,14 +199,24 @@ def test_existing_run_output_is_preserved(tmp_path, cli_runtime):
 
 def test_stats_uses_canonical_config_features_handoff(tmp_path, monkeypatch, cli_runtime):
     written: list[tuple[str, str]] = []
+    iceberg_written: list[tuple[str, str]] = []
 
     class _FakeWriter:
         def mode(self, mode_name: str):
             return SimpleNamespace(parquet=lambda path: written.append((mode_name, path)))
 
+    class _FakeIcebergWriter:
+        def __init__(self, target: str):
+            self.target = target
+
+        def using(self, fmt: str):
+            assert fmt == "iceberg"
+            return SimpleNamespace(createOrReplace=lambda: iceberg_written.append(("iceberg", self.target)))
+
     def _frame():
-        frame = Mock(spec=["write", "unpersist"])
+        frame = Mock(spec=["write", "writeTo", "unpersist"])
         frame.write = _FakeWriter()
+        frame.writeTo = lambda target: _FakeIcebergWriter(target)
         return frame
 
     outputs = {
@@ -221,6 +231,7 @@ def test_stats_uses_canonical_config_features_handoff(tmp_path, monkeypatch, cli
     }
     monkeypatch.setattr(cli, "analyze", Mock(return_value=({"ok": True}, outputs)))
     monkeypatch.setattr(cli, "tag_features", Mock(side_effect=lambda frame, *_args: frame))
+    monkeypatch.setattr(cli, "read_iceberg_snapshots", Mock(return_value=[{"snapshot_id": 101}]))
 
     assert cli.main(["stats", "--skip-serving", "--output", str(tmp_path), "--run-id", "stats-test"]) == 0
 
@@ -228,4 +239,5 @@ def test_stats_uses_canonical_config_features_handoff(tmp_path, monkeypatch, cli
     expected_features = cli.Config().features()
     assert report["status"] == "passed"
     assert report["analytics"]["user_features"] == expected_features
-    assert ("overwrite", expected_features) in written
+    assert report["analytics"]["user_features_snapshot"] == {"snapshot_id": 101}
+    assert ("iceberg", expected_features) in iceberg_written

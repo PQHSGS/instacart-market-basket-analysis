@@ -1,11 +1,10 @@
 # ruff: noqa: E402 -- imports intentionally follow pytest.importorskip.
 
 from datetime import date
-import json
 import pytest
 pyspark = pytest.importorskip("pyspark")
 from pyspark.sql import functions as F
-from src.module2.fixtures import create_fixture
+from src.module2.fixtures import create_fixture, ingest_fixture
 from src.module2.config import Config, session
 from src.module2.data import read_tables, validate
 from src.module2.analytics import analyze, department_hour_pivot_unpivot, history
@@ -27,6 +26,7 @@ def context(tmp_path_factory):
     root = create_fixture(directory / "fixture")
     config = Config(root=root.as_uri(), shuffle_partitions=2)
     spark = session(config, directory / "events")
+    ingest_fixture(spark, root)
     yield spark, config, read_tables(spark, config), root
     spark.stop()
 
@@ -98,13 +98,6 @@ def test_validation_rejects_corruption(context):
     )
     with pytest.raises(ValueError, match="duplicate"):
         validate(spark, config, corrupt)
-    receipt_path = root / "curated/interactions/_handoff.json"
-    original = receipt_path.read_text()
-    receipt = json.loads(original)
-    receipt["source_rows"] += 1
-    try:
-        receipt_path.write_text(json.dumps(receipt))
-        with pytest.raises(ValueError, match="count mismatch"):
-            validate(spark, config, tables)
-    finally:
-        receipt_path.write_text(original)
+    mismatch = dict(tables, interactions=tables["interactions"].limit(1))
+    with pytest.raises(ValueError, match="total-records"):
+        validate(spark, config, mismatch)

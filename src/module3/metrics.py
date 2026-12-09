@@ -15,11 +15,13 @@ _SESSION_TOTAL_KEYS = {
     "input_rows",
     "valid_records",
     "invalid_records",
+    "dlq_events",
     "dedup_dropped_rows",
     "watermark_dropped_rows",
     "finalized_rows",
     "bundles_created",
 }
+_DLQ_SAMPLE_KEYS = {"topic", "partition", "offset", "reason", "payload"}
 _BATCH_HISTORY_KEYS = {
     "batch_id",
     "input_rows",
@@ -39,6 +41,7 @@ _INT_FIELDS = (
     "add_batch_ms",
     "valid_records",
     "invalid_records",
+    "dlq_events",
     "dedup_dropped_rows",
     "watermark_dropped_rows",
     "state_rows_total",
@@ -63,6 +66,7 @@ FIELDS = {
     "event_time_watermark",
     "valid_records",
     "invalid_records",
+    "dlq_events",
     "dedup_dropped_rows",
     "watermark_dropped_rows",
     "state_rows_total",
@@ -74,6 +78,7 @@ FIELDS = {
     "policy",
     "session_totals",
     "recent_batches",
+    "dlq_recent_samples",
     "ingestion_to_output_latency",
 }
 
@@ -157,6 +162,18 @@ def validate_snapshot(document):
         if not isinstance(entry["ts"], str) or not 1 <= len(entry["ts"]) <= 64:
             raise ValueError("invalid recent_batches timestamp")
 
+    dlq_samples = document["dlq_recent_samples"]
+    if not isinstance(dlq_samples, list) or len(dlq_samples) > 5:
+        raise ValueError("invalid dlq_recent_samples list")
+    for sample in dlq_samples:
+        if not isinstance(sample, dict) or set(sample) != _DLQ_SAMPLE_KEYS:
+            raise ValueError("invalid dlq_recent_samples item keys")
+        if not _valid_int64(sample["partition"], minimum=0) or not _valid_int64(sample["offset"], minimum=0):
+            raise ValueError("invalid dlq_recent_samples partition/offset")
+        for str_key in ("topic", "reason", "payload"):
+            if not isinstance(sample[str_key], str) or len(sample[str_key]) > 256:
+                raise ValueError(f"invalid dlq_recent_samples {str_key}")
+
     latency = document["ingestion_to_output_latency"]
     if not isinstance(latency, dict):
         raise ValueError("invalid streaming latency")
@@ -223,6 +240,14 @@ def canonicalize_snapshot_for_json(document):
             "proc_rate": int(entry["proc_rate"]) if _is_integer(entry["proc_rate"]) else entry["proc_rate"],
         }
         for entry in document["recent_batches"]
+    ]
+    canonical["dlq_recent_samples"] = [
+        {
+            **sample,
+            "partition": int(sample["partition"]),
+            "offset": int(sample["offset"]),
+        }
+        for sample in document["dlq_recent_samples"]
     ]
     latency = dict(document["ingestion_to_output_latency"])
     if latency.get("status") == "measured":
@@ -306,6 +331,8 @@ def build_snapshot(
     policy=None,
     session_totals=None,
     recent_batches=None,
+    dlq_events: int = 0,
+    dlq_recent_samples=None,
 ):
     """Pair rates, Spark quality/watermark/dedup state, and latency from the same completed batch."""
     if progress.get("batchId") != sink_result.get("batch_id"):
@@ -330,6 +357,7 @@ def build_snapshot(
         "input_rows": int(progress["numInputRows"]),
         "valid_records": extracted["valid_records"],
         "invalid_records": extracted["invalid_records"],
+        "dlq_events": max(0, int(dlq_events)),
         "dedup_dropped_rows": extracted["dedup_dropped_rows"],
         "watermark_dropped_rows": extracted["watermark_dropped_rows"],
         "finalized_rows": finalized_rows,
@@ -341,6 +369,7 @@ def build_snapshot(
         else default_totals
     )
     resolved_batches = list(recent_batches[-24:]) if recent_batches is not None else []
+    resolved_dlq_samples = list(dlq_recent_samples[-5:]) if dlq_recent_samples is not None else []
     return validate_snapshot({
         "schema_version": 1,
         "source_namespace": source_namespace,
@@ -354,9 +383,11 @@ def build_snapshot(
         "processed_rows_per_second": rate("processedRowsPerSecond"),
         "finalized_rows": finalized_rows,
         "bundles_created": bundles_created,
+        "dlq_events": max(0, int(dlq_events)),
         "policy": resolved_policy,
         "session_totals": resolved_totals,
         "recent_batches": resolved_batches,
+        "dlq_recent_samples": resolved_dlq_samples,
         "ingestion_to_output_latency": sink_result["ingestion_to_output_latency"],
         **extracted,
     })

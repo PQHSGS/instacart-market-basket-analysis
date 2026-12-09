@@ -1,6 +1,5 @@
 import hashlib
 import json
-import re
 import statistics
 import time
 from contextlib import contextmanager
@@ -47,15 +46,16 @@ def verify_join(text, operator):
 
 
 def verify_pruning(text, restricted):
-    filters = re.findall(r"PartitionFilters: \[(.*?)\],", text)
-    require(bool(filters), "Missing file scan PartitionFilters evidence")
+    scan_lines = [line for line in text.splitlines() if "BatchScan" in line and "interactions" in line]
+    require(bool(scan_lines), "Missing Iceberg BatchScan evidence")
+    has_partition_pushdown = any(
+        "synthetic_year" in line and "synthetic_month" in line and "synthetic_day" in line
+        for line in scan_lines
+    )
     if restricted:
-        require(
-            any("synthetic_year" in f and "synthetic_month" in f and "synthetic_day" in f for f in filters),
-            "No date partition pruning",
-        )
+        require(has_partition_pushdown, "No Iceberg partition filter pushdown")
     else:
-        require(all(not f.strip() for f in filters), "Baseline unexpectedly has partition filters")
+        require(not has_partition_pushdown, "Baseline unexpectedly has Iceberg partition filters")
 
 
 def join_query(tables, strategy):

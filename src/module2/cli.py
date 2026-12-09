@@ -13,7 +13,7 @@ from ..common.runtime import (
     save_redacted_json,
     validate_run_id,
 )
-from ..common.spark import spark_conf_summary, stop_spark_safely
+from ..common.spark import read_iceberg_snapshots, spark_conf_summary, stop_spark_safely
 from .config import Config, session
 from .data import read_tables, validate, require
 from .analytics import analyze, publish_mongo, tag_features
@@ -34,9 +34,6 @@ def main(argv=None):
     parser.add_argument("--output", type=Path, default=Path("results/module2"))
     parser.add_argument("--run-id", help="Stable caller-supplied publication identity for a run-scoped retry")
     parser.add_argument("--min-support", type=int, default=None)
-    parser.add_argument(
-        "--source-events", type=Path, help="Also verify current local source against staging receipt"
-    )
     parser.add_argument(
         "--skip-serving", action="store_true", help="Explicitly skip MongoDB publication (fixture/local runs)"
     )
@@ -73,20 +70,14 @@ def main(argv=None):
         )
         tables = read_tables(spark, config)
         report["validation"] = validate(spark, config, tables)
-        if args.source_events:
-            from src.common.runtime import file_sha256
-
-            require(
-                file_sha256(args.source_events) == report["validation"]["source_receipt"]["source_sha256"],
-                "Current source differs from the staged source",
-            )
         print("[HANDOFF VALIDATION]", report["validation"]["counts"], flush=True)
         if args.command in ("all", "stats"):
             summary, outputs = analyze(spark, tables, report["validation"]["counts"], args.min_support)
             save_redacted_json(output / "analytics.json", summary)
             feature_timestamp = report["environment"]["timestamp_utc"]
             outputs["user_features"] = tag_features(outputs["user_features"], run_id, feature_timestamp)
-            outputs["user_features"].write.mode("overwrite").parquet(config.features())
+            outputs["user_features"].writeTo(config.features()).using("iceberg").createOrReplace()
+            uf_snap = read_iceberg_snapshots(spark, config.features(), limit=1)
             for name in (
                 "batch_product_metrics",
                 "department_metrics",
@@ -105,6 +96,7 @@ def main(argv=None):
                 "summary": "analytics.json",
                 "mongo_published": not args.skip_serving,
                 "user_features": config.features(),
+                "user_features_snapshot": uf_snap[0] if uf_snap else None,
                 "feature_scope": "prior_only",
                 "feature_run_id": run_id,
             }

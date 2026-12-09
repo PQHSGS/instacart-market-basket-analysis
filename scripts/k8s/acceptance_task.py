@@ -66,17 +66,15 @@ def _check_hdfs_readback(run_id: str) -> dict[str, Any]:
     import requests
 
     response = requests.get(
-        f"http://namenode:9870/webhdfs/v1/instacart/{run_id}/curated/_sources.json",
-        params={"op": "OPEN", "user.name": "k8spipeline"}, timeout=30,
+        f"http://namenode:9870/webhdfs/v1/instacart/{run_id}/warehouse/instacart",
+        params={"op": "LISTSTATUS", "user.name": "k8spipeline"}, timeout=30,
     )
     response.raise_for_status()
-    payload = response.json()
-    if not isinstance(payload, dict) or not payload:
-        raise TaskError("HDFS curated source manifest is empty")
-    for table, record in payload.items():
-        if not isinstance(table, str) or not isinstance(record, dict) or type(record.get("rows")) is not int:
-            raise TaskError("HDFS curated source manifest entry invalid")
-    return {"tables": len(payload), "manifest_sha256": sha256_json(payload)}
+    statuses = response.json().get("FileStatuses", {}).get("FileStatus", [])
+    tables = sorted(item.get("pathSuffix", "") for item in statuses if item.get("type") == "DIRECTORY")
+    if len(tables) < 7:
+        raise TaskError(f"HDFS Iceberg namespace incomplete ({len(tables)} tables): {tables}")
+    return {"tables": len(tables), "manifest_sha256": sha256_json(tables)}
 
 
 def check_executor_benchmark(module2_receipt: dict[str, Any]) -> dict[str, Any]:

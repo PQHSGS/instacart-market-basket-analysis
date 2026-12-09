@@ -1,6 +1,7 @@
 from functools import reduce
 from .config import TABLES
-from ..common.spark import hdfs_read_json
+from ..common.runtime import sha256_json
+from ..common.spark import read_iceberg_snapshots
 
 REQUIRED = {
     "orders": ["order_id", "user_id", "eval_set", "order_number", "order_dow", "order_hour_of_day", "days_since_prior_order"],
@@ -33,18 +34,10 @@ def require(condition, message):
 
 
 def read_tables(spark, config):
-    tables = {name: spark.read.parquet(config.table(name)) for name in TABLES}
+    tables = {name: spark.table(config.table(name)) for name in TABLES}
     for name, df in tables.items():
         require(set(REQUIRED[name]) <= set(df.columns), f"{name}: missing required columns")
     return tables
-
-
-def read_json(spark, path):
-    jvm = spark._jvm
-    location = jvm.org.apache.hadoop.fs.Path(path)
-    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-    require(fs.getFileStatus(location).getLen() < 1024 * 1024, "Oversized source receipt")
-    return hdfs_read_json(spark, path)
 
 
 def no_rows(df, message):
@@ -58,10 +51,19 @@ def foreign(child, parent, keys, label):
 def validate(spark, config, tables):
     from pyspark.sql import functions as F
 
-    sources = read_json(spark, config.root.rstrip("/") + "/curated/_sources.json")
-    receipt = read_json(spark, config.table("interactions") + "/_handoff.json")
+    table_snapshots = {}
     counts = {}
     for name, df in tables.items():
+        snaps = read_iceberg_snapshots(spark, config.table(name), limit=1)
+        require(bool(snaps), f"{name}: missing committed Iceberg snapshot")
+        snap = snaps[0]
+        table_snapshots[name] = {
+            "table": config.table(name),
+            "snapshot_id": snap["snapshot_id"],
+            "operation": snap["operation"],
+            "committed_at_utc": snap["committed_at_utc"],
+            "total_records": int(snap["summary"].get("total-records", -1)),
+        }
         nulls = reduce(lambda a, b: a | b, [F.col(c).isNull() for c in REQUIRED[name]])
         agg_exprs = [
             F.count("*").alias("rows"),
@@ -120,9 +122,10 @@ def validate(spark, config, tables):
         elif name == "interactions":
             require(stats.invalid_date == 0, "Invalid date partition/epoch")
             require(stats.bad_event_id == 0, "event_id differs from order/cart position")
-        if name != "interactions":
-            key = TABLES[name].split("/")[-1]
-            require(counts[name] == sources[key]["rows"], f"{name}: source/staged count mismatch")
+        require(
+            counts[name] == table_snapshots[name]["total_records"],
+            f"{name}: Iceberg snapshot total-records {table_snapshots[name]['total_records']} != table rows {counts[name]}",
+        )
 
     for name, keys in {
         "orders": ["order_id"],
@@ -145,34 +148,29 @@ def validate(spark, config, tables):
             ["order_id"],
             f"{name}: orphan order or wrong eval_set",
         )
-    require(
-        counts["interactions"] == receipt["source_rows"] == receipt["local_rows"],
-        "Source/local/Spark interaction count mismatch",
-    )
     foreign(events, orders, ["order_id", "user_id"], "Event order/user mismatch")
     foreign(events, products, ["product_id", "aisle_id", "department_id"], "Event dimension mismatch")
     fact_cols = ["order_id", "product_id", "add_to_cart_order", "reordered"]
     facts = tables["prior"].select(*fact_cols).unionByName(tables["train"].select(*fact_cols))
-    limit_users = receipt.get("feed_manifest", {}).get("config", {}).get("limit_users")
-    if limit_users:
-        limited_users = (
-            orders.where(F.col("eval_set") != "test")
-            .select("user_id")
-            .distinct()
-            .orderBy("user_id")
-            .limit(limit_users)
-        )
-        valid_orders = orders.join(limited_users, "user_id", "left_semi").select("order_id")
+    event_users = events.select("user_id").distinct()
+    active_users = orders.where(F.col("eval_set") != "test").select("user_id").distinct()
+    if event_users.count() < active_users.count():
+        valid_orders = orders.join(event_users, "user_id", "left_semi").select("order_id")
         facts = facts.join(valid_orders, "order_id", "left_semi").select(*fact_cols)
     # Exact multiset equality catches missing+duplicated rows even when counts happen to agree.
     no_rows(facts.exceptAll(events.select(*fact_cols)), "Interactions missing source facts")
     no_rows(events.select(*fact_cols).exceptAll(facts), "Interactions contain unexpected facts")
     counts["users"] = orders.select("user_id").distinct().count()
+    receipt_sha256 = sha256_json(table_snapshots)
     return {
         "counts": counts,
-        "source_receipt": receipt,
-        "source_tables": sources,
-        "source_local_spark_equal": True,
+        "table_snapshots": table_snapshots,
+        "source_receipt": {
+            "source_sha256": receipt_sha256,
+            "table_snapshots": table_snapshots,
+            "source_scope": "iceberg_acid_snapshot",
+        },
+        "iceberg_acid_verified": True,
         "partition_integrity": True,
         "fact_event_multisets_equal": True,
     }

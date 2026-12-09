@@ -45,13 +45,23 @@ def main() -> None:
         run_step("generate", *generate_args)
     if args.step in ("all", "stage"):
         root = Path(__file__).resolve().parents[1]
-        print("==> [Module 1] Ensuring HDFS services (namenode, datanode) are running...", flush=True)
+        print("==> [Module 1] Ensuring HDFS and Spark services are running...", flush=True)
         subprocess.run(
-            ["docker", "compose", "up", "-d", "namenode", "datanode"],
+            ["docker", "compose", "up", "-d", "--wait", "namenode", "datanode", "spark-master", "spark-worker", "spark-worker-2"],
             cwd=root,
             check=True,
         )
         run_step("stage_hdfs", "--feed", args.output_dir)
+        subprocess.run(
+            [
+                "docker", "compose", "exec", "-T", "spark-master", "python3",
+                "-m", "src.module1.lakehouse_ingest",
+                "--master", "spark://spark-master:7077",
+                "--root", "hdfs://namenode:8020/instacart",
+            ],
+            cwd=root,
+            check=True,
+        )
 
 
 if __name__ == "__main__":

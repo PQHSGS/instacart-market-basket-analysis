@@ -16,7 +16,7 @@ and a serving layer exposes versioned results.
 ```mermaid
 flowchart LR
   source["Six Instacart CSV tables"] --> m1["Module 1: validate, clean, synthesize"]
-  m1 --> hdfs[("HDFS: curated Parquet and replay feed")]
+  m1 --> hdfs[("HDFS: Apache Iceberg ACID Lakehouse")]
   hdfs --> m2["Module 2: batch analytics"]
   hdfs --> ab["Modules 4A/4B: ALS and co-purchase graph"]
   m1 --> kafka[("Kafka: purchase-event replay")]
@@ -31,9 +31,9 @@ flowchart LR
 
 | Module | Responsibility |
 |---|---|
-| **1 — Ingestion and storage** | Validate and clean six related source tables, generate deterministic replay events, stage partitioned Parquet in HDFS, and publish keyed purchase events to Kafka. |
+| **1 — Ingestion and storage** | Validate and clean six related source tables, generate sorted replay events, commit ACID Apache Iceberg tables (`lakehouse.instacart.*`) on HDFS, and publish keyed purchase events to Kafka. |
 | **2 — Batch analytics** | Compute prior-history product, department, user and time-pattern analytics; publish MongoDB metrics and descriptive HDFS user features; verify Spark join, partition-pruning, and executor scaling. |
-| **3 — Speed layer** | Validate and deduplicate Kafka events within 10-minute watermark state, aggregate finalized 30m/120m sliding event-time trends, and publish telemetry and immutable trend bundles. |
+| **3 — Speed layer** | Validate and deduplicate Kafka events within watermarked RocksDB state, quarantine poison events to Kafka DLQ (`instacart.events.dlq`), aggregate finalized sliding event-time trends, and publish immutable SHA-256 trend bundles. |
 | **4A — ALS & Unified Ranker** | Fit implicit-feedback ALS (`strength_log`) from prior interactions, unite candidates (`History ∪ ALS ∪ 1-Hop Graph ∪ Popularity`), and train a leakage-free Spark MLlib LogisticRegression ranker (`unified_logreg`) with component attributions. |
 | **4B — Product graph** | Build prior-basket co-purchase relationships, weighted degree, GraphFrames PageRank, and Top-8 `top_neighbors` per vertex while retaining isolated catalog products. |
 | **4C — Hybrid** | Read ready batch generations and eligible immutable trend bundles at an explicit cutoff, rank candidates on demand, and promote versioned snapshots in MongoDB. |
@@ -68,7 +68,7 @@ See the [requirements baseline](docs/Proposal.md#4-dataset) and
 All Control Room views run on a single URL: **`http://127.0.0.1:18000/`**. Pick either mode below:
 
 ### Option A — Full Live Stack (HDFS + Kafka + Spark Streaming + Unified Ranker + Web UI)
-Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka (4 partitions), HDFS, Spark Master + 2 Workers (`2 × 2c × 3584m` capacity; batch `2 × 2c × 2816m` executors, streaming `2 × 1c × 768m` RocksDB + 2 free cores for live parallel benchmarks), MongoDB (`1.5 GiB` WiredTiger cache), the unified `206,209`-shopper (`3.42M` orders / `32.4M` prior rows / `49,688`-product GraphFrames) dataset staged in Docker volumes, continuous Spark Structured Streaming, and the 3-Workspace Web Control Room with live Kafka scenario triggers enabled:
+Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka (4 partitions + `instacart.events.dlq`), HDFS (`HadoopCatalog` Apache Iceberg warehouse), Spark Master + 2 Workers (`2 × 2c × 3584m` capacity; batch `2 × 2c × 2816m` executors, streaming `2 × 1c × 768m` RocksDB + 2 free cores for live parallel benchmarks), MongoDB (`1.5 GiB` WiredTiger cache), the unified `206,209`-shopper (`3.42M` orders / `32.4M` prior rows / `49,688`-product GraphFrames) dataset, continuous Spark Structured Streaming, and the 3-Workspace Web Control Room with live Kafka scenario triggers enabled:
 
 ```bash
 python scripts/dashboard/demo.py live-up

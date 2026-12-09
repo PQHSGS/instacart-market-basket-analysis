@@ -275,32 +275,38 @@
       const m4Ranker = arts.live_module4_ranker || {};
       const m4Ckpt = arts.live_module4_checkpoint || {};
       const m4Mongo = arts.live_module4_mongo_validation || {};
+      const lakeSnaps = arts.live_lakehouse_snapshots || {};
+      const snapTables = lakeSnaps.tables || {};
+      const snapEntries = Object.entries(snapTables).filter(([, s]) => s && s.snapshot_id);
+      const lakeLine = snapEntries.length
+        ? `<li><strong>Iceberg ACID:</strong> <code>${esc(lakeSnaps.catalog || "lakehouse")}.${esc(lakeSnaps.namespace || "instacart")}</code> · ${snapEntries.length} tables (${snapEntries.slice(0, 3).map(([t, s]) => `${esc(t)}#${String(s.snapshot_id).slice(-6)}`).join(", ")})</li>`
+        : `<li><strong>Iceberg ACID:</strong> HadoopCatalog atomic commits &amp; snapshot isolation.</li>`;
       const splitLine = m4Split.order_sets_disjoint != null
-        ? `<li><strong>Chronological Split:</strong> <code>order_sets_disjoint=${String(m4Split.order_sets_disjoint)}</code> · <code>official_train_overlap=${fmtNum(m4Split.official_train_overlap)}</code> · ${fmtNum(m4Split.prior_order_count)} prior vs ${fmtNum(m4Split.official_train_order_count)} train orders</li>`
-        : `<li><strong>Chronological Split:</strong> Prior orders fit features &amp; ALS; official train baskets held strictly as truth.</li>`;
+        ? `<li><strong>Holdout Split:</strong> <code>disjoint=${String(m4Split.order_sets_disjoint)}</code> · <code>train_overlap=${fmtNum(m4Split.official_train_overlap)}</code> · ${fmtNum(m4Split.training_orders)} train / ${fmtNum(m4Split.heldout_orders)} eval orders</li>`
+        : `<li><strong>Holdout Split:</strong> Chronological prior fit; official train baskets held strictly as truth.</li>`;
       const rankerLine = m4Ranker.holdout_roc_auc != null
-        ? `<li><strong>Unified Stage-2 Ranker:</strong> Out-of-sample holdout ROC-AUC <strong>${Number(m4Ranker.holdout_roc_auc).toFixed(4)}</strong> (scope: <code>${esc(m4Ranker.auc_evaluation_scope || "out_of_sample_user_fold")}</code>)${m4Ckpt.reused_als_model != null ? ` · ALS checkpoint: <code>${m4Ckpt.reused_als_model ? "reused" : "trained"}</code>` : ""}</li>`
-        : `<li><strong>Unified Stage-2 Ranker:</strong> Deterministic 25% unseen-user fold ROC-AUC + <code>unified_logreg</code> blended priors &amp; Graph PageRank.</li>`;
+        ? `<li><strong>Stage-2 Ranker:</strong> ROC-AUC <strong>${Number(m4Ranker.holdout_roc_auc).toFixed(4)}</strong> (<code>${esc(m4Ranker.auc_evaluation_scope || "out_of_sample_user_fold")}</code>)${m4Ckpt.reused_als_model != null ? ` · ALS: <code>${m4Ckpt.reused_als_model ? "reused" : "trained"}</code>` : ""}</li>`
+        : `<li><strong>Stage-2 Ranker:</strong> <code>unified_logreg</code> blended priors, ALS, and Graph PageRank.</li>`;
       const mongoLine = m4Mongo.single_writer_policy
-        ? `<li><strong>Atomic Staging-Swap:</strong> <code>${esc(m4Mongo.single_writer_policy)}</code> · before=${m4Mongo.validation_before_promote ? "pass" : "—"} · after=${m4Mongo.validation_after_promote ? "pass" : "—"} (${fmtNum(m4Mongo.recommendations?.documents)} user recs + ${fmtNum(m4Mongo.graph?.documents)} graph nodes)</li>`
-        : `<li><strong>Atomic Staging-Swap:</strong> Write <code>__staging</code> collections &rarr; validate schema &amp; counts &rarr; promote active pointer atomically.</li>`;
-      integrityWrap.innerHTML = `<ul style="margin:0;padding-left:1.15rem">${splitLine}${rankerLine}${mongoLine}</ul>`;
+        ? `<li><strong>Mongo Swap:</strong> <code>${esc(m4Mongo.single_writer_policy)}</code> · ${fmtNum(m4Mongo.recommendations?.documents)} user recs + ${fmtNum(m4Mongo.graph?.documents)} nodes</li>`
+        : `<li><strong>Mongo Swap:</strong> Staging validation &rarr; atomic <code>active</code> pointer flip.</li>`;
+      integrityWrap.innerHTML = `<ul style="margin:0;padding-left:1.15rem">${lakeLine}${splitLine}${rankerLine}${mongoLine}</ul>`;
     }
 
     const evalWrap = $("eval-als-wrap");
     if (evalWrap) {
       const liveEval = arts.live_module4_evaluation;
       const evalDoc = liveEval || state.alsEval;
-      const evalSourceLabel = liveEval ? `Live Run (${esc(liveEval.run_dir || "current")})` : "Archived Full Evaluation";
+      const evalSourceLabel = liveEval ? `Live (${esc(liveEval.run_dir || "current")})` : "Archived Full Run";
       const head = $("eval-als-heading");
-      if (head) head.textContent = `Chronological Offline Evaluation (${evalSourceLabel})`;
+      if (head) head.textContent = `Offline Ranking Evaluation (${evalSourceLabel})`;
       const cohort = evalDoc?.cohorts?.all_official_train_users;
       const metricsMap = cohort?.metrics || {};
       const modelOrder = [
-        ["unified_ranker", "Unified Ranker (Stage-2)"],
-        ["als", "ALS (Implicit Matrix Fact.)"],
-        ["personal_frequency", "Personal Frequency Baseline"],
-        ["global_popularity", "Global Popularity Baseline"],
+        ["unified_ranker", "Unified Ranker"],
+        ["als", "ALS Factors"],
+        ["personal_frequency", "Personal Freq."],
+        ["global_popularity", "Global Pop."],
       ].filter(([k]) => metricsMap[k]);
       const evalRows = [];
       for (const [mKey, mLabel] of modelOrder) {
@@ -313,11 +319,11 @@
       const reordUnified = hist.reordered?.unified_ranker?.["10"]?.recall_at_k ?? hist.reordered?.als?.["10"]?.recall_at_k;
       const newUnified = hist.new_to_user?.unified_ranker?.["10"]?.recall_at_k ?? hist.new_to_user?.als?.["10"]?.recall_at_k;
       const histNote = reordUnified != null || newUnified != null
-        ? `<p class="muted small-note" style="margin:0.45rem 0 0"><strong>History Split @K=10 Recall:</strong> Repeat Purchases = <strong>${reordUnified != null ? Number(reordUnified).toFixed(4) : "—"}</strong> · Novel Discovery (new-to-user) = <strong>${newUnified != null ? Number(newUnified).toFixed(4) : "—"}</strong></p>`
+        ? `<p class="muted small-note" style="margin:0.45rem 0 0"><strong>Recall@10 by History:</strong> Repeat = <strong>${reordUnified != null ? Number(reordUnified).toFixed(4) : "—"}</strong> · Novel = <strong>${newUnified != null ? Number(newUnified).toFixed(4) : "—"}</strong></p>`
         : "";
       evalWrap.innerHTML = evalRows.length
         ? `<table>
-            <thead><tr><th>Model</th><th>@K</th><th>NDCG</th><th>MAP</th><th>Recall</th><th>Catalog Cov.</th><th>Pop. Gini</th><th>Norm. Entropy</th></tr></thead>
+            <thead><tr><th>Model</th><th>K</th><th>NDCG</th><th>MAP</th><th>Recall</th><th>Cov.</th><th>Gini</th><th>Entropy</th></tr></thead>
             <tbody>${evalRows.map(([mLabel, kStr, rec]) => `
               <tr>
                 <td>${esc(mLabel)}</td>
@@ -325,7 +331,7 @@
                 <td><strong>${fmtNum(rec.ndcg_at_k, 4)}</strong></td>
                 <td>${fmtNum(rec.map_at_k, 4)}</td>
                 <td>${fmtNum(rec.recall_at_k, 4)}</td>
-                <td>${rec.catalog_coverage != null ? `${(Number(rec.catalog_coverage) * 100).toFixed(2)}%` : "—"}</td>
+                <td>${fmtNum(rec.catalog_coverage)}</td>
                 <td>${rec.popularity_gini != null ? fmtNum(rec.popularity_gini, 3) : "—"}</td>
                 <td>${rec.normalized_entropy != null ? fmtNum(rec.normalized_entropy, 3) : "—"}</td>
               </tr>`).join("")}
@@ -347,21 +353,20 @@
         apiGet("/api/v1/batch/products?limit=8"),
       ]);
       const topDepts = (depts.items || []).slice(0, 5)
-        .map((d) => `${esc(d.department)} (${fmtNum(d.prior_purchases)})`)
+        .map((d) => `Dept #${d.department_id} (${fmtNum(d.purchase_count)})`)
         .join(" · ");
       const rows = (prods.items || []).map((p) => `
         <tr>
           <td>#${p.product_id}</td>
-          <td>${esc(p.product_name || `Product #${p.product_id}`)}</td>
-          <td>${esc(p.department || "—")}</td>
-          <td>${fmtNum(p.prior_purchases)}</td>
+          <td>${fmtNum(p.purchase_count)}</td>
+          <td>${fmtNum(p.unique_users)}</td>
           <td>${p.reorder_rate != null ? `${(Number(p.reorder_rate) * 100).toFixed(1)}%` : "—"}</td>
         </tr>`).join("");
       wrap.innerHTML = `
         <div class="muted small-note" style="margin-bottom:0.4rem"><strong>Top Departments:</strong> ${topDepts || "None"}</div>
         <table>
-          <thead><tr><th>Product ID</th><th>Product</th><th>Department</th><th>Prior Purchases</th><th>Reorder Rate</th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="5" class="muted">No batch product metrics published yet.</td></tr>`}</tbody>
+          <thead><tr><th>Product ID</th><th>Prior Purchases</th><th>Unique Shoppers</th><th>Reorder Rate</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="4" class="muted">No batch product metrics published yet.</td></tr>`}</tbody>
         </table>`;
     } catch (err) {
       wrap.innerHTML = `<span class="muted">Batch catalog unavailable: ${esc(err.message)}</span>`;
@@ -617,16 +622,21 @@
       const dedupTot = Number(tot.dedup_dropped_rows ?? snap.dedup_dropped_rows ?? 0);
       const wmDropTot = Number(tot.watermark_dropped_rows ?? snap.watermark_dropped_rows ?? 0);
       const validTot = Number(tot.valid_records ?? snap.valid_records ?? 0);
-      const invTot = Number(tot.invalid_records ?? snap.invalid_records ?? 0);
-      $("stm-dedup-val").textContent = m.available ? `${fmtNum(dedupTot)} dup · ${fmtNum(wmDropTot)} late · ${fmtNum(invTot)} poison` : "0 · 0 · 0";
+      const dlqTot = Number(tot.dlq_events ?? snap.dlq_events ?? 0);
+      const dlqSamples = snap.dlq_recent_samples || [];
+      const latestDlq = dlqSamples.length ? dlqSamples[dlqSamples.length - 1] : null;
+      const dlqNote = latestDlq
+        ? ` · Last DLQ: ${latestDlq.reason} (off ${latestDlq.offset})`
+        : "";
+      $("stm-dedup-val").textContent = m.available ? `${fmtNum(dedupTot)} dup · ${fmtNum(wmDropTot)} late · ${fmtNum(dlqTot)} DLQ` : "0 · 0 · 0";
       $("stm-dedup-sub").textContent = m.available
-        ? `Valid schema: ${fmtNum(validTot)} | ${state.lastDispatchedText}`
+        ? `Valid: ${fmtNum(validTot)}${dlqNote} | ${state.lastDispatchedText}`
         : state.lastDispatchedSub;
 
       const wmText = snap.event_time_watermark ? new Date(snap.event_time_watermark).toLocaleTimeString() : "Priming";
       $("stm-wm-val").textContent = m.available ? wmText : "—";
       $("stm-wm-sub").textContent = m.available
-        ? `RocksDB: ${fmtNum(snap.state_rows_total)} rows (${fmtBytes(snap.state_memory_bytes)}) · Evicted: ${fmtNum(snap.state_rows_removed ?? 0)} · ${fmtNum(tot.bundles_created ?? snap.bundles_created)} bundles`
+        ? `RocksDB: ${fmtNum(snap.state_rows_total)} rows (${fmtBytes(snap.state_memory_bytes)}) · Evicted: ${fmtNum(snap.state_rows_removed ?? 0)}`
         : "Bounded Spark RocksDB state store";
 
       const ioLat = snap.ingestion_to_output_latency || {};

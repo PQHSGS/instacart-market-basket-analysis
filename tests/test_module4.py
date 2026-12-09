@@ -263,28 +263,23 @@ def test_data_contract_rejects_corruption_before_training(tables, corruption):
         validate_inputs(invalid)
 
 
-def test_staged_receipt_checks_real_parquet_hash_and_count(spark, tmp_path):
-    import json
-    from src.module2.fixtures import create_fixture
+def test_staged_receipt_checks_real_iceberg_snapshot_and_count(spark, tmp_path):
+    from src.module2.fixtures import create_fixture, ingest_fixture
     from src.module4.config import Config
     from src.module4.data import read_inputs, validate_source_receipts
 
     root = create_fixture(tmp_path / "source")
     config = Config(root=root.as_uri())
+    ingest_fixture(spark, root)
     frames = read_inputs(spark, config)
     receipt = validate_source_receipts(spark, config, frames)
+    assert receipt["source_scope"] == "iceberg_acid_snapshot"
     assert receipt["inputs"]["order_products_prior"]["rows"] == 24
-    path = root / "curated/_sources.json"
-    source = json.loads(path.read_text())
-    source["orders"]["rows"] += 1
-    path.write_text(json.dumps(source))
-    with pytest.raises(ValueError, match="row count"):
-        validate_source_receipts(spark, config, frames)
-    source["orders"]["rows"] -= 1
-    source["orders"]["sha256"] = "0" * 64
-    path.write_text(json.dumps(source))
-    with pytest.raises(ValueError, match="SHA-256"):
-        validate_source_receipts(spark, config, frames)
+    assert isinstance(receipt["inputs"]["order_products_prior"]["snapshot_id"], int)
+
+    mismatch_frames = dict(frames, orders=frames["orders"].limit(1))
+    with pytest.raises(ValueError, match="total-records"):
+        validate_source_receipts(spark, config, mismatch_frames)
 
 
 def test_graphframes_failure_is_not_replaced_with_fallback(spark, monkeypatch):

@@ -11,7 +11,6 @@ from src.module1.config import SyntheticConfig
 from src.module1 import clean as raw_clean
 from src.module1.event_reader import SCHEMA_FIELDS, event_sort_key, iter_ordered_events
 from src.module1.generate import expand_events, finalize, main as generate_main, prepare_orders
-from src.module1.partition_events import partition_events
 from src.module1.producer import main as producer_main, publish_rows
 from src.module1 import producer as replay
 
@@ -617,7 +616,6 @@ def test_generate_sort_by_event_time_preserves_partition_columns(tmp_path):
     orders, prior, products = _generation_fixture()
     clean_dir = tmp_path / "clean"
     out_dir = tmp_path / "out"
-    part_dir = tmp_path / "partitioned"
     clean_dir.mkdir()
     orders.to_parquet(clean_dir / "orders.parquet", index=False)
     prior.to_parquet(clean_dir / "order_products__prior.parquet", index=False)
@@ -633,9 +631,6 @@ def test_generate_sort_by_event_time_preserves_partition_columns(tmp_path):
     assert table["order_number"].null_count == 0
     rows = table.select(["event_time_epoch_ms", "user_id", "order_id", "add_to_cart_order", "event_id"]).to_pylist()
     assert rows == sorted(rows, key=event_sort_key)
-
-    receipt = partition_events(out_dir / "events.parquet", part_dir)
-    assert receipt["source_rows"] == receipt["local_rows"] == table.num_rows
 
 
 class _Future:

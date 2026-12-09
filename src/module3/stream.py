@@ -15,6 +15,7 @@ import time
 from ..common.mongo import mongo_client
 from ..common.runtime import safe_error_text
 from .config import Config
+from .dlq import extract_kafka_offset_ranges, route_poison_to_dlq
 from .parse import from_kafka
 from .sink_mongo import ensure_indexes as ensure_sink_indexes, write_mongo
 from .trend_bundle import (
@@ -143,12 +144,14 @@ def run_stream(
         "input_rows": 0,
         "valid_records": 0,
         "invalid_records": 0,
+        "dlq_events": 0,
         "dedup_dropped_rows": 0,
         "watermark_dropped_rows": 0,
         "finalized_rows": 0,
         "bundles_created": 0,
     }
     recent_batches: deque[dict] = deque(maxlen=24)
+    dlq_recent_samples: deque[dict] = deque(maxlen=5)
     stream_policy = {
         "window_short": config.window_short,
         "window_long": config.window_long,
@@ -162,9 +165,22 @@ def run_stream(
         input_rows = int(progress["numInputRows"])
         finalized_rows = max(0, int(sink_result.get("finalized_rows") or 0))
         bundles_created = max(0, int(sink_result.get("bundles_created") or 0))
+        dlq_sent = 0
+        if extracted["invalid_records"] > 0:
+            start_offsets, end_offsets = extract_kafka_offset_ranges(progress, config.topic)
+            if end_offsets:
+                dlq_sent, samples = route_poison_to_dlq(
+                    config.bootstrap_servers,
+                    config.topic,
+                    config.dlq_topic,
+                    start_offsets,
+                    end_offsets,
+                )
+                dlq_recent_samples.extend(samples)
         session_totals["input_rows"] += input_rows
         session_totals["valid_records"] += extracted["valid_records"]
         session_totals["invalid_records"] += extracted["invalid_records"]
+        session_totals["dlq_events"] += dlq_sent
         session_totals["dedup_dropped_rows"] += extracted["dedup_dropped_rows"]
         session_totals["watermark_dropped_rows"] += extracted["watermark_dropped_rows"]
         session_totals["finalized_rows"] += finalized_rows
@@ -194,6 +210,8 @@ def run_stream(
             policy=stream_policy,
             session_totals=session_totals,
             recent_batches=list(recent_batches),
+            dlq_events=dlq_sent,
+            dlq_recent_samples=list(dlq_recent_samples),
         )
         publish_snapshot(config, document)
 

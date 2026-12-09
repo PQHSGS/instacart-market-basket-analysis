@@ -14,7 +14,7 @@ from src.module4.sink_mongo import (
 
 def test_module4_config_paths_and_validation():
     config = Config(root="hdfs://namenode:8020/instacart")
-    assert config.table("prior").endswith("/curated/order_products_prior")
+    assert config.table("prior") == "lakehouse.instacart.order_products_prior"
     with pytest.raises(ValueError, match="between 0 and 1"):
         Config(graph_reset_probability=1.0)
 

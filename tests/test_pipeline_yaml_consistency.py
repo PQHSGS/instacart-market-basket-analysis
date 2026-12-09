@@ -57,6 +57,14 @@ def test_modules_load_single_source_of_truth_from_pipeline_yaml():
     assert int(full_profile["min_support"]) == 100
     assert int(full_profile["als_blocks"]) == int(als_yaml["als_blocks"])
 
+    from src.common.spark import ICEBERG_CATALOG, ICEBERG_NAMESPACE
+
+    iceberg_yaml = config_section(root, "storage", "iceberg")
+    streaming_yaml = config_section(root, "streaming")
+    assert iceberg_yaml["catalog"] == ICEBERG_CATALOG
+    assert iceberg_yaml["namespace"] == ICEBERG_NAMESPACE
+    assert m3.dlq_topic == str(streaming_yaml["dlq_topic"])
+
 
 def test_ranker_config_matches_pipeline_yaml():
     pytest.importorskip("pyspark")

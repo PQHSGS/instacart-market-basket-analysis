@@ -14,13 +14,38 @@ from .runtime import safe_error_text
 
 
 
+ICEBERG_CATALOG = "lakehouse"
+ICEBERG_NAMESPACE = "instacart"
+
 #: Configuration keys every module session must set identically.
 INVARIANT_SPARK_CONFIG: dict[str, str] = {
     "spark.sql.session.timeZone": "UTC",
     "spark.sql.ansi.enabled": "true",
     "spark.sql.debug.maxToStringFields": "200",
     "spark.sql.maxMetadataStringLength": "10000",
+    "spark.sql.extensions": "org.apache.iceberg.spark.extensions.IcebergSparkSessionExtensions",
+    f"spark.sql.catalog.{ICEBERG_CATALOG}": "org.apache.iceberg.spark.SparkCatalog",
+    f"spark.sql.catalog.{ICEBERG_CATALOG}.type": "hadoop",
 }
+
+
+def iceberg_warehouse_uri(root: str) -> str:
+    """Resolve the Hadoop-backed Iceberg warehouse URI scoped under ``root``."""
+    cleaned = str(root).strip().rstrip("/")
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("Dataset root is required to resolve Iceberg warehouse URI")
+    if "://" in cleaned:
+        return f"{cleaned}/warehouse"
+    return (Path(cleaned) / "warehouse").resolve().as_uri()
+
+
+def iceberg_table_name(
+    table_name: str,
+    namespace: str = ICEBERG_NAMESPACE,
+    catalog: str = ICEBERG_CATALOG,
+) -> str:
+    """Return canonical three-part Iceberg catalog identifier."""
+    return f"{catalog}.{namespace}.{table_name}"
 
 #: Settings applied only when a controlled physical-plan benchmark needs
 #: adaptive execution and automatic broadcast joins turned off.
@@ -116,6 +141,10 @@ def build_session(
         builder = builder.config(key, value)
     for key, value in INVARIANT_SPARK_CONFIG.items():
         builder = builder.config(key, value)
+    builder = builder.config(
+        f"spark.sql.catalog.{ICEBERG_CATALOG}.warehouse",
+        iceberg_warehouse_uri(config.root),
+    )
 
     spark = builder.getOrCreate()
     spark.sparkContext.setLogLevel("WARN")
@@ -191,16 +220,29 @@ def hdfs_write_json(spark: Any, path: str, value: Mapping[str, Any], *, overwrit
         stream.close()
 
 
-def hdfs_sha256(spark: Any, path: str) -> str:
-    """Compute the SHA-256 hex digest of an HDFS file inside the JVM without copying bytes to Python."""
-    jvm = spark._jvm
-    location = jvm.org.apache.hadoop.fs.Path(path)
-    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-    stream = fs.open(location)
-    try:
-        return str(jvm.org.apache.commons.codec.digest.DigestUtils.sha256Hex(stream))
-    finally:
-        stream.close()
+def read_iceberg_snapshots(spark: Any, table_fqn: str, *, limit: int = 5) -> list[dict[str, Any]]:
+    """Query committed Iceberg snapshot metadata ordered newest-first."""
+    rows = (
+        spark.table(f"{table_fqn}.snapshots")
+        .orderBy("committed_at", ascending=False)
+        .limit(int(limit))
+        .collect()
+    )
+    snapshots: list[dict[str, Any]] = []
+    for row in rows:
+        committed = row["committed_at"]
+        summary_raw = row["summary"]
+        summary = {str(k): str(v) for k, v in summary_raw.items()} if summary_raw else {}
+        snapshots.append(
+            {
+                "snapshot_id": int(row["snapshot_id"]),
+                "parent_id": int(row["parent_id"]) if row["parent_id"] is not None else None,
+                "operation": str(row["operation"]),
+                "committed_at_utc": committed.isoformat() if committed is not None else None,
+                "summary": summary,
+            }
+        )
+    return snapshots
 
 
 def _resolve_staging_root(spark: Any, staging_root: str | None = None) -> str:

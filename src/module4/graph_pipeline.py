@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from ..common.spark import clear_job_group, hdfs_exists, stage_parquet
+from ..common.spark import clear_job_group, stage_parquet
 from .config import Config
 from .graph import (
     build_edges,
@@ -22,13 +22,11 @@ def _attach_catalog_and_neighbors(spark, config: Config, raw_metrics, edges, pro
     from pyspark.sql import functions as F
 
     catalog = products.select("product_id", "product_name", "aisle_id", "department_id")
-    aisles_path = config.root.rstrip("/") + "/curated/dimensions/aisles"
-    departments_path = config.root.rstrip("/") + "/curated/dimensions/departments"
-    if hdfs_exists(spark, aisles_path):
-        aisles = spark.read.parquet(aisles_path).select("aisle_id", "aisle")
+    if spark.catalog.tableExists(config.table("aisles")):
+        aisles = spark.table(config.table("aisles")).select("aisle_id", "aisle")
         catalog = catalog.join(F.broadcast(aisles), "aisle_id", "left")
-    if hdfs_exists(spark, departments_path):
-        departments = spark.read.parquet(departments_path).select("department_id", "department")
+    if spark.catalog.tableExists(config.table("departments")):
+        departments = spark.table(config.table("departments")).select("department_id", "department")
         catalog = catalog.join(F.broadcast(departments), "department_id", "left")
 
     nbr_win = Window.partitionBy("src").orderBy(F.desc("weight"), F.asc("dst"))

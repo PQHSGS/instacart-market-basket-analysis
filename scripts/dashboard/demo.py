@@ -286,25 +286,39 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 [
                     "docker", "compose", "exec", "-T", "spark-master", "python3",
                     "-m", "src.module1.stage_hdfs",
-                    "--curated-only",
                     "--webhdfs", "http://namenode:9870",
                     "--no-rewrite-datanode-to-localhost",
                 ]
             )
 
-            m2_out = ROOT / "results" / "module2" / run_id
-            m4_out = ROOT / "results" / "module4" / run_id
-            if m2_out.exists():
-                shutil.rmtree(m2_out)
-            if m4_out.exists():
-                shutil.rmtree(m4_out)
+            for out_dir in (
+                ROOT / "results" / "module1" / run_id,
+                ROOT / "results" / "module2" / run_id,
+                ROOT / "results" / "module4" / run_id,
+            ):
+                if out_dir.exists():
+                    shutil.rmtree(out_dir)
             run(
                 [
                     "docker", "compose", "exec", "-T", "namenode", "hdfs", "dfs", "-rm", "-r", "-f",
+                    "/instacart/warehouse",
                     f"/instacart/staging/{run_id}",
                     f"/instacart/checkpoints/module4/{run_id}",
                     f"/instacart/models/als/als-{run_id}",
                     f"/instacart/models/als/als-{run_id}.module4.json",
+                ]
+            )
+            run(
+                [
+                    "docker", "compose", "exec", "-T", "spark-master", "python3",
+                    "-m", "src.module1.lakehouse_ingest",
+                    "--master", "spark://spark-master:7077",
+                    "--root", "hdfs://namenode:8020/instacart",
+                    "--shuffle-partitions", str(shuffle_parts),
+                    "--executor-memory", str(profile["executor_memory"]),
+                    "--executor-cores", str(profile["executor_cores"]),
+                    "--total-cores", str(profile["total_cores"]),
+                    "--summary-out", f"results/module1/{run_id}/iceberg_commit.json",
                 ]
             )
             run(

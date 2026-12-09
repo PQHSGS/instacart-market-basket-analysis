@@ -264,10 +264,20 @@ def step_module1() -> dict:
         [
             sys.executable, "-m", "src.module1.stage_hdfs", "--feed", str(feed_dir),
             "--webhdfs", os.environ.get("PIPELINE_WEBHDFS_URL", ""),
-            "--hdfs-root", values["PIPELINE_HDFS_ROOT"], "--raw-dir", str(INPUT_ROOT),
+            "--hdfs-root", values["PIPELINE_HDFS_ROOT"],
             "--clean-dir", str(clean_dir), "--no-rewrite-datanode-to-localhost", "--user", "k8spipeline",
         ],
         env=env, log_path=work_root / "stage.log", timeout=step_timeout,
+    )
+    spark_master = os.environ.get("SPARK_MASTER", "spark://spark-master:7077")
+    _subprocess(
+        [
+            sys.executable, "-m", "src.module1.lakehouse_ingest",
+            "--root", values["PIPELINE_HDFS_URI"],
+            "--master", spark_master,
+            "--summary-out", str(work_root / "iceberg_commit.json"),
+        ],
+        env=env, log_path=work_root / "lakehouse_ingest.log", timeout=step_timeout,
     )
     receipt = {
         "schema_version": 1, "run_id": values["PIPELINE_RUN_ID"], "mode": values["PIPELINE_MODE"],
