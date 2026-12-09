@@ -349,7 +349,7 @@ def main(argv: list[str] | None = None) -> int:
         pq_writer = pq.ParquetWriter(sorted_tmp, schema, compression=PARQUET_COMPRESSION)
         try:
             buf: list[dict] = []
-            for row in iter_ordered_events(src_path, input_sorted=False):
+            for row in iter_ordered_events(src_path, input_sorted=False, columns=schema.names):
                 buf.append(row)
                 if len(buf) >= 65_536:
                     pq_writer.write_table(pa.Table.from_pylist(buf, schema=schema))
