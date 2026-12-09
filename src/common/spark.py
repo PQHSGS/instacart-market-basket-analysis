@@ -142,12 +142,16 @@ def stop_spark_safely(spark: Any) -> str | None:
     """Clean staging artifacts and stop a SparkSession if present."""
     if spark is None:
         return None
+    errors: list[str] = []
     try:
         cleanup_staging(spark)
-        spark.stop()
-        return None
     except Exception as exc:
-        return safe_error_text(exc)
+        errors.append(safe_error_text(exc))
+    try:
+        spark.stop()
+    except Exception as exc:
+        errors.append(safe_error_text(exc))
+    return "; ".join(errors) if errors else None
 
 
 def hdfs_exists(spark: Any, path: str) -> bool:

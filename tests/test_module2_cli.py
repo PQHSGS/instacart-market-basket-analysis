@@ -28,8 +28,9 @@ def cli_runtime(monkeypatch):
         check_output=Mock(side_effect=FileNotFoundError("git unavailable")),
         CalledProcessError=subprocess.CalledProcessError,
     ))
-    spark = Mock(spec=["version", "_jvm", "sparkContext", "stop"])
+    spark = Mock(spec=["version", "_jvm", "sparkContext", "conf", "catalog", "stop"])
     spark.version = "3.5.5"
+    spark.conf.get.return_value = ""
     spark._jvm.java.lang.System.getProperty.return_value = "17.0.14"
     spark.sparkContext.getConf.return_value.getAll.return_value = [
         ("spark.master", "local[2]"),
@@ -220,7 +221,6 @@ def test_stats_uses_canonical_config_features_handoff(tmp_path, monkeypatch, cli
     }
     monkeypatch.setattr(cli, "analyze", Mock(return_value=({"ok": True}, outputs)))
     monkeypatch.setattr(cli, "tag_features", Mock(side_effect=lambda frame, *_args: frame))
-    cli_runtime.catalog = Mock()
 
     assert cli.main(["stats", "--skip-serving", "--output", str(tmp_path), "--run-id", "stats-test"]) == 0
 
