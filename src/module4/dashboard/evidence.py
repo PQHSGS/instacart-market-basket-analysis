@@ -339,6 +339,9 @@ def _metric_record(record: Any, k: int) -> dict[str, Any]:
             if name in record
             else None
         )
+    for optional_rate in ("popularity_gini", "normalized_entropy"):
+        if record.get(optional_rate) is not None:
+            output[optional_rate] = _number(record[optional_rate], f"evaluation.{optional_rate}", minimum=0, maximum=1)
     if "catalog_coverage" in record:
         output["catalog_coverage"] = _integer(record["catalog_coverage"], "evaluation.catalog_coverage")
     if "users_with_no_recommendations" in record:
@@ -828,6 +831,17 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
                         if isinstance(loaded, dict)
                         else {"run_dir": latest.name, "trials": loaded}
                     )
+            m4_summary = _safe_load(latest / "summary.json")
+            if isinstance(m4_summary, dict):
+                als_section = m4_summary.get("als") or {}
+                if isinstance(als_section.get("split_summary"), dict):
+                    artifacts["live_module4_split"] = {"run_dir": latest.name, **als_section["split_summary"]}
+                if isinstance(als_section.get("unified_ranker"), dict):
+                    artifacts["live_module4_ranker"] = {"run_dir": latest.name, **als_section["unified_ranker"]}
+                if isinstance(als_section.get("evaluation"), dict):
+                    artifacts["live_module4_evaluation"] = {"run_dir": latest.name, **als_section["evaluation"]}
+                if isinstance(m4_summary.get("checkpoint"), dict):
+                    artifacts["live_module4_checkpoint"] = {"run_dir": latest.name, **m4_summary["checkpoint"]}
 
     m2_dir = base / "results" / "module2"
     if m2_dir.is_dir():

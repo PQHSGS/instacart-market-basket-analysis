@@ -11,6 +11,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import json
 import posixpath
 import re
@@ -165,10 +166,29 @@ def stage_interactions(
     try:
         receipt = partition_events(feed_dir / "events.parquet", temp_dir)
         print(f"[interactions] validated {receipt['local_rows']:,} rows in {receipt['files']} files")
-        for file_path in sorted(temp_dir.rglob("*.parquet")) + [temp_dir / "_handoff.json"]:
-            relative_posix = file_path.relative_to(temp_dir).as_posix()
-            upload_file(client, f"{staging_path}/{relative_posix}", file_path, webhdfs_url, user,
-                        rewrite_datanode_to_localhost=rewrite_datanode_to_localhost)
+        files_to_upload = sorted(temp_dir.rglob("*.parquet")) + [temp_dir / "_handoff.json"]
+        upload_targets = [
+            (file_path, f"{staging_path}/{file_path.relative_to(temp_dir).as_posix()}")
+            for file_path in files_to_upload
+        ]
+        for parent in sorted({posixpath.dirname(hdfs_path) for _, hdfs_path in upload_targets}):
+            ensure_dirs(client, parent)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futures = [
+                pool.submit(
+                    webhdfs_upload,
+                    hdfs_path,
+                    file_path,
+                    webhdfs_url,
+                    user,
+                    rewrite_datanode_to_localhost=rewrite_datanode_to_localhost,
+                )
+                for file_path, hdfs_path in upload_targets
+            ]
+            for future in futures:
+                future.result()
+        for file_path, hdfs_path in upload_targets:
+            print(f"  [up  ] {file_path.name} -> {hdfs_path}", flush=True)
 
         if client.status(target_path, strict=False) is not None:
             client.rename(target_path, backup_path)

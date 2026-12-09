@@ -68,7 +68,7 @@ See the [requirements baseline](docs/Proposal.md#4-dataset) and
 All Control Room views run on a single URL: **`http://127.0.0.1:18000/`**. Pick either mode below:
 
 ### Option A — Full Live Stack (HDFS + Kafka + Spark Streaming + Unified Ranker + Web UI)
-Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka (4 partitions), HDFS, Spark Master + 2 Workers (`2 × 1c × 768m` RocksDB streaming + 2 free cores for live parallel benchmarks), MongoDB (`0.5 GiB` WiredTiger cache), the unified `206,209`-shopper (`3.42M` orders / `32.4M` prior rows / `49,688`-product GraphFrames) dataset staged in Docker volumes, continuous Spark Structured Streaming, and the 3-Workspace Web Control Room with live Kafka scenario triggers enabled:
+Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka (4 partitions), HDFS, Spark Master + 2 Workers (`2 × 2c × 3584m` capacity; batch `2 × 2c × 2816m` executors, streaming `2 × 1c × 768m` RocksDB + 2 free cores for live parallel benchmarks), MongoDB (`1.5 GiB` WiredTiger cache), the unified `206,209`-shopper (`3.42M` orders / `32.4M` prior rows / `49,688`-product GraphFrames) dataset staged in Docker volumes, continuous Spark Structured Streaming, and the 3-Workspace Web Control Room with live Kafka scenario triggers enabled:
 
 ```bash
 python scripts/dashboard/demo.py live-up

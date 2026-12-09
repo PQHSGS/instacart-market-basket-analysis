@@ -34,10 +34,10 @@ class Config:
     graph_min_edge_weight: int = 2
     graph_reset_probability: float = 0.15
     graph_max_iter: int = 10
-    executor_memory: str = "1792m"
+    executor_memory: str = "2816m"
     executor_cores: int = 2
     total_cores: int = 4
-    driver_memory: str = "1536m"
+    driver_memory: str = "2048m"
     als_blocks: int = 16
     mongodb_uri: str = "mongodb://localhost:27017/instacart"
     mongo_database: str = "instacart"
@@ -94,11 +94,16 @@ class Config:
         als_cfg = config_section(root_cfg, "models", "als")
         graph_cfg = config_section(root_cfg, "models", "graph")
         synth_cfg = config_section(root_cfg, "synthesis")
+        profile_cfg = root_cfg.get("profiles", {}).get("full", {})
         yaml_values: dict[str, object] = {
             "seed": int(synth_cfg["seed"]),
             "recommendation_k": int(als_cfg["recommendation_k"]),
             "als_blocks": int(als_cfg.get("als_blocks", cls.als_blocks)),
             "shuffle_partitions": int(als_cfg.get("shuffle_partitions", cls.shuffle_partitions)),
+            "executor_memory": str(profile_cfg.get("executor_memory", cls.executor_memory)),
+            "driver_memory": str(profile_cfg.get("driver_memory", cls.driver_memory)),
+            "executor_cores": int(profile_cfg.get("executor_cores", cls.executor_cores)),
+            "total_cores": int(profile_cfg.get("total_cores", cls.total_cores)),
             "graph_min_edge_weight": int(graph_cfg["min_edge_weight"]),
             "graph_reset_probability": float(graph_cfg["reset_probability"]),
             "graph_max_iter": int(graph_cfg["max_iter"]),

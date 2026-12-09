@@ -57,11 +57,12 @@ tmux new-session -d -s build 'cd /workspaces/instacart-market-basket-analysis &&
 1. Check `tmux capture-pane -pt build -S -15` (confirm no `command not found` typo).
 2. Check `stat -c '%y %n' /tmp/live-up.log /tmp/live-up.rc` and `tail -n 15 /tmp/live-up.log` to verify the timestamp is from the current run, not an earlier failure.
 3. Wait across multi-minute stages using the agent `schedule` tool rather than shell `sleep`.
+4. **Prevent GitHub Codespaces 30-minute idle auto-suspend**: Background Docker/Spark CPU inside `tmux` does **not** reset GitHub's idle clock. Schedule periodic short `gh codespace ssh` status checks every **10–15 minutes** during long batch runs, or raise `Default idle timeout` in GitHub Settings -> Codespaces.
 
 ## 4. State, Disk & CLI Hygiene
 
 - Before full `33.8M`-row synthesis or HDFS staging, inspect `nproc`, `free -h`, and `df -h /workspaces` (typical Codespace: `4 vCPU`, `15 GiB RAM`, `0 swap`, `32 GB` disk).
-- Verify all 6 curated files in `data/clean/*.parquet` (`orders`, `order_products__prior`, `order_products__train`, `products`, `aisles`, `departments`) pass PyArrow metadata checks, then purge any stale/corrupted `data/synthesized/latest`, `results/module*/live`, and temporary `.tar.gz` archives.
+- Verify all 6 curated files in `data/clean/*.parquet` (`orders`, `order_products__prior`, `order_products__train`, `products`, `aisles`, `departments`) pass PyArrow metadata checks, then purge any stale/corrupted `data/synthesized/latest`, Docker root-owned `results/module*/live` (`sudo rm -rf results/module2/live results/module4/live`), and temporary `.tar.gz` archives.
 - Keep local workspace tests that skip on missing Windows `pyspark` (such as `tests/test_module2_cli.py`) verified inside `spark-master` when changing Spark/Module 2/Module 4 boundaries:
   ```bash
   docker compose exec -T spark-master python3 -m pytest -q /workspace/tests/test_module2_cli.py

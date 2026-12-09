@@ -74,6 +74,8 @@ def test_ranking_metrics_use_k_denominator_and_tie_break(spark):
     assert result["recall_at_k"] == pytest.approx(0.75)
     assert result["map_at_k"] > 0
     assert result["catalog_coverage"] == 2
+    assert 0.0 <= result["popularity_gini"] <= 1.0
+    assert 0.0 <= result["normalized_entropy"] <= 1.0
 
 
 def test_internal_holdout_preserves_exact_baskets_and_releases_owned_cache(spark):

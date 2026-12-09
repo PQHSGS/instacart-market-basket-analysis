@@ -74,6 +74,7 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
             assert summary["model_type"] == "unified_logreg"
             assert summary["holdout_positive_rows"] >= 2
             assert summary["holdout_roc_auc"] is not None
+            assert summary["auc_evaluation_scope"] == "out_of_sample_user_fold"
             assert set(summary["feature_importances"]) == {
                 "f_als_norm", "f_graph_affinity", "f_graph_pagerank",
                 "f_reorder_recency", "f_purchase_ratio", "f_cycle_alignment",

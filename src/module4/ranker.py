@@ -202,7 +202,9 @@ def _assemble_stage1_features(
     popular_products,
     cfg: RankerConfig,
     evaluation_k: int,
+    precomputed_als_top=None,
 ):
+    from pyspark import StorageLevel
     from pyspark.sql import Window
     from pyspark.sql import functions as F
 
@@ -222,7 +224,11 @@ def _assemble_stage1_features(
             .select("user_id", "product_id")
         )
 
-        als_top = recommend_top_k(als_model, users, max(cfg.als_candidate_k, 1))
+        als_k = max(cfg.als_candidate_k, 1)
+        if precomputed_als_top is not None:
+            als_top = precomputed_als_top.where(F.col("als_rank") <= als_k).persist(StorageLevel.MEMORY_AND_DISK)
+        else:
+            als_top = recommend_top_k(als_model, users, als_k)
         try:
             als_feats = stage_parquet(
                 als_top.withColumn("_min_s", F.min("als_score").over(user_win))
@@ -330,6 +336,7 @@ def fit_and_score_unified_ranker(
     evaluation_k: int,
     ranker_config: RankerConfig | None = None,
     full_interactions=None,
+    precomputed_als_top=None,
 ) -> dict[str, Any]:
     """Fit vectorized Stage-2 Spark MLlib LogisticRegression on prior holdout, then infer across all users."""
     from pyspark import StorageLevel
@@ -435,17 +442,23 @@ def fit_and_score_unified_ranker(
             regParam=cfg.reg_param,
         )
         ranker_pipeline = Pipeline(stages=[assembler, scaler, logreg])
-        assembled_train = hold_dataset.select(*UNIFIED_FEATURE_COLS, "label").coalesce(4).persist(
+        assembled_train = hold_dataset.select("user_id", *UNIFIED_FEATURE_COLS, "label").coalesce(4).persist(
             StorageLevel.MEMORY_AND_DISK
         )
         owned_caches.append(assembled_train)
-        fitted_pipeline = ranker_pipeline.fit(assembled_train)
-        lr_model = fitted_pipeline.stages[-1]
-        preds_train = fitted_pipeline.transform(assembled_train)
+        # Compute genuine out-of-sample AUC on a deterministic 25% held-out user fold before final fit.
+        val_mask = F.pmod(F.col("user_id"), F.lit(4)) == 0
+        eval_val = assembled_train.where(val_mask)
+        eval_train = assembled_train.where(~val_mask)
         evaluator = BinaryClassificationEvaluator(
             rawPredictionCol="rawPrediction", labelCol="label", metricName="areaUnderROC"
         )
-        holdout_auc = float(evaluator.evaluate(preds_train))
+        eval_pipeline = ranker_pipeline.fit(eval_train)
+        preds_val = eval_pipeline.transform(eval_val)
+        holdout_auc = float(evaluator.evaluate(preds_val))
+
+        fitted_pipeline = ranker_pipeline.fit(assembled_train)
+        lr_model = fitted_pipeline.stages[-1]
         abs_weights = [abs(float(val)) for val in lr_model.coefficients.toArray()]
         weight_sum = sum(abs_weights) or 1.0
         feature_importances = {
@@ -494,6 +507,7 @@ def fit_and_score_unified_ranker(
             popular_products=full_pop,
             cfg=cfg,
             evaluation_k=evaluation_k,
+            precomputed_als_top=precomputed_als_top,
         )
         owned_caches.append(full_features)
 
@@ -513,6 +527,7 @@ def fit_and_score_unified_ranker(
                 "holdout_positive_rows": pos_rows,
                 "holdout_stage1_recall": round(stage1_recall, 6),
                 "holdout_roc_auc": round(holdout_auc, 6) if holdout_auc is not None else None,
+                "auc_evaluation_scope": "out_of_sample_user_fold",
                 "logreg_params": {
                     "max_iter": cfg.max_iter,
                     "reg_param": cfg.reg_param,

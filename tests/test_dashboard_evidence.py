@@ -191,3 +191,17 @@ def test_registry_response_does_not_include_unselected_nested_raw_fields():
     assert "historical_git_commit" not in serialized
     assert "original_report_sha256" not in serialized
     assert "historical_cleanup_interpretation" not in serialized
+
+
+def test_als_evaluation_preserves_diversity_metrics_when_present(tmp_path):
+    target = copy_artifact(tmp_path, "module4a-full-als-evaluation")
+    document = json.loads(target.read_text(encoding="utf-8"))
+    k10 = document["cohorts"]["all_official_train_users"]["metrics"]["als"]["10"]
+    k10["popularity_gini"] = 0.4123456
+    k10["normalized_entropy"] = 0.7890123
+    target.write_text(json.dumps(document), encoding="utf-8")
+
+    parsed = read_als_evaluation(tmp_path)
+    out = parsed["cohorts"]["all_official_train_users"]["metrics"]["als"]["10"]
+    assert out["popularity_gini"] == pytest.approx(0.412346)
+    assert out["normalized_entropy"] == pytest.approx(0.789012)

@@ -22,6 +22,7 @@ from src.module4.dashboard.readers import (
     TrendSnapshotQueryError,
     read_hybrid_snapshot,
     read_trend_snapshot,
+    serve_live_hybrid_inspector,
 )
 from tests.dashboard_helpers import BASE_TIME, NAMESPACE, make_snapshot
 
@@ -698,3 +699,44 @@ def test_trend_mongo_failure_is_a_query_failure_not_missing():
     with pytest.raises(Exception) as error:
         read_trend_snapshot(database, source_namespace=NAMESPACE, as_of_event_time=BASE_TIME)
     assert type(error.value).__name__ == "TrendSnapshotQueryError"
+
+
+def test_serve_live_hybrid_caches_pagerank_bounds_and_normalizes_custom_weights():
+    db = ALSDatabase(
+        recommendations=[
+            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.9, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
+            {"user_id": 71, "product_id": 502, "als_rank": 2, "als_score": 0.5, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
+        ],
+        products=[
+            {"_id": "graph-v42__501", "graph_version": "graph-v42", "run_id": "run-42", "product_id": 501, "product_name": "Banana", "department": "produce", "pagerank": 0.2, "weighted_degree": 10},
+            {"_id": "graph-v42__502", "graph_version": "graph-v42", "run_id": "run-42", "product_id": 502, "product_name": "Apple", "department": "produce", "pagerank": 0.8, "weighted_degree": 20},
+        ],
+    )
+    first = serve_live_hybrid_inspector(
+        db,
+        user_id=71,
+        source_namespace=NAMESPACE,
+        mode="hybrid",
+        alpha=0.7,
+        beta=0.2,
+        gamma=0.1,
+    )
+    assert first["trend_available"] is False
+    assert first["weights"] == {
+        "model": pytest.approx(0.7778),
+        "graph": pytest.approx(0.2222),
+        "trend": 0.0,
+    }
+    calls_after_first = len(db.collections["product_graph_metrics"].find_calls)
+    pagerank_sorts_first = [c for c in db.collections["product_graph_metrics"].cursors if c.sort_keys and c.sort_keys[0][0] == "pagerank"]
+    assert len(pagerank_sorts_first) == 2
+
+    serve_live_hybrid_inspector(
+        db,
+        user_id=71,
+        source_namespace=NAMESPACE,
+        mode="batch_only",
+    )
+    pagerank_sorts_second = [c for c in db.collections["product_graph_metrics"].cursors if c.sort_keys and c.sort_keys[0][0] == "pagerank"]
+    assert len(pagerank_sorts_second) == 2
+    assert len(db.collections["product_graph_metrics"].find_calls) == calls_after_first + 1

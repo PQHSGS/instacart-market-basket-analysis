@@ -711,3 +711,142 @@ assert "src.module3.streaming" not in sys.modules
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_hybrid_serve_weight_presets_and_invalid_weights_rejection():
+    from datetime import datetime, timezone
+    from tests.test_dashboard_readers import Collection
+
+    now_utc = datetime.now(timezone.utc).replace(microsecond=0)
+    trend_doc = build_document(
+        {
+            "window_start": now_utc - timedelta(hours=2),
+            "window_end": now_utc - timedelta(minutes=1),
+            "items": [
+                {
+                    "product_id": 503,
+                    "purchase_count_30m": 400,
+                    "purchase_count_120m": 500,
+                    "trend_score": 1.0,
+                    "trend_rank": 1,
+                },
+            ],
+            "_row_count": 1,
+        },
+        source_namespace=NAMESPACE,
+        source_scope="historical_api_test",
+        top_k=20,
+        config_hash=hashlib.sha256(b"weights test").hexdigest(),
+        published_at=now_utc,
+        retention_seconds=0,
+    )
+    db = ALSDatabase(
+        recommendations=[
+            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
+            {"user_id": 71, "product_id": 503, "als_rank": 2, "als_score": 0.45, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
+        ],
+        products=[
+            {"_id": "graph-v42__501", "graph_version": "graph-v42", "run_id": "run-42", "product_id": 501, "product_name": "Organic Banana", "department": "produce", "pagerank": 0.2, "weighted_degree": 10, "neighbor_count": 1, "top_neighbors": []},
+            {"_id": "graph-v42__503", "graph_version": "graph-v42", "run_id": "run-42", "product_id": 503, "product_name": "Sparkling Water", "department": "beverages", "pagerank": 0.9, "weighted_degree": 30, "neighbor_count": 1, "top_neighbors": []},
+        ],
+    )
+    db.collections["realtime_trending_windows"] = Collection([trend_doc], "realtime_trending_windows")
+    with TestClient(_app(db)) as client:
+        surge = client.get(
+            f"/api/v1/hybrid/serve/71?source_namespace={NAMESPACE}&mode=hybrid&alpha=0.25&beta=0.15&gamma=0.60"
+        )
+        assert surge.status_code == 200
+        body = surge.json()
+        assert body["weights"] == {"model": pytest.approx(0.25), "graph": pytest.approx(0.15), "trend": pytest.approx(0.60)}
+        assert body["items"][0]["product_id"] == 503
+
+        bad = client.get(
+            f"/api/v1/hybrid/serve/71?source_namespace={NAMESPACE}&mode=hybrid&alpha=0&beta=0&gamma=0"
+        )
+        assert bad.status_code == 422
+        assert bad.json()["error"]["code"] == "invalid_weights"
+
+
+def test_stream_trigger_out_of_order_late_emits_late_dups_and_poison(monkeypatch):
+    import types
+
+    sent_payloads = []
+
+    class FakeFuture:
+        def get(self, timeout=None):
+            return None
+
+    class FakeProducer:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def send(self, topic, value=None):
+            sent_payloads.append((topic, value))
+            return FakeFuture()
+
+        def flush(self, timeout=None):
+            return None
+
+        def close(self):
+            return None
+
+    fake_kafka = types.ModuleType("kafka")
+    fake_kafka.KafkaProducer = FakeProducer
+    monkeypatch.setitem(sys.modules, "kafka", fake_kafka)
+
+    cfg = ApiConfig(
+        "mongodb://demo-user:demo-secret@mongo.invalid:27017/d1a_test",
+        "d1a_test",
+        (NAMESPACE,),
+        kafka_bootstrap_servers="kafka:9092",
+    )
+    db = ALSDatabase(
+        recommendations=[
+            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42"},
+        ],
+        products=[
+            {"_id": "graph-v42__501", "graph_version": "graph-v42", "run_id": "run-42", "product_id": 501, "product_name": "Organic Banana", "department": "produce", "aisle_id": 24, "department_id": 4, "pagerank": 0.9},
+        ],
+    )
+    from tests.test_dashboard_readers import Collection
+    db.collections["streaming_metrics"] = Collection([], "streaming_metrics")
+    with TestClient(create_app(cfg, database=db)) as client:
+        resp = client.post("/api/v1/stream/trigger", json={"scenario": "out_of_order_late", "count": 50})
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["scenario"] == "out_of_order_late"
+        assert data["late_events"] > 0
+        assert data["duplicate_events"] > 0
+        assert data["poison_events"] == 3
+        malformed = [payload for _, payload in sent_payloads if payload.get("product_id") == "MALFORMED"]
+        assert len(malformed) == 3
+
+
+def test_control_room_benchmarks_projects_live_module4_summary(tmp_path):
+    import json as json_mod
+    from pathlib import Path
+    from src.module4.dashboard.evidence import read_control_room_benchmarks
+
+    assets = tmp_path / "docs" / "assets"
+    assets.mkdir(parents=True)
+    src_asset = Path(__file__).resolve().parents[1] / "docs" / "assets" / "current-hardening-2026-10-03.json"
+    (assets / "current-hardening-2026-10-03.json").write_text(src_asset.read_text(encoding="utf-8"), encoding="utf-8")
+
+    m4_dir = tmp_path / "results" / "module4" / "live"
+    m4_dir.mkdir(parents=True)
+    (m4_dir / "performance.json").write_text(json_mod.dumps({"stages": []}), encoding="utf-8")
+    summary = {
+        "checkpoint": {"reused_als_model": False, "model_path": "hdfs:///instacart/models/als/als-live"},
+        "als": {
+            "split_summary": {"official_train_overlap": 0, "order_sets_disjoint": True},
+            "unified_ranker": {"holdout_roc_auc": 0.812, "auc_evaluation_scope": "out_of_sample_user_fold"},
+            "evaluation": {"cohorts": {"all_official_train_users": {"metrics": {"unified_ranker": {"10": {"ndcg_at_k": 0.14}}}}}},
+        },
+    }
+    (m4_dir / "summary.json").write_text(json_mod.dumps(summary), encoding="utf-8")
+    loaded = read_control_room_benchmarks(tmp_path)
+    assert loaded["live_module4_split"]["official_train_overlap"] == 0
+    assert loaded["live_module4_split"]["order_sets_disjoint"] is True
+    assert loaded["live_module4_ranker"]["auc_evaluation_scope"] == "out_of_sample_user_fold"
+    assert loaded["live_module4_evaluation"]["cohorts"]["all_official_train_users"]["metrics"]["unified_ranker"]["10"]["ndcg_at_k"] == 0.14
+    assert loaded["live_module4_checkpoint"]["model_path"] == "hdfs:///instacart/models/als/als-live"

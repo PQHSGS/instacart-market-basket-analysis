@@ -638,6 +638,9 @@ def create_app(
                     "event_time_iso": ev_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
                     "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
                 }
+                if scenario == "out_of_order_late" and idx % 20 == 7:
+                    ev["product_id"] = "MALFORMED"
+                    poison_count += 1
                 events.append(ev)
                 if scenario == "out_of_order_late" and idx % 10 == 2:
                     events.append(dict(ev))
@@ -705,19 +708,28 @@ def create_app(
         user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
         source_namespace: str | None = Query(None, min_length=1, max_length=256),
         mode: Literal["hybrid", "batch_only"] = Query("hybrid"),
+        alpha: float | None = Query(None, ge=0.0, le=1.0),
+        beta: float | None = Query(None, ge=0.0, le=1.0),
+        gamma: float | None = Query(None, ge=0.0, le=1.0),
     ) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config
         namespace = source_namespace or settings.trend_source_namespaces[0]
         if namespace not in settings.trend_source_namespaces:
             return _error(request, 422, "invalid_namespace", "Trend source namespace is not configured.")
-        result = serve_live_hybrid_inspector(
-            request.app.state.database,
-            user_id=user_id,
-            source_namespace=namespace,
-            mode=mode,
-            application_root=settings.application_root,
-            max_time_ms=settings.max_time_ms,
-        )
+        try:
+            result = serve_live_hybrid_inspector(
+                request.app.state.database,
+                user_id=user_id,
+                source_namespace=namespace,
+                mode=mode,
+                alpha=alpha,
+                beta=beta,
+                gamma=gamma,
+                application_root=settings.application_root,
+                max_time_ms=settings.max_time_ms,
+            )
+        except ValueError as exc:
+            return _error(request, 422, "invalid_weights", str(exc))
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 

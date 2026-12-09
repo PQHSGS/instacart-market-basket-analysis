@@ -40,6 +40,8 @@ def test_modules_load_single_source_of_truth_from_pipeline_yaml():
     assert m4.recommendation_k == int(als_yaml["recommendation_k"])
     assert m4.als_blocks == int(als_yaml["als_blocks"])
     assert m4.shuffle_partitions == int(als_yaml["shuffle_partitions"])
+    assert m4.executor_memory == str(full_profile["executor_memory"])
+    assert m4.driver_memory == str(full_profile["driver_memory"])
     assert m4.graph_min_edge_weight == int(graph_yaml["min_edge_weight"])
 
     assert ALSParams().strength_col == str(als_yaml["strength_col"])

@@ -276,6 +276,7 @@ def run_als(
             config=config,
             evaluation_k=evaluation_k,
             full_interactions=interactions,
+            precomputed_als_top=all_factor_recommendations,
         )
         unified_all_users = ranker_result["recommendations"]
         cached.append(unified_all_users)
@@ -366,6 +367,9 @@ def run_als(
                 "users": subgroup_users.count(),
                 "metrics": evaluate_methods(
                     {
+                        "unified_ranker": unified_all_users.join(subgroup_users, "user_id", "left_semi").select(
+                            "user_id", "product_id", "als_score", "als_rank"
+                        ),
                         "als": all_als_recommendations.join(subgroup_users, "user_id", "left_semi"),
                         "global_popularity": all_global.join(subgroup_users, "user_id", "left_semi"),
                         "personal_frequency": all_personal.join(subgroup_users, "user_id", "left_semi"),

@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import time
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from src.module3.trend_bundle import BUNDLE_COLLECTION_NAME
 from .cluster_http import query_spark_master_json
@@ -916,12 +917,55 @@ def read_cluster_status(
     }
 
 
+_PAGERANK_BOUNDS_CACHE: WeakKeyDictionary[Any, dict[str | None, tuple[float, float] | None]] = WeakKeyDictionary()
+
+
+def _cached_pagerank_bounds(
+    database: Any, graph_version: str | None, *, max_time_ms: int
+) -> tuple[float, float] | None:
+    per_db = _PAGERANK_BOUNDS_CACHE.get(database)
+    if per_db is not None and graph_version in per_db:
+        return per_db[graph_version]
+
+    pagerank_bounds: tuple[float, float] | None = None
+    try:
+        pr_query: dict[str, Any] = {"pagerank": {"$ne": None}}
+        if graph_version:
+            pr_query["graph_version"] = graph_version
+        min_doc = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(pr_query, projection={"_id": 0, "pagerank": 1}, max_time_ms=max_time_ms)
+            .sort([("pagerank", 1)])
+            .limit(1)
+        )
+        max_doc = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(pr_query, projection={"_id": 0, "pagerank": 1}, max_time_ms=max_time_ms)
+            .sort([("pagerank", -1)])
+            .limit(1)
+        )
+        if min_doc and max_doc:
+            lo_pr = float(min_doc[0]["pagerank"])
+            hi_pr = float(max_doc[0]["pagerank"])
+            if hi_pr >= lo_pr >= 0.0:
+                pagerank_bounds = (lo_pr, hi_pr)
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query graph pagerank bounds") from exc
+
+    if pagerank_bounds is not None:
+        _PAGERANK_BOUNDS_CACHE.setdefault(database, {})[graph_version] = pagerank_bounds
+    return pagerank_bounds
+
+
 def serve_live_hybrid_inspector(
     database: Any,
     *,
     user_id: int,
     source_namespace: str,
     mode: str = "hybrid",
+    alpha: float | None = None,
+    beta: float | None = None,
+    gamma: float | None = None,
     application_root: str | Path | None = None,
     max_time_ms: int = 5_000,
 ) -> dict[str, Any]:
@@ -1010,42 +1054,37 @@ def serve_live_hybrid_inspector(
     ]
 
     cfg = HybridRankingConfig.from_pipeline_config()
+    eff_alpha = cfg.alpha if alpha is None else float(alpha)
+    eff_beta = cfg.beta if beta is None else float(beta)
+    eff_gamma = cfg.gamma if gamma is None else float(gamma)
     if mode == "batch_only":
-        batch_w = cfg.alpha + cfg.beta
+        batch_w = eff_alpha + eff_beta
+        if batch_w <= 0.0:
+            raise ValueError("alpha + beta must be positive for batch_only mode")
         cfg = HybridRankingConfig(
-            alpha=cfg.alpha / batch_w,
-            beta=cfg.beta / batch_w,
+            alpha=eff_alpha / batch_w,
+            beta=eff_beta / batch_w,
             gamma=0.0,
             als_top_n=cfg.als_top_n,
             trend_top_m=cfg.trend_top_m,
             output_top_k=cfg.output_top_k,
             epsilon=cfg.epsilon,
         )
+    elif alpha is not None or beta is not None or gamma is not None:
+        total_w = eff_alpha + eff_beta + eff_gamma
+        if total_w <= 0.0:
+            raise ValueError("alpha + beta + gamma must be positive")
+        cfg = HybridRankingConfig(
+            alpha=eff_alpha / total_w,
+            beta=eff_beta / total_w,
+            gamma=eff_gamma / total_w,
+            als_top_n=cfg.als_top_n,
+            trend_top_m=cfg.trend_top_m,
+            output_top_k=cfg.output_top_k,
+            epsilon=cfg.epsilon,
+        )
 
-    pagerank_bounds: tuple[float, float] | None = None
-    try:
-        pr_query: dict[str, Any] = {"pagerank": {"$ne": None}}
-        if graph_version:
-            pr_query["graph_version"] = graph_version
-        min_doc = list(
-            database[GRAPH_METRICS_COLLECTION]
-            .find(pr_query, projection={"_id": 0, "pagerank": 1}, max_time_ms=max_time_ms)
-            .sort([("pagerank", 1)])
-            .limit(1)
-        )
-        max_doc = list(
-            database[GRAPH_METRICS_COLLECTION]
-            .find(pr_query, projection={"_id": 0, "pagerank": 1}, max_time_ms=max_time_ms)
-            .sort([("pagerank", -1)])
-            .limit(1)
-        )
-        if min_doc and max_doc:
-            lo_pr = float(min_doc[0]["pagerank"])
-            hi_pr = float(max_doc[0]["pagerank"])
-            if hi_pr >= lo_pr >= 0.0:
-                pagerank_bounds = (lo_pr, hi_pr)
-    except Exception as exc:
-        raise DatabaseReadFailure("failed to query graph pagerank bounds") from exc
+    pagerank_bounds = _cached_pagerank_bounds(database, graph_version, max_time_ms=max_time_ms)
 
     ranked = rank_hybrid_recommendations(
         user_id,

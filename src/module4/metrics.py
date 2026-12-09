@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 EVALUATION_KS = (5, 10, 20)
@@ -126,23 +127,40 @@ def _ranking_metrics_many(recommendations, truth, ks, catalog_size=None) -> dict
     )
     try:
         summary_by_k = {row.k: row for row in summaries.collect()}
-        products_by_k = {
-            row.k: row.products
-            for row in evaluated.select("k", F.explode("predicted").alias("product_id"))
-            .groupBy("k")
-            .agg(F.countDistinct("product_id").alias("products"))
+        freq_rows = (
+            evaluated.select("k", F.explode("predicted").alias("product_id"))
+            .groupBy("k", "product_id")
+            .count()
             .collect()
-        }
+        )
     finally:
         evaluated.unpersist(blocking=False)
+
+    counts_by_k: dict[int, list[int]] = {}
+    for row in freq_rows:
+        counts_by_k.setdefault(int(row.k), []).append(int(row["count"]))
 
     results = {}
     for k in ks:
         summary = summary_by_k.get(k)
         applicable = summary is not None and summary.evaluated_users > 0
-        predicted_products = products_by_k.get(k, 0)
+        item_counts = sorted(counts_by_k.get(k, []))
+        predicted_products = len(item_counts)
         if catalog_size is not None and predicted_products > catalog_size:
             raise ValueError("recommendation products exceed the declared catalog size")
+        popularity_gini = None
+        normalized_entropy = None
+        if applicable and predicted_products > 0:
+            total_recs = sum(item_counts)
+            if total_recs > 0:
+                if predicted_products == 1:
+                    popularity_gini = 0.0
+                    normalized_entropy = 0.0
+                else:
+                    weighted_sum = sum((idx * 2 - predicted_products - 1) * count for idx, count in enumerate(item_counts, start=1))
+                    popularity_gini = float(weighted_sum / (predicted_products * total_recs))
+                    entropy = -sum((count / total_recs) * math.log2(count / total_recs) for count in item_counts if count > 0)
+                    normalized_entropy = float(entropy / math.log2(predicted_products))
         results[str(k)] = {
             "k": int(k),
             "evaluated_users": int(summary.evaluated_users) if applicable else 0,
@@ -156,6 +174,8 @@ def _ranking_metrics_many(recommendations, truth, ks, catalog_size=None) -> dict
             "catalog_coverage_rate": (
                 predicted_products / catalog_size if catalog_size and catalog_size > 0 else 0.0
             ),
+            "popularity_gini": popularity_gini,
+            "normalized_entropy": normalized_entropy,
             "average_recommendations_per_user": float(summary.avg_count or 0.0) if applicable else None,
             "min_recommendations_per_user": int(summary.min_count or 0) if applicable else None,
             "max_recommendations_per_user": int(summary.max_count or 0) if applicable else None,
