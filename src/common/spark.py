@@ -224,18 +224,13 @@ def stage_parquet(df: Any, name: str = "stage", *, staging_root: str | None = No
 
 def cleanup_staging(spark: Any, staging_root: str | None = None) -> None:
     """Remove run-scoped Parquet staging directories when stopping or finishing a pipeline."""
-    if spark is None:
+    root = (staging_root or "").strip() or spark.conf.get("spark.it4931.staging_dir", "").strip()
+    if not root:
         return
-    try:
-        root = (staging_root or "").strip() or spark.conf.get("spark.it4931.staging_dir", "").strip()
-        if not root:
-            return
-        location = spark._jvm.org.apache.hadoop.fs.Path(root)
-        fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-        if fs.exists(location):
-            fs.delete(location, True)
-    except Exception:
-        pass
+    location = spark._jvm.org.apache.hadoop.fs.Path(root)
+    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+    if fs.exists(location):
+        fs.delete(location, True)
 
 
 def hdfs_size_bytes(spark: Any, path: str) -> int:

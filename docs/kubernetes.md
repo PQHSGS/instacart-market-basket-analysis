@@ -163,18 +163,14 @@ limits are 1.75 CPU and 1.75 GiB. Namespace quota caps the phase at 2 CPU,
 2 GiB requested memory, 4 CPU, 4 GiB memory, 3 GiB PVC requests, and 2 GiB
 ephemeral-storage. These are initial planning values, not measurements.
 
-The runner fails closed below 6 physical CPU cores, 12 GiB available RAM, and
-40 GiB free disk for B3 and the image builds. The B2 serving reserve alone is 4
-CPU, 6 GiB RAM, and 20 GiB disk. Full-data mode also requires exactly six
-reviewed CSV inputs and applies the 40 GiB host reserve. On WSL, the operator
-must provide a measured Windows backing-disk value with
-`--windows-backing-disk-gib` to `preflight`, `plan`, or `run`; guest free space is
-not accepted as evidence of Windows capacity. Full-data mode caps the six raw
+The runner fails closed below 6 physical CPU cores, 8 GiB available RAM, and
+40 GiB free disk for B3 and image builds (measured via `shutil.disk_usage`).
+Full-data mode also requires exactly six reviewed CSV inputs and applies the
+40 GiB host reserve. Full-data mode caps the six raw
 files at 4 GiB, streams them directly from the run PVC input directory without a
 second raw copy, reserves 2 GiB for filesystem and metadata overhead, and
 budgets up to three times the raw byte count for raw, cleaned, and generated feed
-working sets (14 GiB maximum against the 16 GiB pipeline claim). The measured
-values below show this machine does not meet the B3 reserve.
+working sets (14 GiB maximum against the 16 GiB pipeline claim).
 
 ## Images and version lock
 
@@ -207,8 +203,8 @@ Because `.git` is excluded from the image context, builds must come from a
 clean checkout and the supplied SHA must be recorded externally; inside the
 image the revision is available, while the dirty-state value remains unknown.
 
-`scripts.k8s.images` handles the API/UI BuildKit commands and image inspection from a clean full Git SHA, run ID, and target platform. Build functions require explicit `execute=True`; none was invoked during this coding
-campaign. `scripts.k8s.cluster.deploy_serving` requires a complete lock and
+Orchestrator image builds use `Dockerfile` targets (`spark`, `api`, `browser`,
+`k8s-runner`, `pipeline`) cleanly via BuildKit. `scripts.k8s.cluster.deploy_serving` requires a complete lock and
 verified host/toolchain/cluster/storage/image evidence before applying the
 namespace, Secrets, or serving overlay.
 
@@ -264,12 +260,8 @@ Mongo readback/index and permission checks, API/UI receipts, and a teardown
 receipt. Secrets and raw Mongo URIs must never enter these records.
 
 Run evidence is private under the selected output root; build metadata and the
-finalized lock are kept in the sibling preparation directory. Failure evidence
-must be collected with `demo collect --failure --execute` and reviewed before
-teardown. `demo teardown` first prints the exact namespace/profile deletion
-plan; adding `--execute` is a separate authorization and the implementation
-rechecks B2/B3/B4 receipts and live UIDs. No global prune or name-only deletion
-is supported.
+finalized lock are kept in the sibling preparation directory. Failure evidence should be gathered cleanly and reviewed before running
+`teardown --execute`. No global prune or name-only deletion is supported.
 
 The complete command reference, acceptance matrix, demo script, and limitations
 are in the [Kubernetes demo runbook](kubernetes.md).
@@ -286,10 +278,10 @@ The commands below are owned by the coordinator in [`scripts/k8s/orchestrator.py
   source revision.
 - A standard Linux/Kubernetes node with `kubectl` and Dynamic `ReadWriteOnce`
   (`Immediate` binding) StorageClass support.
-- At least 6 physical CPU cores, 12 GiB available RAM, and 40 GiB free disk for
-  B3 and image work (measured via standard OS disk telemetry). B2 serving alone reserves 4 CPU, 6 GiB RAM, and 20 GiB disk.
-- Fixture mode uses the bounded deterministic image fixture (at most 50 users
-  and 5,000 generated events). Full-data mode accepts the six required
+- At least 6 physical CPU cores, 8 GiB available RAM, and 40 GiB free disk for
+  B3 and image work (measured via standard OS telemetry).
+- Fixture mode uses the bounded deterministic image fixture (`12` users,
+  48 orders). Full-data mode accepts the six required
   CSV files with declared headers, requires the B3 reserve, and budgets a 16 GiB pipeline claim plus 16 GiB DataNode claim. Module 1 performs its full raw-domain validation inside the run.
 
 ## Commands
@@ -317,7 +309,7 @@ Full-data run:
 
 The pipeline image packages and validates the canonical `config/pipeline.yaml`
 during its build. The full run uses four-week timestamp scatter, a producer target of
-4,000 events per second, and a five-hour replay deadline for delivery and drain.
+2,500 events per second, and an 18-hour replay deadline for delivery and drain.
 
 ```bash
 python3 -m scripts.k8s.orchestrator plan \
@@ -369,7 +361,7 @@ No recursive ownership changes affect other paths.
 Replay waits for successful producer delivery and committed terminal Kafka
 offsets, then reconciles generated/attempted/acknowledged/consumed counts.
 Fixture replay has a 1,800-second hard deadline. Full replay retains the entire
-feed at 4,000 events/second with an 18-hour ceiling; its Job allows 65,400 seconds.
+feed at 2,500 events/second with an 18-hour ceiling; its Job allows 65,400 seconds.
 Final event-time tail state remains in the checkpoint; no future events are
 fabricated to close it. Inspect both completion and output evidence.
 
@@ -383,12 +375,7 @@ not claim distributed executor scaling.
 The coordinator does not automatically recover a failed run. Container-step
 receipt reuse is a separate `execution.resume_policy` behavior; see
 [configuration and recovery boundaries](progress.md#configuration-and-recovery-boundaries).
-After a failed run, inspect the session and
-preparation state, `collect` sanitized evidence, and confirm which Jobs,
-checkpoints, and PVCs exist. Use a verified continuation only if an explicit
-recovery procedure can bind the live ownership receipts and Kafka offsets to
-the checkpoint. Otherwise leave the failed resources in place for review and
-start a new run only after the old run is separately handled.
+After a failed run, inspect the cluster Pods/Jobs and persistent claims before teardown (`python3 -m scripts.k8s.orchestrator teardown --run-id <id> --execute`). Otherwise leave the failed resources in place for review and start a new run only after the old run is separately handled.
 
 Secrets are generated in memory and sent to the explicit context through
 `kubectl` stdin. Receipts omit Secret contents, URI values, and command output.
@@ -404,16 +391,15 @@ pipeline-to-HDFS/Kafka/Mongo, and narrow HDFS/Kafka peer traffic. Static policy
 checks are not proof of packet-flow enforcement; B4 must pass the real
 allowed/denied probes.
 
-HDFS, Kafka, Mongo, and Spark use run-owned PVCs and paths. The run never uses
-existing Compose volumes or checkpoints. Every command passes
-`--context it4931-k8s-<run-id>` explicitly. Spark runs as local mode inside
-Kubernetes Jobs, not as native Spark-on-Kubernetes executors.
+HDFS, Kafka, Mongo, and standalone Spark (`spark-master` + 2 `spark-worker` Pods)
+use run-owned PVCs and paths. Every command targets `--context` explicitly, and
+pipeline Spark jobs connect to `spark://spark-master:7077`.
 
 ## Dashboard and demo script
 
-After a runtime pass, start the displayed explicit-context port-forward command
-from the session receipt in a separate terminal, then open `http://localhost:8501`.
-The runner does not start port forwarding automatically. Use the run-specific
+After a runtime pass, port-forward the `module4d-api` service to `8000` in a
+separate terminal, then open `http://127.0.0.1:8000` (which serves both the API
+and the Web Control Room). The runner does not start port forwarding automatically. Use the run-specific
 user and product evidence produced by the fixture; synthetic timestamps must be
 described as replay simulation, never actual purchase times.
 

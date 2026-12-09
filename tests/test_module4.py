@@ -8,7 +8,7 @@ pyspark = pytest.importorskip("pyspark")
 from src.module4.als import ALSParams, fit_model, load_model, recommend_top_k, save_model
 from src.module4.config import Config, session
 from src.module4.data import build_prior_interactions, validate_inputs
-from src.module4.evaluation import evaluate_at_k, personal_frequency, ranking_metrics, recency_weighted_reorder
+from src.module4.evaluation import evaluate_at_k, personal_frequency, ranking_metrics
 from src.module4.graph import build_edges, build_metrics, build_vertices, validate_edges, validate_metrics
 from src.module4.split import make_internal_holdout
 
@@ -296,22 +296,3 @@ def test_graphframes_failure_is_not_replaced_with_fallback(spark, monkeypatch):
     with pytest.raises(RuntimeError, match="GraphFrames JAR"):
         pagerank(spark.createDataFrame([(1,)], "id int"),
                  spark.createDataFrame([], "src int, dst int"))
-
-
-def test_recency_weighted_reorder_ranks_recent_items_and_fills_from_popularity(spark):
-    prior = spark.createDataFrame(
-        [(1, 10, 1), (1, 10, 2), (1, 20, 8), (2, 30, 100)],
-        "user_id int, product_id int, order_number int",
-    )
-    users = spark.createDataFrame([(1,), (3,)], "user_id int")
-    popularity = spark.createDataFrame(
-        [(20, 8.0, 1), (30, 7.0, 2), (40, 6.0, 3)],
-        "product_id int, als_score double, als_rank int",
-    )
-    ranked = recency_weighted_reorder(prior, users, 3, 2, popularity)
-    rows = ranked.orderBy("user_id", "als_rank").collect()
-    assert [(row.user_id, row.product_id) for row in rows] == [
-        (1, 20), (1, 10), (1, 30), (3, 20), (3, 30), (3, 40),
-    ]
-    assert rows[0].als_score == pytest.approx(1.0)
-    assert rows[1].als_score == pytest.approx(0.5 ** 3.5 + 0.5 ** 3)

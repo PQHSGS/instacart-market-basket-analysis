@@ -1,4 +1,4 @@
-"""Exercise the actual Module 2 producer and bounded Module 4 Parquet reader."""
+"""Exercise the actual Module 2 prior-only feature producer and Parquet roundtrip."""
 
 import pytest
 
@@ -6,10 +6,9 @@ pytest.importorskip("pyspark")
 from pyspark.sql import SparkSession
 from src.module2.analytics import metrics, tag_features
 from src.module2.config import Config
-from src.module4.data import read_user_features
 
 
-def test_module2_features_roundtrip_to_descriptive_reader_without_train_leakage(tmp_path):
+def test_module2_features_roundtrip_without_train_leakage(tmp_path):
     spark = SparkSession.builder.master("local[1]").appName("feature-handoff").getOrCreate()
     try:
         orders = spark.createDataFrame([(1, 7, "prior", 1, 0, 8, 0.0), (2, 7, "train", 2, 1, 9, 7.0)],
@@ -21,11 +20,13 @@ def test_module2_features_roundtrip_to_descriptive_reader_without_train_leakage(
         _, _, _, features = metrics({"orders": orders, "prior": prior, "train": train, "products": products})
         config = Config(root=tmp_path.as_uri())
         tag_features(features, "producer-run", "2026-10-18T12:00:00+00:00").write.parquet(config.features())
-        result = read_user_features(spark, config, 7)
-        assert result["source"]["module2_run_id"] == "producer-run"
-        assert result["features"]["purchase_count"] == 2
-        assert result["features"]["order_count"] == 1
-        assert result["features"]["reorder_rate"] == 0.5
-        assert read_user_features(spark, config, 8)["status"] == "no_prior_activity"
+        rows = spark.read.parquet(config.features()).where("user_id = 7").collect()
+        assert len(rows) == 1
+        row = rows[0]
+        assert row.module2_run_id == "producer-run"
+        assert row.feature_scope == "prior_only"
+        assert row.purchase_count == 2
+        assert row.order_count == 1
+        assert row.reorder_rate == 0.5
     finally:
         spark.stop()

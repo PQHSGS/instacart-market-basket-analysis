@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-import http.client
-import json
 import os
 from pathlib import Path
 import socket
@@ -15,12 +13,14 @@ import threading
 import time
 from typing import Any
 
+from .cluster_http import docker_api_request
+
 MEMORY_LIMIT_MIB = 2048
 _PANDAS_LIMIT_BYTES = MEMORY_LIMIT_MIB * 1024 * 1024
 _PANDAS_TIMEOUT_S = 60.0
 _SPARK_TIMEOUT_S = 180.0
-_WORKER_SERVICES = ("spark-worker", "spark-worker-2")
 _DOCKER_SOCKET = "/var/run/docker.sock"
+_WORKER_SERVICES = frozenset({"spark-worker", "spark-worker-2"})
 
 _PANDAS_SCRIPT = """
 import os, sys, time
@@ -127,35 +127,14 @@ def _proc_tree_rss_mib(root_pid: int) -> float | None:
     return round(total, 1)
 
 
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    """Stdlib Unix-socket HTTP client for reading live Spark Worker container RSS deltas."""
-
-    def __init__(self, socket_path: str, timeout: float = 2.0) -> None:
-        super().__init__("localhost", timeout=timeout)
-        self._socket_path = socket_path
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._socket_path)
-        self.sock = sock
-
-
 def _docker_api(path: str) -> Any | None:
-    if not (hasattr(socket, "AF_UNIX") and Path(_DOCKER_SOCKET).exists()):
+    if not Path(_DOCKER_SOCKET).exists():
         return None
-    conn = _UnixHTTPConnection(_DOCKER_SOCKET, timeout=2.0)
     try:
-        conn.request("GET", path)
-        resp = conn.getresponse()
-        if resp.status != 200:
-            return None
-        raw = resp.read()
-        return json.loads(raw.decode("utf-8")) if raw else None
+        status, payload = docker_api_request(_DOCKER_SOCKET, "GET", path, timeout=2.0)
+        return payload if status == 200 else None
     except Exception:
         return None
-    finally:
-        conn.close()
 
 
 def _worker_container_ids() -> list[str]:
@@ -201,7 +180,6 @@ class _EngineState:
     executor_rss_mib: float | None = None
     exit_code: int | None = None
     summary: str | None = None
-    rss_samples: list[dict[str, float]] = field(default_factory=list)
     logs: deque[str] = field(default_factory=lambda: deque(maxlen=40))
     process: subprocess.Popen[str] | None = None
 
@@ -231,7 +209,6 @@ class ParallelBenchmarkRunner:
             "executor_rss_mib": round(eng.executor_rss_mib, 1) if eng.executor_rss_mib is not None else None,
             "exit_code": eng.exit_code,
             "summary": eng.summary,
-            "rss_samples": list(eng.rss_samples),
             "logs": list(eng.logs),
         }
 
@@ -349,7 +326,6 @@ class ParallelBenchmarkRunner:
                     if name == "spark":
                         st.driver_rss_mib = round(proc_rss, 1)
                         st.executor_rss_mib = round(exec_rss_delta, 1)
-                    st.rss_samples.append({"t": round(elapsed, 2), "rss_mib": total_rss})
                     if enforce_rss_kill and total_rss > MEMORY_LIMIT_MIB:
                         st.logs.append(
                             f"[{elapsed:.2f}s] Process RSS {total_rss:.0f} MiB exceeded {MEMORY_LIMIT_MIB} MiB limit -> SIGKILL (137)"

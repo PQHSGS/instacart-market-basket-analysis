@@ -245,13 +245,10 @@ def main(argv: list[str] | None = None) -> int:
         "--rewrite-datanode-to-localhost", action=argparse.BooleanOptionalAction, default=True,
         help="Pass --no-rewrite-datanode-to-localhost when running in Kubernetes.",
     )
-    mode_group = parser.add_mutually_exclusive_group()
-    mode_group.add_argument(
+    parser.add_argument(
         "--curated-only", action="store_true",
         help="Upload only pre-cleaned Parquet tables, workspace directories, and partitioned interactions (skip raw CSVs).",
     )
-    mode_group.add_argument("--interactions-only", action="store_true")
-    mode_group.add_argument("--tree-only", action="store_true")
     args = parser.parse_args(argv)
     if not args.hdfs_root.startswith("/") or args.hdfs_root == "/":
         parser.error("--hdfs-root must be an isolated non-root absolute HDFS path")
@@ -259,19 +256,12 @@ def main(argv: list[str] | None = None) -> int:
     client = InsecureClient(args.webhdfs, user=args.user)
     print(f"[hdfs ] {args.webhdfs} as {args.user}", flush=True)
 
-    if args.tree_only:
-        print_tree(client, args.hdfs_root)
-        return 0
-    if args.curated_only:
-        stage_curated(client, args.webhdfs, args.user, clean_dir=args.clean_dir, hdfs_root=args.hdfs_root,
-                      rewrite_datanode_to_localhost=args.rewrite_datanode_to_localhost)
-        stage_places(client, hdfs_root=args.hdfs_root)
-    elif not args.interactions_only:
+    if not args.curated_only:
         stage_raw(client, args.webhdfs, args.user, raw_dir=args.raw_dir, hdfs_root=args.hdfs_root,
                   rewrite_datanode_to_localhost=args.rewrite_datanode_to_localhost)
-        stage_curated(client, args.webhdfs, args.user, clean_dir=args.clean_dir, hdfs_root=args.hdfs_root,
-                      rewrite_datanode_to_localhost=args.rewrite_datanode_to_localhost)
-        stage_places(client, hdfs_root=args.hdfs_root)
+    stage_curated(client, args.webhdfs, args.user, clean_dir=args.clean_dir, hdfs_root=args.hdfs_root,
+                  rewrite_datanode_to_localhost=args.rewrite_datanode_to_localhost)
+    stage_places(client, hdfs_root=args.hdfs_root)
     stage_interactions(client, Path(args.feed), args.webhdfs, args.user, hdfs_root=args.hdfs_root,
                        rewrite_datanode_to_localhost=args.rewrite_datanode_to_localhost)
 

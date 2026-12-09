@@ -175,7 +175,7 @@ def main() -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--kubeconfig", default=None)
     parser.add_argument("--context", default="minikube")
-    parser.add_argument("--output", type=Path, default=Path("docs/assets/k8s_resilience.json"))
+    parser.add_argument("--output", type=Path, default=Path("results/k8s_resilience.json"))
     args = parser.parse_args()
     result = run_probe(args.run_id, args.kubeconfig, args.context, args.output)
     print(json.dumps(result, indent=2))

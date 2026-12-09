@@ -5,11 +5,12 @@ orchestration with finite durations.
 """
 
 from collections import deque
-import json
-import time
 from dataclasses import asdict
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 from threading import Event
+import time
 
 from ..common.mongo import mongo_client
 from ..common.runtime import safe_error_text
@@ -23,6 +24,7 @@ from .trend_bundle import (
 )
 from .trending import build_window_counts, rank_trending_batch, select_top_k
 from .metrics import (
+    _extract_state_and_quality,
     build_snapshot,
     publish_snapshot,
     summarize_ingestion_to_output,
@@ -34,7 +36,7 @@ from .progress_log import (
     ensure_checkpoint,
     progress_logger as _progress_logger,
 )
-CHECKPOINT_STATE_VERSION = "ingestion-latency-v1"
+CHECKPOINT_STATE_VERSION = "ingestion-latency"
 
 
 def _publish_finalized_batch(
@@ -156,33 +158,31 @@ def run_stream(
     }
 
     def _publish_progress(progress, sink_result):
-        single = build_snapshot(
-            progress,
-            sink_result,
-            source_namespace=config.trend_source_namespace,
-            source_scope=config.trend_source_scope,
-            run_id=run_id,
-            policy=stream_policy,
-        )
-        session_totals["input_rows"] += single["num_input_rows"]
-        session_totals["valid_records"] += single["valid_records"]
-        session_totals["invalid_records"] += single["invalid_records"]
-        session_totals["dedup_dropped_rows"] += single["dedup_dropped_rows"]
-        session_totals["watermark_dropped_rows"] += single["watermark_dropped_rows"]
-        session_totals["finalized_rows"] += single["finalized_rows"]
-        session_totals["bundles_created"] += single["bundles_created"]
-        if single["num_input_rows"] > 0 or single["finalized_rows"] > 0:
+        extracted = _extract_state_and_quality(progress)
+        input_rows = int(progress["numInputRows"])
+        finalized_rows = max(0, int(sink_result.get("finalized_rows") or 0))
+        bundles_created = max(0, int(sink_result.get("bundles_created") or 0))
+        session_totals["input_rows"] += input_rows
+        session_totals["valid_records"] += extracted["valid_records"]
+        session_totals["invalid_records"] += extracted["invalid_records"]
+        session_totals["dedup_dropped_rows"] += extracted["dedup_dropped_rows"]
+        session_totals["watermark_dropped_rows"] += extracted["watermark_dropped_rows"]
+        session_totals["finalized_rows"] += finalized_rows
+        session_totals["bundles_created"] += bundles_created
+        if input_rows > 0 or finalized_rows > 0:
+            input_rate = progress.get("inputRowsPerSecond")
+            proc_rate = progress.get("processedRowsPerSecond")
             recent_batches.append(
                 {
-                    "batch_id": single["batch_id"],
-                    "input_rows": single["num_input_rows"],
-                    "input_rate": round(float(single["input_rows_per_second"] or 0.0), 2),
-                    "proc_rate": round(float(single["processed_rows_per_second"] or 0.0), 2),
-                    "trigger_ms": single["trigger_execution_ms"],
-                    "dedup_dropped": single["dedup_dropped_rows"],
-                    "watermark_dropped": single["watermark_dropped_rows"],
-                    "finalized_rows": single["finalized_rows"],
-                    "ts": single["captured_at"],
+                    "batch_id": progress["batchId"],
+                    "input_rows": input_rows,
+                    "input_rate": round(float(input_rate), 2) if isinstance(input_rate, (int, float)) else 0.0,
+                    "proc_rate": round(float(proc_rate), 2) if isinstance(proc_rate, (int, float)) else 0.0,
+                    "trigger_ms": extracted["trigger_execution_ms"],
+                    "dedup_dropped": extracted["dedup_dropped_rows"],
+                    "watermark_dropped": extracted["watermark_dropped_rows"],
+                    "finalized_rows": finalized_rows,
+                    "ts": datetime.now(timezone.utc).isoformat(),
                 }
             )
         document = build_snapshot(

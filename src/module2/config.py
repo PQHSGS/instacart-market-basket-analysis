@@ -50,11 +50,9 @@ class Config:
         """Resolve a curated table by its logical key in TABLES."""
         return self.root.rstrip("/") + "/curated/" + TABLES[name]
 
-    def features(self, kind: str = "user_features") -> str:
+    def features(self) -> str:
         """Return the feature handoff path consumed by downstream stages."""
-        if kind != "user_features":
-            raise ValueError(f"Unknown feature kind: {kind}")
-        return self.root.rstrip("/") + f"/features/{kind}"
+        return self.root.rstrip("/") + "/features/user_features"
 
     @classmethod
     def environment(cls, **overrides) -> "Config":

@@ -5,10 +5,7 @@ from copy import deepcopy
 import pytest
 
 from scripts.check_module4_run import compare_replay, snapshot_digest, validate_report
-from src.module4.evaluation import (
-    PRIOR_ONLY_HYBRID_LAMBDAS,
-    prior_only_hybrid_evaluation_provenance,
-)
+from src.module4.evaluation import prior_only_hybrid_evaluation_provenance
 
 
 def _full_report():
@@ -20,14 +17,7 @@ def _full_report():
             "products": {"sha256": "c" * 64},
         },
     }
-    provenance = prior_only_hybrid_evaluation_provenance(
-        source_receipt,
-        prior_eval_set="prior",
-        truth_eval_set="train",
-        official_train_used_for_fit=False,
-        official_train_used_for_tuning=False,
-        mixed_module1_event_feed_used=False,
-    )
+    provenance = prior_only_hybrid_evaluation_provenance(source_receipt)
     metrics_row = {
         "status": "evaluated",
         "evaluated_users": 1,
@@ -41,7 +31,7 @@ def _full_report():
         "trend_only_prior_frequency",
         "global_popularity",
         "personal_frequency",
-        *(f"hybrid_lambda_{weight:.1f}".replace(".", "_") for weight in PRIOR_ONLY_HYBRID_LAMBDAS),
+        "hybrid_3way_als",
     }
     hybrid_evaluation = {
         "status": "evaluated",
@@ -56,8 +46,7 @@ def _full_report():
             "output_top_k": 20,
             "epsilon": 1e-12,
             "output_order": "descending unrounded hybrid score, then ascending product_id",
-            "lambda_values_preregistered": list(PRIOR_ONLY_HYBRID_LAMBDAS),
-            "lambda_selection": "fixed sweep; official-train truth is not used to select a value",
+            "weights": {"alpha": 0.5, "beta": 0.2, "gamma": 0.3},
         },
         "cohorts": {
             name: {
@@ -95,7 +84,7 @@ def test_snapshot_digest_ignores_only_run_metadata_and_tolerated_float_noise():
 
 
 @pytest.mark.parametrize("scope,status,serving", [
-    ("staged_fixture", "passed", "published_and_validated"),
+    ("staged", "passed", "published_and_validated"),
     ("full_data", "compute_passed", "skipped_by_request"),
     ("full_data", "failed", "pending"),
 ])

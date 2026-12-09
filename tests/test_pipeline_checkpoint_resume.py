@@ -24,15 +24,15 @@ class PipelineCheckpointResumeTests(unittest.TestCase):
                 output_dir=Path(tmp),
                 checkpoint_id="run-123456",
                 checkpoint_root=checkpoint_root,
-                state_version="ingestion-latency-v1",
+                state_version="ingestion-latency",
             )
-            checkpoint_dir = checkpoint_root / "run-123456" / "ingestion-latency-v1"
+            checkpoint_dir = checkpoint_root / "run-123456" / "ingestion-latency"
             self.assertTrue(checkpoint_dir.is_dir())
             marker_file = checkpoint_root / "run-123456" / CHECKPOINT_VERSION_MARKER
             self.assertTrue(marker_file.is_file())
             marker_data = json.loads(marker_file.read_text(encoding="utf-8"))
             self.assertEqual(marker_data["checkpoint_id"], "run-123456")
-            self.assertEqual(marker_data["state_version"], "ingestion-latency-v1")
+            self.assertEqual(marker_data["state_version"], "ingestion-latency")
 
     def test_step_input_resumes_cached_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:

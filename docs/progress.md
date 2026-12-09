@@ -10,8 +10,8 @@ no authoritative replacement for the revised proposal is present here.
 
 | Status | Meaning and current scope |
 |---|---|
-| **IMPLEMENTED & VERIFIED** | Full pipeline (Modules 1–4, Unified Stage-2 GBT Ranker, self-contained 3-tab FastAPI Web Control Room), Docker Compose, and distributed Kubernetes (`1 spark-master` + `2 spark-worker` Pods with Calico CNI) are implemented and verified. |
-| **VERIFIED ON ENLARGED SCALE & CHAOS** | Verified: `38,000`-user / `6.02M`-row GBT training (`NDCG@10 = 0.4194`, `ROC-AUC = 0.8508`), `2 GiB` Pandas OOM (`14.8s`) vs Spark (`191.2s`), all 14 Kubernetes acceptance scenarios (`fixture`), live Pod auto-revive telemetry, and headless Chromium E2E across all 3 Control Room tabs. |
+| **IMPLEMENTED & VERIFIED** | Full pipeline (Modules 1–4, Unified Stage-2 LogisticRegression Ranker `unified_logreg`, self-contained 3-tab FastAPI Web Control Room), Docker Compose, and standalone-Spark Kubernetes (`1 spark-master` + `2 spark-worker` Pods with Calico CNI) are implemented and verified. |
+| **UNIFIED FULL-SCALE & LIVE CONTROL ROOM** | Pipeline targets the unified `206,209`-user / `33.8M`-row architecture (`profiles.full`, Zstandard Parquet + HDFS `stage_parquet`), `2 GiB` live Pandas-vs-Spark race, Kubernetes acceptance runner (`scripts/k8s/orchestrator.py`), and headless Chromium E2E across all 3 Control Room tabs. |
 | **INFRASTRUCTURE SCOPE NOTES** | Kubernetes runs as a single-node Minikube (`ReadWriteOnce` PVC) topology without HPA auto-spawning; production multi-node clusters replace single-node PVCs with HDFS/object storage and run `>= 2` stateless API replicas behind the Service load balancer. |
 
 Local repository and Spark fixture regressions, API read contracts, dashboard
@@ -45,15 +45,7 @@ fact/event multisets, then computes prior-history product, department, user,
 weekday/hour and pivot/unpivot analytics. MongoDB collections are validated
 before individual promotion; their set is not one transaction.
 
-The HDFS `user_features`, `user_behavior_features`, `product_features`, and
-`user_product_features` handoffs are descriptive and marked `prior_only`; they
-are not ALS or Hybrid ranking inputs. A standalone Module 1 temporal export
-keeps official train baskets in evaluation and records source/output hashes;
-it does not change the curated Modules 2/4 split or validate temporal Hybrid
-quality. See the [split and feature contracts](docker.md#temporal-split-export-and-descriptive-feature-contracts). Join, pruning, cache and local-thread
-benchmarks are implemented. A separate standalone-master experiment records
-actual executor allocation. Requested resource settings alone do not establish
-an executor-layout result. See the [batch and benchmark guide](docker.md#module-2-batch-processing-and-benchmarks).
+The HDFS `user_features` handoff is descriptive and marked `prior_only`; it is not an ALS or Hybrid ranking input. See the [batch and benchmark guide](docker.md#module-2-batch-processing-and-benchmarks). Join, pruning, cache and local-thread benchmarks are implemented. A separate standalone-master experiment records actual executor allocation. Requested resource settings alone do not establish an executor-layout result.
 
 ### Module 3 — event-time streaming
 
@@ -96,7 +88,7 @@ See [Hybrid contracts](module4-plan.md#module4c-spec) and
 
 ### Kubernetes demonstration
 
-B2 prepares a run-owned serving tier, B3 runs ordered input, ingestion, batch, model, replay and Hybrid work across distributed `1 spark-master` + `2 spark-worker` Pods (`1x2` vs `2x1` topology verified), and B4 verifies all 14 acceptance scenarios (network isolation, checkpoint recovery, late/duplicate watermarking, MongoDB idempotency, trend reactivity, and Web UI serving). Dedicated identities, private receipts, ownership checks, separate MongoDB roles, network policies and resource bounds are implemented and verified on Minikube + Calico (`e2e100000001`), alongside live Pod kill auto-revive telemetry (`docs/assets/k8s_resilience.json`). See the [Kubernetes guide](kubernetes.md).
+B2 prepares a run-owned serving tier, B3 runs ordered input, ingestion, batch, model, replay and Hybrid work across standalone Spark (`1 spark-master` + `2 spark-worker` Pods), and B4 verifies acceptance scenarios. Dedicated identities, private receipts, ownership checks, separate MongoDB roles, network policies and resource bounds are implemented in `scripts/k8s/`, alongside an opt-in Pod kill resilience probe (`scripts/k8s/resilience_probe.py`). See the [Kubernetes guide](kubernetes.md).
 
 ## Configuration and recovery boundaries
 
@@ -113,8 +105,7 @@ allocation remains in the manifests. Effective values must be checked at the
 consumer rather than inferred from YAML alone.
 
 Task steps may reuse existing receipt/output combinations when
-`execution.resume_policy` is `enabled` or `strict`; these two policies currently
-share behavior. `disabled` bypasses that reuse. This is not proof that reused
+`execution.resume_policy` is `enabled`; `disabled` bypasses that reuse. This is not proof that reused
 outputs match newly changed configuration. The coordinator still requires a
 fresh identity/output, Jobs have no automatic retries, and checkpoint reuse
 separately requires matching stream/topic/state identity. Do not describe this
@@ -152,7 +143,7 @@ as automatic end-to-end recovery.
 ## Historical findings and evidence limits
 
 The full `docs/evidence/` archive is absent. The five curated artifacts indexed
-in [available evidence](README.md#historical-evidence-available-here) remain
+in [available evidence](README.md#evidence-and-proof-artifacts-available-here) remain
 readable with their original provenance; they are not a complete run archive.
 
 | Record | Observation that remains useful | Limit |

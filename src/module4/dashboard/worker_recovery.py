@@ -4,31 +4,14 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-import http.client
-import json
 from pathlib import Path
-import socket
 import threading
 import time
 from typing import Any
-import urllib.request
 
+from .cluster_http import docker_api_request, query_spark_master_json
 
 _TARGET_SERVICE = "spark-worker-2"
-
-
-class _UnixHTTPConnection(http.client.HTTPConnection):
-    """Minimal stdlib HTTP-over-Unix-socket connection for Docker Engine API."""
-
-    def __init__(self, socket_path: str, timeout: float = 5.0) -> None:
-        super().__init__("localhost", timeout=timeout)
-        self._socket_path = socket_path
-
-    def connect(self) -> None:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(self.timeout)
-        sock.connect(self._socket_path)
-        self.sock = sock
 
 
 @dataclass
@@ -61,21 +44,10 @@ class WorkerRecoveryRunner:
         self._state = _FailoverState()
 
     def is_available(self) -> bool:
-        return hasattr(socket, "AF_UNIX") and Path(self._socket_path).exists()
-
-    def _docker_api(self, method: str, path: str) -> tuple[int, Any]:
-        conn = _UnixHTTPConnection(self._socket_path, timeout=8.0)
-        try:
-            conn.request(method, path)
-            resp = conn.getresponse()
-            raw = resp.read()
-            payload = json.loads(raw.decode("utf-8")) if raw else None
-            return resp.status, payload
-        finally:
-            conn.close()
+        return Path(self._socket_path).exists()
 
     def _find_target_container(self) -> tuple[str, str]:
-        status, items = self._docker_api("GET", "/containers/json?all=1")
+        status, items = docker_api_request(self._socket_path, "GET", "/containers/json?all=1", timeout=8.0)
         if status != 200 or not isinstance(items, list):
             raise RuntimeError(f"Docker container query failed (HTTP {status})")
         for item in items:
@@ -87,19 +59,10 @@ class WorkerRecoveryRunner:
         raise RuntimeError(f"Container for service '{_TARGET_SERVICE}' not found")
 
     def _query_spark_workers(self) -> tuple[int, int]:
-        candidates = ["http://spark-master:8080/json/"]
-        if self._spark_master_ui_url:
-            candidates.append(self._spark_master_ui_url.rstrip("/") + "/json/")
-        candidates.append("http://127.0.0.1:8080/json/")
-        for url in dict.fromkeys(candidates):
-            try:
-                with urllib.request.urlopen(url, timeout=1.5) as resp:
-                    if resp.status == 200:
-                        payload = json.loads(resp.read().decode("utf-8"))
-                        alive = [w for w in (payload.get("workers") or []) if w.get("state") == "ALIVE"]
-                        return len(alive), sum(int(w.get("cores") or 0) for w in alive)
-            except Exception:
-                continue
+        payload = query_spark_master_json(self._spark_master_ui_url)
+        if payload is not None:
+            alive = [w for w in (payload.get("workers") or []) if w.get("state") == "ALIVE"]
+            return len(alive), sum(int(w.get("cores") or 0) for w in alive)
         return 0, 0
 
     def _snapshot_locked(self) -> dict[str, Any]:
@@ -170,7 +133,9 @@ class WorkerRecoveryRunner:
     def _run_failover(self, cid: str, cname: str, w_before: int, t0: float) -> None:
         container_started = False
         try:
-            status, _ = self._docker_api("POST", f"/containers/{cid}/kill?signal=SIGKILL")
+            status, _ = docker_api_request(
+                self._socket_path, "POST", f"/containers/{cid}/kill?signal=SIGKILL", timeout=8.0
+            )
             if status not in (200, 204, 409):
                 raise RuntimeError(f"Docker kill returned HTTP {status}")
             self._append_log(t0, f"Container {cname} terminated (SIGKILL). Awaiting Spark Master heartbeat drop...", phase="detecting_loss", pct=30)
@@ -196,7 +161,9 @@ class WorkerRecoveryRunner:
 
             time.sleep(2.5)
             self._append_log(t0, f"Spawning replacement container {cname}...", phase="re_registering", pct=75)
-            start_status, _ = self._docker_api("POST", f"/containers/{cid}/start")
+            start_status, _ = docker_api_request(
+                self._socket_path, "POST", f"/containers/{cid}/start", timeout=8.0
+            )
             if start_status not in (200, 204, 304):
                 raise RuntimeError(f"Docker start returned HTTP {start_status}")
             container_started = True

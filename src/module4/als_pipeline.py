@@ -7,14 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import time
 
-from ..common.runtime import (
-    REPOSITORY_ROOT,
-    config_section,
-    read_yaml_mapping,
-    redact_sensitive_text,
-    save_json,
-    save_redacted_json,
-)
+from ..common.runtime import redact_sensitive_text
 from ..common.spark import (
     clear_job_group,
     hdfs_exists,
@@ -35,13 +28,12 @@ from .baselines import (
     global_popularity,
     personal_frequency,
     popularity_products,
-    recency_weighted_reorder,
     split_truth_by_history,
 )
 from .config import Config
 from .data import build_prior_interactions, build_train_truth
 from .evaluation import evaluate_prior_only_hybrid
-from .metrics import EVALUATION_KS, evaluate_at_k, evaluate_methods, evaluation_deltas
+from .metrics import EVALUATION_KS, evaluate_methods, evaluation_deltas
 from .ranker import fit_and_score_unified_ranker
 from .split import make_internal_holdout
 from .tuning import _unpersist_model, tune_als
@@ -137,7 +129,6 @@ def run_als(
 
         official_train_orders = tables["orders"].where("eval_set = 'train'").select("order_id")
         split = make_internal_holdout(prior, official_train_orders)
-        save_redacted_json(output / "split_summary.json", split["summary"])
 
         _log(f"[MODULE 4][PHASE 2/7] Tuning ALS hyperparameters ({pilot_users} pilot users, max {max_trials} trials)...")
         tuning = tune_als(
@@ -228,7 +219,6 @@ def run_als(
                 "model_bytes": hdfs_size_bytes(spark, model_path),
             }
         )
-        save_redacted_json(output / "als_model.json", model_report)
 
         factor_users = model.userFactors.select(F.col("id").alias("user_id")).distinct().persist(StorageLevel.MEMORY_AND_DISK)
         factor_items = model.itemFactors.select(F.col("id").alias("product_id")).distinct().persist(StorageLevel.MEMORY_AND_DISK)
@@ -269,17 +259,8 @@ def run_als(
         )
         cached.extend((fallback_products, popular_products))
 
-        reorder_config = config_section(
-            read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "models", "reorder"
-        )
-        reorder_half_life = reorder_config["half_life_orders"]
-
         all_factor_recommendations = recommend_top_k(model, factor_users, evaluation_k)
         cached.append(all_factor_recommendations)
-        reorder_all_users = recency_weighted_reorder(
-            prior, truth_users, evaluation_k, reorder_half_life, fallback_products
-        ).persist(StorageLevel.MEMORY_AND_DISK)
-        cached.append(reorder_all_users)
 
         _log("[MODULE 4][PHASE 5/7] Fitting vectorized Stage-1+Stage-2 MLlib ranker (History + ALS + 1-Hop Graph)...")
         ranker_result = fit_and_score_unified_ranker(
@@ -298,7 +279,6 @@ def run_als(
         )
         unified_all_users = ranker_result["recommendations"]
         cached.append(unified_all_users)
-        save_redacted_json(output / "ranker_summary.json", ranker_result["summary"])
 
         publish_recommendations_frame = stage_parquet(
             unified_all_users.where(F.col("als_rank") <= config.recommendation_k),
@@ -374,33 +354,14 @@ def run_als(
             },
         }
         truth_cohorts = split_truth_by_history(train_truth, interactions).persist(StorageLevel.MEMORY_AND_DISK)
-        reorder_predictions = reorder_all_users.join(truth_users, "user_id", "left_semi").persist(
-            StorageLevel.MEMORY_AND_DISK
-        )
-        unified_predictions = (
-            unified_all_users.join(truth_users, "user_id", "left_semi")
-            .select("user_id", "product_id", "als_score", "als_rank")
-            .persist(StorageLevel.MEMORY_AND_DISK)
-        )
-        cached.extend((truth_cohorts, reorder_predictions, unified_predictions))
+        cached.append(truth_cohorts)
 
-        reorder_metrics = {
-            "all_official_train_users": evaluate_at_k(
-                reorder_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
-            ),
-            "unified_ranker": evaluate_at_k(
-                unified_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
-            ),
-        }
         subgroup_reports = {}
         for subgroup, array_col in (("reordered", "reordered_truth"), ("new_to_user", "new_to_user_truth")):
             subgroup_truth = truth_cohorts.select(
                 "user_id", F.col(array_col).alias("ground_truth")
             ).where(F.size("ground_truth") > 0)
             subgroup_users = subgroup_truth.select("user_id")
-            reorder_metrics[subgroup] = evaluate_at_k(
-                reorder_predictions, subgroup_truth, EVALUATION_KS, catalog_size=catalog_size
-            )
             subgroup_reports[subgroup] = {
                 "users": subgroup_users.count(),
                 "metrics": evaluate_methods(
@@ -413,17 +374,6 @@ def run_als(
                     catalog_size,
                 ),
             }
-        save_json(
-            output / "reorder_evaluation.json",
-            {
-                "run_id": run_id,
-                "source_code_sha256": code_hash,
-                "half_life_orders": reorder_half_life,
-                "fit_scope": "prior purchases only",
-                "evaluation_scope": "official train baskets",
-                "metrics": reorder_metrics,
-            },
-        )
         evaluation = {
             "ground_truth": "official order_products_train, distinct product IDs per user",
             "official_test_truth_available": False,
@@ -455,7 +405,6 @@ def run_als(
             ),
             graph_metrics=graph_metrics,
         )
-        save_redacted_json(output / "hybrid_evaluation.json", hybrid_evaluation)
         if config.recommendation_k < max(EVALUATION_KS):
             evaluation["publication_k"] = config.recommendation_k
             evaluation["evaluation_k"] = evaluation_k

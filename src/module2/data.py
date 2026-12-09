@@ -1,8 +1,4 @@
 from functools import reduce
-try:
-    from pyspark.sql import functions as F
-except ImportError:
-    F = None
 from .config import TABLES
 from ..common.spark import hdfs_read_json
 
@@ -60,6 +56,8 @@ def foreign(child, parent, keys, label):
 
 
 def validate(spark, config, tables):
+    from pyspark.sql import functions as F
+
     sources = read_json(spark, config.root.rstrip("/") + "/curated/_sources.json")
     receipt = read_json(spark, config.table("interactions") + "/_handoff.json")
     counts = {}
@@ -122,10 +120,7 @@ def validate(spark, config, tables):
         elif name == "interactions":
             require(stats.invalid_date == 0, "Invalid date partition/epoch")
             require(stats.bad_event_id == 0, "event_id differs from order/cart position")
-        else:
-            key = TABLES[name].split("/")[-1]
-            require(counts[name] == sources[key]["rows"], f"{name}: source/staged count mismatch")
-        if name in ("orders", "prior", "train"):
+        if name != "interactions":
             key = TABLES[name].split("/")[-1]
             require(counts[name] == sources[key]["rows"], f"{name}: source/staged count mismatch")
 

@@ -32,6 +32,7 @@ from .common import (
     write_json_atomic,
 )
 from .config import (
+    PIPELINE_CONFIG_DEFAULT,
     get_execution_config,
     get_models_config,
     get_step_timeout,
@@ -50,7 +51,31 @@ class TaskError(RuntimeError):
 
 
 def _is_resume_allowed() -> bool:
-    return str(get_execution_config()["resume_policy"]).strip().lower() != "disabled"
+    return str(get_execution_config()["resume_policy"]).strip().lower() == "enabled"
+
+
+def _load_completed_receipt(
+    receipt_path: Path,
+    run_id: str,
+    *,
+    required_paths: tuple[Path, ...] = (),
+    unwrap_receipt: bool = False,
+) -> dict | None:
+    if not _is_resume_allowed() or not receipt_path.is_file() or any(not p.is_file() for p in required_paths):
+        return None
+    try:
+        cached = json.loads(receipt_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(cached, dict):
+        return None
+    payload = cached.get("receipt", cached) if unwrap_receipt else cached
+    if unwrap_receipt:
+        if cached.get("status") != "completed":
+            return None
+    elif cached.get("run_id") != run_id or cached.get("status") != "completed":
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def write_json(path: Path, value: Any) -> None:
@@ -140,14 +165,10 @@ def step_input() -> dict:
     values = runtime_values()
     receipt_path = RUNTIME_ROOT / "evidence" / "input-stage-receipt.json"
     source_path = RUNTIME_ROOT / "evidence" / "source-receipt.json"
-    if _is_resume_allowed() and receipt_path.is_file() and source_path.is_file():
-        try:
-            cached = json.loads(receipt_path.read_text(encoding="utf-8"))
-            if cached.get("run_id") == values["PIPELINE_RUN_ID"] and cached.get("status") == "completed":
-                print(f"[RESUME] Reusing completed input receipt for {values['PIPELINE_RUN_ID']}", flush=True)
-                return cached
-        except Exception:
-            pass
+    cached = _load_completed_receipt(receipt_path, values["PIPELINE_RUN_ID"], required_paths=(source_path,))
+    if cached is not None:
+        print(f"[RESUME] Reusing completed input receipt for {values['PIPELINE_RUN_ID']}", flush=True)
+        return cached
 
     fixture_manifest = None
     if values["PIPELINE_MODE"] == "fixture":
@@ -213,13 +234,11 @@ def step_module1() -> dict:
     feed_dir = work_root / "feed"
     receipt_path = RUNTIME_ROOT / "evidence" / f"module1-{values['PIPELINE_RUN_ID']}.json"
 
-    if _is_resume_allowed() and receipt_path.is_file() and (feed_dir / "events.parquet").is_file():
-        try:
-            cached = json.loads(receipt_path.read_text(encoding="utf-8"))
-            if cached.get("run_id") == values["PIPELINE_RUN_ID"] and cached.get("status") == "completed":
-                return cached
-        except Exception:
-            pass
+    cached = _load_completed_receipt(
+        receipt_path, values["PIPELINE_RUN_ID"], required_paths=(feed_dir / "events.parquet",)
+    )
+    if cached is not None:
+        return cached
 
     synthesis_cfg = get_synthesis_config()
     step_timeout = get_step_timeout("module1", values["PIPELINE_MODE"])
@@ -284,23 +303,22 @@ def step_module2() -> dict:
     output = _result_root("module2")
     experiment_path = output / f"k8s-{values['PIPELINE_RUN_ID']}" / "summary.json"
     step_receipt_path = RUNTIME_ROOT / "evidence" / "steps" / "module2.json"
-    if _is_resume_allowed() and experiment_path.is_file() and step_receipt_path.is_file():
-        try:
-            cached = json.loads(step_receipt_path.read_text(encoding="utf-8"))
-            if cached.get("status") == "completed":
-                return cached.get("receipt", cached)
-        except Exception:
-            pass
+    cached = _load_completed_receipt(
+        step_receipt_path, values["PIPELINE_RUN_ID"], required_paths=(experiment_path,), unwrap_receipt=True
+    )
+    if cached is not None:
+        return cached
 
     step_timeout = get_step_timeout("module2", values["PIPELINE_MODE"])
     spark_master = os.environ.get("SPARK_MASTER", "spark://spark-master:7077")
     env = dict(os.environ, MODULE2_ROOT=values["PIPELINE_HDFS_URI"], SPARK_MASTER=spark_master, MONGODB_URI=uri)
-    from src.common.runtime import REPOSITORY_ROOT, config_section, read_yaml_mapping
+    from src.common.runtime import config_section, read_yaml_mapping
 
+    pipeline_cfg_path = Path(os.environ.get("IT4931_PIPELINE_CONFIG", PIPELINE_CONFIG_DEFAULT))
     min_support = (
         1
         if values["PIPELINE_MODE"] == "fixture"
-        else int(config_section(read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "analytics")["min_support"])
+        else int(config_section(read_yaml_mapping(pipeline_cfg_path), "analytics")["min_support"])
     )
     _subprocess(
         [sys.executable, "-m", "src.module2.cli", "all", "--root", values["PIPELINE_HDFS_URI"],
@@ -346,13 +364,11 @@ def step_module4() -> dict:
         raise TaskError("Module 4 requires the dedicated Mongo publisher Secret")
     output = _result_root("module4")
     step_receipt_path = RUNTIME_ROOT / "evidence" / "steps" / "module4.json"
-    if _is_resume_allowed() and step_receipt_path.is_file() and (output / "orchestrator.log").is_file():
-        try:
-            cached = json.loads(step_receipt_path.read_text(encoding="utf-8"))
-            if cached.get("status") == "completed":
-                return cached.get("receipt", cached)
-        except Exception:
-            pass
+    cached = _load_completed_receipt(
+        step_receipt_path, values["PIPELINE_RUN_ID"], required_paths=(output / "orchestrator.log",), unwrap_receipt=True
+    )
+    if cached is not None:
+        return cached
 
     models_cfg = get_models_config()
     als_cfg, graph_cfg = models_cfg["als"], models_cfg["graph"]
@@ -363,7 +379,7 @@ def step_module4() -> dict:
         "--model-version", als_model_version(values["PIPELINE_RUN_ID"]),
         "--graph-version", graph_version(values["PIPELINE_RUN_ID"]),
         "--graph-min-edge-weight", str(graph_cfg["min_edge_weight"]),
-        "--scope", "staged_fixture" if values["PIPELINE_MODE"] == "fixture" else "full_data",
+        "--scope", "staged" if values["PIPELINE_MODE"] == "fixture" else "full_data",
         "--pilot-users", str(als_cfg["pilot_users"]), "--max-trials", str(als_cfg["max_trials"]),
     ]
     if values["PIPELINE_MODE"] == "full":
@@ -421,17 +437,12 @@ def step_replay() -> dict:
         raise TaskError("Module 3 requires the dedicated Mongo publisher Secret")
     output = _result_root("module3") / f"k8s-{values['PIPELINE_RUN_ID']}"
     receipt_path = output / "replay-receipt.json"
-    if _is_resume_allowed() and receipt_path.is_file():
-        try:
-            cached = json.loads(receipt_path.read_text(encoding="utf-8"))
-            if cached.get("run_id") == values["PIPELINE_RUN_ID"] and cached.get("status") == "completed":
-                return cached
-        except Exception:
-            pass
+    cached = _load_completed_receipt(receipt_path, values["PIPELINE_RUN_ID"])
+    if cached is not None:
+        return cached
 
     output.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
-        output.chmod(0o700)
+    output.chmod(0o700)
     candidates = sorted((RUNTIME_ROOT / "work").glob("*/feed/events.parquet"))
     if len(candidates) != 1:
         raise TaskError("Module 3 requires exactly one validated run-scoped Module 1 event feed")
@@ -470,7 +481,7 @@ def step_replay() -> dict:
     producer_command = [
         sys.executable, "-m", "src.module1.producer", "--feed", str(event_feed),
         "--bootstrap", config.bootstrap_servers, "--topic", config.topic,
-        "--target-events-per-second", str(rate), "--receipt", str(producer_receipt), "--input-order", "auto",
+        "--target-events-per-second", str(rate), "--receipt", str(producer_receipt),
     ]
     with producer_log.open("w", encoding="utf-8") as handle:
         producer = None
@@ -541,10 +552,10 @@ def step_hybrid() -> dict:
     if _is_resume_allowed() and output_path.is_file():
         try:
             cached = json.loads(output_path.read_text(encoding="utf-8"))
-            if cached.get("run_id") == values["PIPELINE_RUN_ID"]:
-                return cached
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError):
+            cached = None
+        if isinstance(cached, dict) and cached.get("run_id") == values["PIPELINE_RUN_ID"]:
+            return cached
 
     from src.module4.hybrid.cli import main as hybrid_main
 

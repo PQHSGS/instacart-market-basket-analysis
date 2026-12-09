@@ -1,56 +1,29 @@
-# Engineering & Architectural Guidelines
+# Instacart Big-Data Project Rules
 
-## 1. Zero Legacy & Backward Compatibility
-- **Never maintain backward-compatibility shims**, deprecated aliases, dual-write sinks, or fallback paths.
-- When an interface, schema, or configuration format changes, refactor all call sites, configs, and test fixtures directly.
-- **Adapt tests to the correct implementation**: Never retain degraded or duplicate production paths solely to satisfy legacy mocks or outdated assertions.
-- Fail immediately on invalid or outdated inputs rather than silently falling back.
+*(Universal coding, simplification, zero-redundancy, zero-fallback, and verification invariants live in global `GEMINI.md`.)*
 
-## 2. No Phantom Flexibility or Dead Switches
-- **No dead flags**: Do not introduce parameters, CLI flags, or boolean switches that are hardcoded or always evaluated to a single constant value (e.g. `require_backing_disk = True`).
-- **No unused alternate branches**: If a feature or alternate branch has no realistic secondary use case (e.g., a dummy backend, unused feature modes, or dead execution toggles), eliminate the branch entirely and enforce the primary implementation.
-- Keep signatures lean; do not propagate unused or unvaried configuration knobs through call chains.
+## 1. Single Source of Truth (`config/pipeline.yaml`)
+- All pipeline hyperparameters, stage limits, resource reservations, and model weights belong in `config/pipeline.yaml`.
+- Do not add CLI overrides or secondary defaults duplicating `config/pipeline.yaml` unless runtime overriding is explicitly required by CI/experiments.
 
-## 3. Clean Code & Control Flow
-- **Reserve conditionals for real routing and external boundaries**: Use `if/else` for genuine multi-branch domain routing and external input/database boundary checks; eliminate redundant defensive `try...except` blocks, internal invariant re-checks, and self-auditing re-computation/re-hashing of objects already produced by internal modules.
-- **Avoid introspection acrobatics**: Do not use `getattr()`, `hasattr()`, or `setattr()` to paper over weak typing or schema uncertainty. Use explicit dataclasses, Pydantic schemas, or well-typed objects.
-- **Balanced function sizing**:
-  - Avoid monster functions doing multiple unrelated steps.
-  - Avoid "fractured" one-line micro-functions that are only called once and add cognitive overhead without real reuse.
-  - Promote heavily reused inline logic into well-named helper functions.
-- **Consolidate fragmented parameters**: Group tightly coupled parameters into logical models or configs rather than passing 8+ individual primitive arguments.
+## 2. Canonical Stage Naming & Clean Artifacts
+- Maintain canonical Kubernetes/pipeline step names (`step_input`, `step_module1`, `step_module2`, `step_module4`, `step_replay`, `step_hybrid`); avoid arbitrary aliases (`step_module3`, `input_stage`).
+- Keep generated run artifacts and identifiers simple (avoid pointless `-v1` / `_v1` suffixes or duplicate per-run JSON dumps unconsumed by the dashboard or validators).
 
-## 4. Clean Design & Optimal Project Structure
-- **Cohesive module boundaries**: Keep data ingestion, processing, modeling, serving, and orchestration cleanly separated with well-defined contracts.
-- **Keep documentation lean and accurate**: Avoid bloat in markdown files, notes, or outdated docs. Eliminate speculative or obsolete documentation.
-- **Minimize test bloat**: Test real behaviors, interfaces, and boundary contracts. Prune redundant, trivial, or brittle tests that merely test tautologies or obsolete compatibility code.
+## 3. Target Containers & Kubernetes Portability
+- Target standard Linux containers and Kubernetes (`Dockerfile`, `compose.yaml`, `deploy/k8s/`); never branch production or orchestration logic on laptop OS/host quirks (e.g., WSL2 disk probing or `os.name != "nt"` workarounds). Use standard telemetry (`shutil.disk_usage`).
 
-## 5. Environment & Hardware Generalization (Anti-Overfitting)
-- **Target standard Linux containers and Kubernetes**: Do not overfit code, scripts, or validation logic to a specific developer laptop setup (e.g., WSL2 vs. Windows host disk branching).
-- Rely on standard OS/runtime telemetry (e.g., `shutil.disk_usage`) rather than platform-specific workarounds.
-- Avoid hardcoded machine paths, local username assumptions, or host-specific process wrappers.
+## 4. Big-Data Architecture, Spark Staging & Faithfulness
+- **Data Engineering over ML Tuning**: Prioritize distributed ingestion, dirty/late/duplicate streaming watermarks, scalable feature engineering, and leakage-free chronological splits over offline ML hyperparameter optimization.
+- **Unified Full-Scale Pipeline**: Target the unified `206,209`-user / `33.8M`-row architecture without driver-side full-table `.collect()` bottlenecks or arbitrary micro-subsets.
+- **HDFS Parquet Staging Instead of `.rdd` `DISK_ONLY`**: Never persist wide Spark DataFrames with `.rdd` `DISK_ONLY`. Break long Catalyst lineages across stages with `stage_parquet()`, keep narrow shared intermediates bounded in `MEMORY_AND_DISK` with explicit `.unpersist()`, and repartition (`edge_partitions`) before GraphFrames PageRank.
+- **Preflight Before HDFS / Docker Staging**: Validate all 6 cleaned `.parquet` footers and synthesized `events.parquet` before slow HDFS uploads or container orchestration.
+- **Clean-Slate State Hygiene**: Purge stale HDFS staging/checkpoints, local results, and leftover Docker volumes/containers whenever data schemas or pipeline logic change.
 
-## 6. Single Source of Truth for Configuration
-- All pipeline hyperparameters, stage limits, resource reservations, and model weights must reside in `config/pipeline.yaml`.
-- Do not create secondary configuration files for settings that belong in the main pipeline configuration.
-- Avoid adding CLI argument overrides for values that are already defined in `config/pipeline.yaml` unless dynamic runtime overriding is explicitly required.
+## 5. Live Control Room & Fair Benchmarks
+- **Real Compute on Live State**: Tab 3 and streaming triggers must execute `rank_hybrid_recommendations` and live Spark Streaming micro-batches against live MongoDB/Kafka state—never static caches disguised as live compute.
+- **Comparable Engine Benchmarks**: Run Spark vs. Pandas benchmarks under equal memory limits and report total distributed footprint (`Driver + Executor` RSS) alongside single-process Pandas RSS.
 
-## 7. Canonical Role and Stage Naming
-- Maintain consistent, canonical naming across manifests, code, task wrappers, and logs.
-- Disallow arbitrary synonyms (e.g., use `step_input`, `step_module1`, `step_module2`, `step_module3`, `step_module4`, `step_replay`, `step_hybrid` consistently; do not mix in `input_stage` or unprefixed variants).
-
-## 8. Development Workflow: Batch Refactoring & Test Efficiency
-- Implement refactoring, cleanups, and edits across all affected files in cohesive batches.
-- **Do not spam the test suite**: Never run full test runs after every minor edit. Run `ruff check .` plus targeted affected tests during iterations, and reserve heavy full-suite/container runs for the final pre-push gate.
-
-## 9. Communication & Pre-Push Verification Invariants
-- **Answer First on Diagnostic Inquiries**: When the user asks a question about errors, failures, or status (e.g., "what's the problem?"), immediately explain what is known. Do not silently chain background tasks, tool installations, or multi-step fixes across multiple turns without directly updating the user.
-- **Mandatory Pre-Push Lint Verification**: Never push commits to remote branches without running both the linter (`ruff check .`) and the relevant test suite locally. Zero tolerance for unverified syntax, unused imports, or undefined variable names reaching remote CI.
-
-## 10. High-Level Soundness & Big-Data First
-- **Validate the high-level approach before coding or tuning**: Before writing implementation or optimization code, verify that the chosen model, metric, or formula genuinely solves the domain goal (e.g., do not serve pure collaborative filtering alone where personal replenishment dominates, and do not label raw volume a "trend" instead of velocity/lift).
-- **Assume Big-Data scale across every data stage**: Loading, cleaning, feature engineering, train/test splitting, evaluation, and inference must avoid driver bottlenecks (no collecting full user/item tables to the driver), uncached multi-pass recomputation, or silent train/eval leakage.
-- **Keep `1g` executor caches narrow and disk-backed**: Never `MEMORY_AND_DISK`-cache full multi-million-row source Parquet tables or unused string columns; rely on native Parquet column pushdown and use `DISK_ONLY` for narrow shared intermediates to avoid `maybeCacheDiskBytesInMemory` heap OOMs.
-
-## 11. Clean-Slate State Hygiene
-- **Purge stale artifacts after behavioral changes**: When data generation, schemas, or models change, explicitly check and remove outdated generated data, caches, Docker volumes/temporary images, and WSL2/Ubuntu run directories so fresh runs never mix or fail on unowned legacy state.
+## 6. Repo Test & Docs Discipline
+- During batched edits run `ruff check .` plus targeted affected tests; run full `pytest -q` before pushing.
+- Keep [README.md](file:///D:/Code/BigData/Project/README.md) and `docs/` pruned and aligned with current code (`unified_logreg`, `profiles.full`, `streaming.live`, standalone Spark on K8s).

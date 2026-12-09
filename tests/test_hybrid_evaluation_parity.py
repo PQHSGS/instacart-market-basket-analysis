@@ -5,7 +5,7 @@ import pytest
 pytest.importorskip("pyspark")
 from pyspark.sql import SparkSession
 
-from src.module4.evaluation import offline_hybrid_recommendations
+from src.module4.evaluation import offline_three_way_hybrid_recommendations
 from src.module4.hybrid.config import HybridRankingConfig, TrendSnapshot, VerifiedSourceContext
 from src.module4.hybrid.ranking import rank_hybrid_recommendations
 
@@ -23,9 +23,14 @@ def test_offline_ranking_matches_serving_membership_and_order(spark, weight, sco
     als_rows = [dict(user_id=1, product_id=product, als_score=score, als_rank=rank)
                 for rank, (product, score) in enumerate(scores, 1)]
     trends = [dict(product_id=1, trend_score=0.0, trend_rank=1), dict(product_id=100, trend_score=0.0, trend_rank=2)]
-    actual = offline_hybrid_recommendations(
-        spark.createDataFrame(als_rows), spark.createDataFrame([(1,), (2,)], "user_id long"),
-        spark.createDataFrame(trends), lambda_weight=weight,
+    actual = offline_three_way_hybrid_recommendations(
+        spark.createDataFrame(als_rows),
+        spark.createDataFrame([(1,), (2,)], "user_id long"),
+        spark.createDataFrame(trends),
+        None,
+        alpha=weight,
+        beta=0.0,
+        gamma=1.0 - weight,
     ).orderBy("user_id", "als_rank").collect()
     for user in (1, 2):
         result = rank_hybrid_recommendations(

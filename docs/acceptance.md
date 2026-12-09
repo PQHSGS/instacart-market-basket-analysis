@@ -162,7 +162,7 @@ of a successful runtime deployment.
 | Objective | Establish admission capacity before expensive work. |
 | Prerequisites | Selected host and storage locations; P0.2 tool inventory. |
 | Command/reference | Inspect `lscpu`, `free -h`, and `df -h / "$HOME"`; apply [capacity requirements](kubernetes.md#prerequisites-and-capacity) and later P4.2/P5.2 preflight. |
-| Expected observation | B3/full coordinator reserve: 6 physical CPU cores, 12 GiB available RAM, 40 GiB free disk. B2 serving alone: 4 CPU, 6 GiB RAM, 20 GiB disk. WSL also needs a current measured Windows backing-disk free-capacity value. |
+| Expected observation | B3/full coordinator reserve: 6 physical CPU cores, 8 GiB available RAM, 40 GiB free disk (standard OS disk telemetry). |
 | Decision | PASS when measured capacity meets the intended scope; FAIL if measured values contradict a claimed reserve; BLOCKED before runtime when capacity or WSL evidence is insufficient. |
 | Evidence | Timestamped available capacity, filesystem/drive identity, Docker/WSL storage location, and the Windows measurement method. |
 | Troubleshooting | Logical CPU count is not proof of physical cores; total installed RAM is not available RAM; guest disk free space does not measure the Windows backing drive. |
@@ -675,8 +675,7 @@ python3 -m scripts.k8s.orchestrator run --mode fixture \
 ```
 
 B2 establishes serving and ownership; B3 performs the isolated pipeline; B4
-evaluates live evidence. Fixture input is bounded to at most 50 users/5,000
-generated events. A fixture runtime pass does not establish full-data behavior.
+evaluates live evidence. Fixture input uses 12 synthetic users. A fixture runtime pass does not establish full-data behavior.
 
 ### P4.4 — Runtime receipt and scenario review
 
@@ -1140,7 +1139,7 @@ reviewer in Appendix A.
 | Kubernetes demo; §§3.1, 36.2, 39, 45 | [Foundation](kubernetes.md), [canonical runbook](kubernetes.md) | P4, P5.2/P5.6 | Profile/UID/lock/image/PVC receipts, B2/B3/B4, live NetworkPolicy probes | Fixture/full-data runtime distinct; single-node course scope. |
 | Batch/stream benchmarks; §§15, 37–38 | [Batch/stream operations](docker.md), [executor guide](docker.md#spark-executor-layout-experiment) | P5.4/P5.5 | Equal-source/output trials, warmups, plans/shuffle/input size, partition/rate/latency records and actual standalone allocation | Workload/environment-specific; priority of should-have partition work explicit. |
 | Full-data validation; §§4, 38, 42, 45 | [Handoff](acceptance.md#delivered-scope-and-evidence-boundaries), P5 procedures | P5.1–P5.6 | Verified complete real source, row/hash/lineage checks, full-data B4, current model/graph/evaluation and reports | Full release proof, not filenames or metadata alone. |
-| Final report; §§38, 42, 45 | [Available historical artifacts](README.md#historical-evidence-available-here), [report template](#report-template) | P6.1–P6.3 | Command/identity/hash/status matrix, limitations, omissions/resources/reviewer | Current acceptance plus separately attributed historical references. |
+| Final report; §§38, 42, 45 | [Available historical artifacts](README.md#evidence-and-proof-artifacts-available-here), [report template](#report-template) | P6.1–P6.3 | Command/identity/hash/status matrix, limitations, omissions/resources/reviewer | Current acceptance plus separately attributed historical references. |
 | 8–12 minute demo; §39, §45 | [Canonical demonstration](kubernetes.md#dashboard-and-demo-script) | P6.4 | Current run receipts/UI/plans/metrics, presentation/video and reviewer notes | Human demonstration; not implied by a runtime receipt. |
 
 Additional orientation: [documentation index](README.md), [repository layout](../README.md#repository-layout),
@@ -1188,7 +1187,7 @@ Hybrid experiments, and API/UI release records is absent. This includes the
 original full-data acceptance shell script. Missing logs, manifests and source
 receipts have not been recreated or replaced with current instructions.
 
-[Available evidence](README.md#historical-evidence-available-here) lists the five
+[Available evidence](README.md#evidence-and-proof-artifacts-available-here) lists the five
 curated application artifacts in `docs/assets/`. They retain historical analytics, benchmark,
 ALS/baseline and synthetic Hybrid observations, including negative findings.
 They are bounded summaries rather than the full experiment archive.

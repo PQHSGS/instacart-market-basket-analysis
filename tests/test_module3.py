@@ -19,7 +19,6 @@ from src.module3.config import Config, session
 from src.module3.progress_log import ensure_checkpoint
 from src.module3.parse import (
     KAFKA_EVENT_SCHEMA,
-    parse_json_events,
     parse_json_records,
     read_kafka_source,
 )
@@ -173,7 +172,11 @@ def test_poison_pill_product_id_falls_to_null_and_drops(spark_session):
         [(payload,) for payload in payloads],
         StructType([StructField("json_str", StringType())]),
     )
-    parsed = parse_json_events(raw)
+    parsed = (
+        parse_json_records(raw)
+        .where("is_valid")
+        .drop("raw_payload", "invalid_reason", "is_valid")
+    )
     assert parsed.count() == 1
     assert parsed.collect()[0].event_id == "ok_1"
 

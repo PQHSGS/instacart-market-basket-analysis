@@ -83,29 +83,26 @@
         document.querySelectorAll(".tab-panel").forEach((panel) => {
           panel.classList.toggle("active", panel.id === `tab-${target}`);
         });
-        if (target === "streaming") {
-          refreshStreaming();
-          refreshClusterStatus();
-        }
+        if (target === "streaming") refreshStreaming();
         if (target === "serving") serveHybridUser();
       });
     });
   }
 
-  function renderBars(container, rows, { maxVal, highlightKey = null } = {}) {
+  function renderBars(container, rows) {
     container.innerHTML = "";
     if (!rows.length) {
       container.innerHTML = `<p class="muted">No finalized trend rows available yet.</p>`;
       return;
     }
-    const peak = maxVal || Math.max(...rows.map((r) => Number(r.value) || 0), 1e-9);
+    const peak = Math.max(...rows.map((r) => Number(r.value) || 0), 1e-9);
     rows.forEach((r) => {
       const row = document.createElement("div");
       row.className = "bar-row";
       const pct = Math.max(2, Math.min(100, (Number(r.value) / peak) * 100));
       row.innerHTML = `
         <span class="bar-label" title="${esc(r.label)}">${esc(r.label)}</span>
-        <div class="bar-track"><div class="bar-fill ${r.key === highlightKey ? "win" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
+        <div class="bar-track"><div class="bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
         <span class="bar-val">${esc(r.display ?? fmtNum(r.value, 4))}</span>
       `;
       container.appendChild(row);
@@ -585,10 +582,7 @@
       state.lastDispatchedText = `${fmtNum(data.events_sent)} sent`;
       state.lastDispatchedSub = `${data.beyond_watermark_events} past-WM · ${data.within_watermark_events} late-OK · ${data.duplicate_events} dups${poisonNote}`;
       log.textContent = `Dispatched ${fmtNum(data.events_sent)} events (${data.beyond_watermark_events} past-watermark, ${data.within_watermark_events} in-watermark, ${data.duplicate_events} duplicates${poisonNote}) to ${data.topic} at ${new Date(data.dispatched_at).toLocaleTimeString()}.`;
-      [2500, 6000, 10000, 15000].forEach((ms) => setTimeout(() => {
-        refreshStreaming();
-        refreshClusterStatus();
-      }, ms));
+      [2500, 6000, 10000, 15000].forEach((ms) => setTimeout(() => refreshStreaming(), ms));
     } catch (err) {
       log.textContent = `Scenario trigger: ${err.message}`;
     }
@@ -925,7 +919,6 @@
     state.streamTimer = setInterval(() => {
       if ($("tab-streaming").classList.contains("active") && $("stream-autopoll").checked) {
         refreshStreaming();
-        refreshClusterStatus();
       }
     }, 5000);
 

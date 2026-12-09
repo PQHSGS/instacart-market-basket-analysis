@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Any
 
@@ -31,31 +31,3 @@ def ensure_indexes(collection: Any, specs: Sequence[tuple[Sequence[tuple[str, in
             continue
         created.append(collection.create_index(list(keys), **kwargs))
     return created
-
-
-def bounded_find(
-    collection: Any,
-    filter_doc: Mapping[str, Any],
-    projection: Mapping[str, Any] | None = None,
-    *,
-    sort: Sequence[tuple[str, int]] | None = None,
-    limit: int | None = None,
-    hint: str | Sequence[tuple[str, int]] | None = None,
-    max_time_ms: int | None = None,
-) -> list[dict[str, Any]]:
-    """Execute a bounded MongoDB query and close its cursor cleanly."""
-    cursor = collection.find(dict(filter_doc), dict(projection) if projection is not None else None)
-    try:
-        if hint is not None:
-            cursor = cursor.hint(hint)
-        if sort is not None:
-            cursor = cursor.sort(list(sort))
-        if limit is not None and limit > 0:
-            cursor = cursor.limit(limit)
-        if max_time_ms is not None:
-            cursor = cursor.max_time_ms(max_time_ms)
-        return list(cursor)
-    finally:
-        close = getattr(cursor, "close", None)
-        if callable(close):
-            close()

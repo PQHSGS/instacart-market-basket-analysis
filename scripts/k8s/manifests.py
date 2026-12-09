@@ -133,8 +133,7 @@ def render_overlay(
     run_directory = destination / "run"
     run_directory.mkdir()
     labels = {OWNER_LABEL: OWNER_VALUE, RUN_LABEL: identity.run_id, MANAGED_BY_LABEL: MANAGED_BY_VALUE}
-    selected_ns = trend_source_namespace or f"module4d-demo-{identity.run_id}"
-    trend_namespaces = f"{selected_ns},{selected_ns}-b4-{identity.run_id}" if trend_source_namespace else selected_ns
+    trend_namespaces = trend_source_namespace or f"module4d-demo-{identity.run_id}"
 
     files = {
         "kustomization.yaml": {

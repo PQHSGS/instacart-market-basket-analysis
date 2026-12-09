@@ -4,17 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime, timezone
-from typing import Any
 
-from ..common.runtime import (
-    finite_number,
-    nonempty_str,
-    parse_utc_iso,
-    positive_int,
-    record_mapping,
-    require_columns,
-    sha256_json,
-)
+from ..common.runtime import sha256_json
 from ..common.spark import hdfs_read_json, hdfs_sha256, hdfs_size_bytes
 from .config import TABLES
 
@@ -127,7 +118,7 @@ def validate_source_receipts(spark, config, tables) -> dict:
         "receipt_path": root,
         "receipt_sha256": sha256_json(sources),
         "inputs": inputs,
-        "source_scope": "staged_curated",
+        "source_scope": "staged",
     }
 
 
@@ -312,72 +303,3 @@ def build_train_truth(tables):
     return train_enriched.groupBy("user_id").agg(
         F.sort_array(F.collect_set("product_id")).alias("ground_truth")
     )
-
-
-USER_FEATURE_COLUMNS = frozenset(
-    {
-        "user_id", "order_count", "purchase_count", "unique_products", "reorder_rate",
-        "avg_basket_size", "module2_run_id", "feature_scope", "generated_at_utc",
-    }
-)
-
-
-def validate_user_feature_columns(columns: Sequence[str]) -> None:
-    """Require the exact descriptive contract and reject unexpected model inputs."""
-    require_columns(columns, USER_FEATURE_COLUMNS, "Module 2 user_features")
-
-
-def inspect_user_feature_rows(rows: Sequence[Any], user_id: int) -> dict[str, Any]:
-    """Validate at most two filtered rows and return a descriptive-only result."""
-    if type(user_id) is not int or user_id <= 0:
-        raise ValueError("user_id must be a positive integer")
-    if len(rows) > 1:
-        raise ValueError("Module 2 user_features contains duplicate rows for the requested user")
-    if not rows:
-        return {
-            "user_id": user_id,
-            "status": "no_prior_activity",
-            "reason": "no_module2_prior_only_user_feature_row",
-            "scope": "prior_only descriptive features; not ALS model input",
-            "features": None,
-            "source": None,
-        }
-
-    row = record_mapping(rows[0], "Module 2 user_features")
-    if positive_int(row.get("user_id"), "Module 2 user_features.user_id") != user_id:
-        raise ValueError("Module 2 user_features returned a different user_id")
-    if row.get("feature_scope") != "prior_only":
-        raise ValueError("Module 2 user_features lineage is not prior_only")
-    run_id = nonempty_str(row.get("module2_run_id"), "Module 2 user_features.module2_run_id", max_length=80)
-    timestamp = nonempty_str(row.get("generated_at_utc"), "Module 2 user_features.generated_at_utc")
-    parse_utc_iso(timestamp, "Module 2 user_features.generated_at_utc", require_utc_tz=True)
-
-    features = {
-        "order_count": positive_int(row.get("order_count"), "Module 2 user_features.order_count"),
-        "purchase_count": positive_int(row.get("purchase_count"), "Module 2 user_features.purchase_count"),
-        "unique_products": positive_int(row.get("unique_products"), "Module 2 user_features.unique_products"),
-        "reorder_rate": finite_number(row.get("reorder_rate"), "Module 2 user_features.reorder_rate", minimum=0.0),
-        "avg_basket_size": finite_number(row.get("avg_basket_size"), "Module 2 user_features.avg_basket_size", minimum=0.0),
-    }
-    if features["reorder_rate"] > 1.0 or features["avg_basket_size"] <= 0.0:
-        raise ValueError("Module 2 user_features contains out-of-range descriptive values")
-    return {
-        "user_id": user_id,
-        "status": "available",
-        "reason": None,
-        "scope": "prior_only descriptive features; not ALS model input",
-        "features": features,
-        "source": {"module2_run_id": run_id, "generated_at_utc": timestamp},
-    }
-
-
-def read_user_features(spark: Any, config: Any, user_id: int) -> dict[str, Any]:
-    """Read one user's prior-only descriptive row with a bounded HDFS query."""
-    if type(user_id) is not int or not 0 < user_id <= 9_223_372_036_854_775_807:
-        raise ValueError("user_id must be a positive signed 64-bit integer")
-    frame = spark.read.parquet(config.features())
-    validate_user_feature_columns(frame.columns)
-    from pyspark.sql import functions as F
-
-    rows = frame.where(F.col("user_id") == user_id).limit(2).collect()
-    return inspect_user_feature_rows(rows, user_id)

@@ -50,8 +50,8 @@ def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
         ),
         (result["execution"], "execution", "resume_policy"),
         (result["pipeline_steps"], "timeouts.steps", "input module1 module2 module4 replay_fixture replay_full hybrid"),
-        (result["acceptance"], "timeouts.acceptance", "checkpoint_recovery_duration command_timeout"),
-        (result["infrastructure"], "timeouts.infrastructure", "rollout_timeout pod_ready_timeout"),
+        (result["acceptance"], "timeouts.acceptance", "checkpoint_recovery_duration"),
+        (result["infrastructure"], "timeouts.infrastructure", "rollout_timeout"),
         (result["capacity_reserve"], "resources.capacity_reserve", "cpu_cores memory_gib free_disk_gib"),
     )
     missing = [f"{section}.{key}" for values, section, keys in required for key in keys.split() if key not in values]
@@ -73,8 +73,8 @@ def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
         raise ValueError("capacity_reserve.cpu_cores must be a non-negative integer")
     for field in ("memory_gib", "free_disk_gib"):
         finite_number(reserve[field], f"capacity_reserve.{field}", minimum=0)
-    if result["execution"]["resume_policy"] not in ("enabled", "strict", "disabled"):
-        raise ValueError("execution.resume_policy must be enabled, strict, or disabled")
+    if result["execution"]["resume_policy"] not in ("enabled", "disabled"):
+        raise ValueError("execution.resume_policy must be enabled or disabled")
     return result
 
 
@@ -94,14 +94,6 @@ def get_checkpoint_recovery_duration() -> int:
     if override is not None:
         return positive_int(override, variable)
     return load_timeouts_config()["acceptance"]["checkpoint_recovery_duration"]
-
-
-def get_acceptance_command_timeout() -> int:
-    variable = "IT4931_ACCEPTANCE_COMMAND_TIMEOUT"
-    override = env_int(variable, None)
-    if override is not None:
-        return positive_int(override, variable)
-    return load_timeouts_config()["acceptance"]["command_timeout"]
 
 
 def get_infrastructure_timeout(name: str) -> int:

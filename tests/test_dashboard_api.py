@@ -15,7 +15,7 @@ from src.module4.dashboard.api import create_app
 from src.module4.dashboard.config import ApiConfig
 from src.module4.dashboard import readers
 from tests.dashboard_helpers import BASE_TIME, NAMESPACE, make_snapshot
-from tests.test_dashboard_readers import ALSDatabase, Database, _als_products, _als_rows
+from tests.test_dashboard_readers import ALSDatabase, Database
 
 
 def _config():
@@ -96,29 +96,6 @@ def test_trend_api_does_not_fall_back_after_newest_noncanonical_id_is_selected()
 
     assert response.status_code == 502
     assert response.json()["error"]["code"] == "invalid_source_document"
-
-
-def test_als_api_reads_the_active_model_and_returns_a_clear_empty_state():
-    database = ALSDatabase(recommendations=_als_rows(), products=_als_products())
-    with TestClient(_app(database)) as client:
-        response = client.get(
-            "/api/v1/als/recommendations/71", params={"model_version": "als-v42", "limit": 1}
-        )
-        empty = client.get("/api/v1/als/recommendations/909")
-        missing_model = client.get(
-            "/api/v1/als/recommendations/71", params={"model_version": "old-model"}
-        )
-
-    assert response.status_code == 200
-    assert response.json()["recommendations"][0] == {
-        "product_id": 501, "product_name": "Banana", "als_rank": 1, "als_score": 0.95
-    }
-    assert response.json()["has_more"] is True
-    assert empty.status_code == 200
-    assert empty.json()["status"] == "empty"
-    assert empty.json()["recommendations"] == []
-    assert missing_model.status_code == 404
-    assert missing_model.json()["error"]["code"] == "als_model_not_found"
 
 
 def test_health_is_liveness_only_and_does_not_touch_mongo():
@@ -367,7 +344,6 @@ def test_openapi_routes_and_no_wildcard_cors():
     assert set(schema["paths"]) == {
         "/health",
         "/api/v1/recommendations/{user_id}",
-        "/api/v1/als/recommendations/{user_id}",
         "/api/v1/trends",
         "/api/v1/streaming/metrics",
         "/api/v1/batch/products",
@@ -409,7 +385,7 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
                 "als_component": 0.72,
                 "graph_component": 0.44,
                 "global_component": 0.51,
-                "ranker_model": "unified_logreg_v1",
+                "ranker_model": "unified_logreg",
             }
         ],
         products=[
@@ -431,7 +407,7 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
         cat = client.get("/api/v1/control-room/catalog")
         assert cat.status_code == 200
         assert cat.json()["kafka_trigger_enabled"] is False
-        assert cat.json()["top_products"][0]["product_name"] == "Organic Banana"
+        assert cat.json()["sample_user_ids"] == [71]
 
         nbrs = client.get("/api/v1/graph/neighbors/501")
         assert nbrs.status_code == 200
@@ -439,7 +415,7 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
 
         hybrid = client.get("/api/v1/hybrid/serve/71")
         assert hybrid.status_code == 200
-        assert hybrid.json()["items"][0]["ranker_model"] == "unified_logreg_v1"
+        assert hybrid.json()["items"][0]["ranker_model"] == "unified_logreg"
 
         trig = client.post("/api/v1/stream/trigger", json={"scenario": "feed_replay", "count": 100})
         assert trig.status_code == 503
@@ -527,9 +503,9 @@ def test_hybrid_serve_matches_canonical_ranker_and_reranks_from_trend_snapshot()
     )
     db = ALSDatabase(
         recommendations=[
-            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg_v1"},
-            {"user_id": 71, "product_id": 503, "als_rank": 2, "als_score": 0.45, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg_v1"},
-            {"user_id": 71, "product_id": 502, "als_rank": 3, "als_score": 0.15, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg_v1"},
+            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
+            {"user_id": 71, "product_id": 503, "als_rank": 2, "als_score": 0.45, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
+            {"user_id": 71, "product_id": 502, "als_rank": 3, "als_score": 0.15, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
         ],
         products=[
             {
@@ -645,7 +621,7 @@ def test_live_hybrid_serve_requires_ranker_model_and_tags_trend_only_items():
         recommendations=[
             {
                 "user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95,
-                "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg_v1",
+                "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg",
             },
         ],
         products=[
@@ -666,7 +642,7 @@ def test_live_hybrid_serve_requires_ranker_model_and_tags_trend_only_items():
         resp = client.get(f"/api/v1/hybrid/serve/71?source_namespace={NAMESPACE}&mode=hybrid")
         assert resp.status_code == 200
         by_pid = {item["product_id"]: item for item in resp.json()["items"]}
-        assert by_pid[501]["ranker_model"] == "unified_logreg_v1"
+        assert by_pid[501]["ranker_model"] == "unified_logreg"
         assert by_pid[599]["from_model"] is False
         assert by_pid[599]["ranker_model"] == "trending_only"
 

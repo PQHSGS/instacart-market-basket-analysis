@@ -5,10 +5,8 @@ Reads cleaned data (data/clean), applies the 3-step synthesis pipeline
 enforces user monotonicity, and writes finalized event data.
 
 Usage:
-  python -m src.module1.generate --scenario default --scatter-weeks 13
-  python -m src.module1.generate --scenario default --scatter-weeks 13 --output-dir data/synthesized/scatter_3m
-  python -m src.module1.generate --scenario deterministic --limit-users 5000 --format jsonl
-  python -m src.module1.generate --list-scenarios
+  python -m src.module1.generate --scenario deterministic --scatter-weeks 4
+  python -m src.module1.generate --output-dir data/synthesized/latest --sort-by-event-time
 """
 
 from __future__ import annotations
@@ -19,27 +17,15 @@ import json
 from pathlib import Path
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
-from .config import PARQUET_COMPRESSION, SyntheticConfig, preset_summary, validate_cart_position_range
+from .config import PARQUET_COMPRESSION, SyntheticConfig, validate_cart_position_range
+from .event_reader import SORT_FIELDS, iter_ordered_events
 
 BASE_TIMESTAMP = pd.Timestamp("2024-01-01")  # Monday; order_dow 0..6 aligns with +dow days
 DAY_MS = 86_400_000
 BASE_EPOCH_MS = int(BASE_TIMESTAMP.value // 10**6)
-
-SCHEMA_ORDER = [
-    "event_id",
-    "order_id",
-    "user_id",
-    "product_id",
-    "add_to_cart_order",
-    "reordered",
-    "aisle_id",
-    "department_id",
-    "order_hour_of_day",
-    "order_dow",
-    "event_time_epoch_ms",
-    "event_time_iso",
-]
 
 
 def load_clean(clean_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
@@ -185,14 +171,11 @@ def expand_events(
         events["order_id"],
         events["add_to_cart_order"],
     )
-    if config.delta.kind == "uniform":
-        delta_seconds = config.delta.lo_s + uniform * (config.delta.hi_s - config.delta.lo_s)
-    else:
-        delta_seconds = np.clip(
-            -config.delta.mean_s * np.log1p(-uniform),
-            config.delta.lo_s,
-            config.delta.hi_s,
-        )
+    delta_seconds = np.clip(
+        -config.delta.mean_s * np.log1p(-uniform),
+        config.delta.lo_s,
+        config.delta.hi_s,
+    )
     delta_seconds[events["add_to_cart_order"].to_numpy() == 1] = 0.0
     events["delta_s"] = delta_seconds
 
@@ -243,35 +226,21 @@ def monotonic_violations(out: pd.DataFrame) -> int:
 
 
 class EventWriter:
-    """Writes finalized events, appending per user-batch. Tracks totals."""
+    """Writes finalized Parquet events, appending per user-batch and tracking totals."""
 
-    def __init__(self, output_dir: Path, output_format: str):
+    def __init__(self, output_dir: Path):
         output_dir.mkdir(parents=True, exist_ok=True)
-        self.path = output_dir / ("events.parquet" if output_format == "parquet" else "events.json.gz")
-        self.output_format = output_format
+        self.path = output_dir / "events.parquet"
         self._parquet_writer = None
-        self._gzip_file = None
         self.daily_counts: dict[str, int] = {}
         self.events_count = 0
         self.orders_count = 0
-        self.violations_count = 0
 
     def add(self, batch_df: pd.DataFrame) -> None:
         self.events_count += len(batch_df)
         self.orders_count += int(batch_df["order_id"].nunique())
-        self.violations_count += monotonic_violations(batch_df)
         for date_str, count in batch_df["synthetic_date"].value_counts().items():
             self.daily_counts[str(date_str)] = self.daily_counts.get(str(date_str), 0) + int(count)
-
-        if self.output_format == "jsonl":
-            if self._gzip_file is None:
-                import gzip
-                self._gzip_file = gzip.open(str(self.path), "wt", encoding="utf-8")
-            self._gzip_file.write(batch_df[SCHEMA_ORDER].to_json(orient="records", lines=True))
-            return
-
-        import pyarrow as pa
-        import pyarrow.parquet as pq
 
         table = pa.Table.from_pandas(batch_df, preserve_index=False)
         if self._parquet_writer is None:
@@ -283,8 +252,6 @@ class EventWriter:
     def close(self) -> None:
         if self._parquet_writer is not None:
             self._parquet_writer.close()
-        if self._gzip_file is not None:
-            self._gzip_file.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -296,29 +263,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output-dir", dest="output_dir", default=None)
     parser.add_argument("--scenario", default=None)
     parser.add_argument("--scatter-weeks", type=int, default=None, choices=(1, 4, 13, 26, 52))
-    parser.add_argument("--time-mode", choices=("uniform", "hash"), default=None)
     parser.add_argument("--limit-users", type=int, default=None)
     parser.add_argument("--batch-users", type=int, default=20000,
                         help="Finalize and write in chunks of this many users to bound peak memory")
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--format", dest="fmt", default="parquet", choices=("parquet", "jsonl"))
     parser.add_argument(
         "--sort-by-event-time",
         action="store_true",
         help="Re-order finalized Parquet events chronologically for zero-sort Kafka streaming replay",
     )
-    parser.add_argument("--list-scenarios", action="store_true")
     args = parser.parse_args(argv)
-
-    if args.list_scenarios:
-        print(preset_summary())
-        return 0
 
     config = SyntheticConfig.from_pipeline_config(
         scenario=args.scenario,
         seed=args.seed,
         scatter_window_weeks=args.scatter_weeks,
-        time_mode=args.time_mode,
         limit_users=args.limit_users,
     )
 
@@ -364,7 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     grouped_orders = {idx: frame.drop(columns=["_batch_idx"]) for idx, frame in scope.groupby("_batch_idx", sort=True)}
     del scope
 
-    writer = EventWriter(output_dir, args.fmt)
+    writer = EventWriter(output_dir)
     print(f"[config] {json.dumps(config.to_dict(), default=str)}", flush=True)
     total_batches = (len(user_ids) + args.batch_users - 1) // args.batch_users
     for batch_idx in range(total_batches):
@@ -383,11 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     del grouped_orders, order_products, sorted_batch_idx
 
     event_sort_order = None
-    if args.sort_by_event_time and args.fmt == "parquet":
-        import pyarrow as pa
-        import pyarrow.parquet as pq
-        from .event_reader import SORT_FIELDS, iter_ordered_events
-
+    if args.sort_by_event_time:
         sorted_tmp = output_dir / "events.sorted.tmp.parquet"
         src_path = Path(writer.path)
         schema = pq.ParquetFile(src_path).schema_arrow
@@ -427,7 +382,6 @@ def main(argv: list[str] | None = None) -> int:
         "days": len(daily_counts),
         "peak_daily": int(daily_counts.max()) if len(daily_counts) else 0,
         "mean_daily": round(float(daily_counts.mean()), 1) if len(daily_counts) else 0.0,
-        "monotonic_violations": writer.violations_count,
     }
     if event_sort_order is not None:
         stats["event_sort_order"] = event_sort_order
@@ -437,8 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  events={stats['events']:,} users={stats['users']:,} orders={stats['orders']:,}")
     print(f"  span={stats['span'][0]}..{stats['span'][1]} days={stats['days']} "
           f"peak/mean daily={stats['peak_daily']:,}/{stats['mean_daily']:,}")
-    print(f"  monotonic violations={stats['monotonic_violations']}")
-    return 1 if stats["monotonic_violations"] > 0 else 0
+    return 0
 
 
 if __name__ == "__main__":

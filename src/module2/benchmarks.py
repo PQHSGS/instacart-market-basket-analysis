@@ -6,12 +6,7 @@ import time
 from contextlib import contextmanager
 from datetime import date, timedelta
 from functools import reduce
-try:
-    from pyspark import StorageLevel
-    from pyspark.sql import functions as F
-except ImportError:
-    StorageLevel = None
-    F = None
+
 from ..common.runtime import canonical_json
 from ..common.spark import CONTROLLED_BENCHMARK_SPARK_CONFIG, clear_job_group
 from .data import require
@@ -36,10 +31,6 @@ def _controlled_benchmark_conf(spark):
 def canonical(rows):
     records = [r.asDict(recursive=True) for r in rows]
     return canonical_json(sorted(records, key=canonical_json))
-
-
-def checksum(rows):
-    return hashlib.sha256(canonical(rows).encode()).hexdigest()
 
 
 def plan(df):
@@ -68,6 +59,8 @@ def verify_pruning(text, restricted):
 
 
 def join_query(tables, strategy):
+    from pyspark.sql import functions as F
+
     facts = tables["prior"].select("product_id", "reordered")
     products = tables["products"].select("product_id", "department_id")
     departments = tables["departments"].select("department_id", "department")
@@ -145,6 +138,8 @@ def benchmark_joins(spark, tables, config):
 
 
 def partition_predicate(start, end):
+    from pyspark.sql import functions as F
+
     require(start <= end and (end - start).days <= 31, "Window must be 1..32 days")
     days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
     return reduce(
@@ -159,6 +154,8 @@ def partition_predicate(start, end):
 
 
 def scan_query(df):
+    from pyspark.sql import functions as F
+
     # count alone can read only Parquet metadata; sum forces a payload column scan.
     return df.agg(
         F.count("*").alias("events"),
@@ -168,6 +165,8 @@ def scan_query(df):
 
 
 def benchmark_partitions(spark, events, config):
+    from pyspark.sql import functions as F
+
     first = events.agg(F.min("synthetic_date")).first()[0]
     require(first is not None, "Empty interaction dataset")
     start = date.fromisoformat(str(first))
@@ -211,6 +210,8 @@ def benchmark_partitions(spark, events, config):
 
 def _enriched_join(tables):
     """Reusable intermediate fact-dimension join for realistic cache benchmarking."""
+    from pyspark.sql import functions as F
+
     facts = tables["prior"].select("product_id", "reordered")
     products = F.broadcast(tables["products"].select("product_id", "department_id"))
     departments = F.broadcast(tables["departments"].select("department_id", "department"))
@@ -218,6 +219,8 @@ def _enriched_join(tables):
 
 
 def _department_aggregate(enriched):
+    from pyspark.sql import functions as F
+
     return enriched.groupBy("department_id", "department").agg(
         F.count("*").alias("purchase_count"),
         F.sum(F.col("reordered").cast("long")).alias("reorder_count"),
@@ -225,6 +228,8 @@ def _department_aggregate(enriched):
 
 
 def benchmark_cache(spark, tables, config):
+    from pyspark import StorageLevel
+
     results = {"uncached": [], "cached_reuse": []}
     materializations, warmups = [], []
     for i in range(-config.warmups, config.repetitions):

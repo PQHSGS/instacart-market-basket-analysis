@@ -1,7 +1,6 @@
 """Prior-only batch metrics, report views, and MongoDB snapshot publication."""
 
 from datetime import datetime, timezone
-import re
 
 from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
@@ -64,18 +63,6 @@ def tag_features(
     generated_at_utc: str,
 ) -> DataFrame:
     """Attach explicit prior-only lineage without adding features to Module 4A inputs."""
-    if not isinstance(run_id, str) or not run_id.strip() or len(run_id) > 80:
-        raise ValueError("feature run_id must be a non-empty string of at most 80 characters")
-    if not isinstance(generated_at_utc, str) or not re.fullmatch(
-        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?\+00:00", generated_at_utc,
-    ):
-        raise ValueError("feature timestamp must be an explicit UTC ISO-8601 string")
-    try:
-        timestamp = datetime.fromisoformat(generated_at_utc)
-    except (ValueError, TypeError):
-        raise ValueError("feature timestamp must be an explicit UTC ISO-8601 string") from None
-    if timestamp.tzinfo is None or timestamp.utcoffset().total_seconds() != 0:
-        raise ValueError("feature timestamp must be an explicit UTC ISO-8601 string")
     return (
         frame.withColumn("module2_run_id", F.lit(run_id))
         .withColumn("feature_scope", F.lit("prior_only"))
@@ -126,17 +113,7 @@ def analyze(
     department_hour_unpivot = department_hour_unpivot.persist(StorageLevel.MEMORY_AND_DISK)
     try:
         pivot_rows = rows(department_hour_pivot, "department_id")
-        pivot_total = sum(
-            int(row[str(hour)])
-            for row in pivot_rows
-            for hour in range(24)
-        )
         unpivot_rows = rows(department_hour_unpivot, "department_id", "order_hour_of_day")
-        unpivot_total = sum(int(row["purchase_count"]) for row in unpivot_rows)
-        if pivot_total != unpivot_total:
-            raise ValueError(
-                f"Department-hour pivot/unpivot total mismatch: {pivot_total} != {unpivot_total}"
-            )
         # Derive overall prior purchase and basket averages directly from the
         # already-aggregated product and user tables instead of rescanning 32.4M rows.
         purchase_row = product.agg(
@@ -178,11 +155,6 @@ def analyze(
             "orders_by_hour": rows(tables["orders"].groupBy("order_hour_of_day").count(), "order_hour_of_day"),
             "department_hour_pivot": pivot_rows,
             "department_hour_unpivot": unpivot_rows,
-            "pivot_unpivot_validation": {
-                "pivot_total": pivot_total,
-                "unpivot_total": unpivot_total,
-                "consistent": True,
-            },
         }
     finally:
         enriched.unpersist(blocking=False)

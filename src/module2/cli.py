@@ -31,8 +31,6 @@ def main(argv=None):
     parser.add_argument("--root", default=None)
     parser.add_argument("--master", default=None)
     parser.add_argument("--shuffle-partitions", type=int, default=None)
-    parser.add_argument("--repetitions", type=int, default=None)
-    parser.add_argument("--warmups", type=int, default=None)
     parser.add_argument("--output", type=Path, default=Path("results/module2"))
     parser.add_argument("--run-id", help="Stable caller-supplied publication identity for a run-scoped retry")
     parser.add_argument("--min-support", type=int, default=None)
@@ -50,8 +48,7 @@ def main(argv=None):
             config_section(read_yaml_mapping(REPOSITORY_ROOT / "config" / "pipeline.yaml"), "analytics")["min_support"]
         )
     require(args.min_support >= 1, "min-support must be positive")
-    config_options = {"root": args.root, "master": args.master, "shuffle_partitions": args.shuffle_partitions,
-                      "repetitions": args.repetitions, "warmups": args.warmups}
+    config_options = {"root": args.root, "master": args.master, "shuffle_partitions": args.shuffle_partitions}
     config = Config.environment(**{name: value for name, value in config_options.items() if value is not None})
     run_id = args.run_id or new_run_id()
     try:

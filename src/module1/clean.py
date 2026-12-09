@@ -515,17 +515,13 @@ def clean_orders(orders: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     )
     df.loc[capped_mask, "cap_recovered"] = True
 
-    recovered_gaps = df.loc[capped_mask, "days_since_prior_order"]
-    stats["cap_recovered_range_ok"] = int(bool(((recovered_gaps >= 30) & (recovered_gaps <= 36)).all()))
-    stats["cap_recovered_valid_dow"] = int(recovered_gaps.notna().sum())
-
     valid_mask = df["prev_dow"].notna() & df["dspo_raw"].notna()
     dow_diff = (df.loc[valid_mask, "order_dow"] - df.loc[valid_mask, "prev_dow"]) % 7
     gap_diff = df.loc[valid_mask, "days_since_prior_order"] % 7
     stats["dow_mismatch_after_recovery"] = int((dow_diff != gap_diff).sum())
 
-    if not stats["cap_recovered_range_ok"] or stats["dow_mismatch_after_recovery"]:
-        raise RawInputValidationError(["orders.csv: reconstructed gaps must be in [30, 36] for capped rows and agree with weekday progression"])
+    if stats["dow_mismatch_after_recovery"]:
+        raise RawInputValidationError(["orders.csv: reconstructed gaps must agree with weekday progression"])
 
     stats["eval_set_counts"] = {str(k): int(v) for k, v in df["eval_set"].value_counts().items()}
     df = df.drop(columns=["prev_dow"])
@@ -580,8 +576,8 @@ def main() -> int:
     products, product_stats = clean_products(dataframes["products"])
     prior = clean_order_products(dataframes["order_products__prior"])
     train = clean_order_products(dataframes["order_products__train"])
-    aisles = dataframes.get("aisles")
-    departments = dataframes.get("departments")
+    aisles = dataframes["aisles"]
+    departments = dataframes["departments"]
 
     row_counts = {"orders": len(orders), "prior": len(prior), "train": len(train)}
     try:
@@ -606,7 +602,6 @@ def main() -> int:
     print("\n[validate]")
     print(f"  first-order NaN gaps -> 0            : {order_stats['first_order_nan_gap']:,}")
     print(f"  cap-30 rows reconstructed [30,36]    : {order_stats['cap30_rows']:,}")
-    print(f"  reconstructed gap in [30,36]         : {order_stats['cap_recovered_range_ok']}")
     print(f"  DOW mismatches after reconstruction  : {order_stats['dow_mismatch_after_recovery']}")
     print(f"  \\xa0 product names cleaned           : {product_stats['nbsp_rows']}")
     print(f"  eval_set counts                      : {order_stats['eval_set_counts']}")

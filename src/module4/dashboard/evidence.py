@@ -765,32 +765,29 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
             return 0
         return sum(p.stat().st_size for p in path.iterdir() if p.is_file() and p.name.endswith(suffix))
 
-    for key, rel in (
-        ("archived_benchmarks", "docs/assets/current-hardening-2026-10-03.json"),
-    ):
-        loaded = _safe_load(base / rel)
-        if loaded is not None:
-            if key == "archived_benchmarks" and isinstance(loaded.get("benchmarks"), dict) and "join_benchmark" not in loaded:
-                bm = loaded["benchmarks"]
-                rows_p = int(bm.get("partition_filter_rows") or 0)
-                run_id = ((loaded.get("execution") or {}).get("run_id")) or "archived"
-                loaded = {
-                    "run_dir": run_id,
-                    "join_benchmark": {
-                        "broadcast_hash": {"median_seconds": float(bm.get("broadcast_hash_join_median_seconds") or 0.0)},
-                        "sort_merge": {"median_seconds": float(bm.get("sort_merge_join_median_seconds") or 0.0)},
-                    },
-                    "partition_pruning": {
-                        "partition_filter": {"median_seconds": float(bm.get("partition_filter_median_seconds") or 0.0), "matched_rows": rows_p},
-                        "date_filter": {"median_seconds": float(bm.get("date_filter_median_seconds") or 0.0)},
-                        "full_scan": {"median_seconds": float(bm.get("full_scan_median_seconds") or 0.0)},
-                    },
-                    "cache_benchmark": {
-                        "cached_reuse": {"median_seconds": float(bm.get("cached_reuse_median_seconds") or 0.0)},
-                        "uncached": {"median_seconds": float(bm.get("uncached_median_seconds") or 0.0)},
-                    },
-                }
-            artifacts[key] = loaded
+    archived_loaded = _safe_load(base / "docs" / "assets" / "current-hardening-2026-10-03.json")
+    if isinstance(archived_loaded, dict):
+        if isinstance(archived_loaded.get("benchmarks"), dict) and "join_benchmark" not in archived_loaded:
+            bm = archived_loaded["benchmarks"]
+            rows_p = int(bm.get("partition_filter_rows") or 0)
+            run_id = ((archived_loaded.get("execution") or {}).get("run_id")) or "archived"
+            archived_loaded = {
+                "run_dir": run_id,
+                "join_benchmark": {
+                    "broadcast_hash": {"median_seconds": float(bm.get("broadcast_hash_join_median_seconds") or 0.0)},
+                    "sort_merge": {"median_seconds": float(bm.get("sort_merge_join_median_seconds") or 0.0)},
+                },
+                "partition_pruning": {
+                    "partition_filter": {"median_seconds": float(bm.get("partition_filter_median_seconds") or 0.0), "matched_rows": rows_p},
+                    "date_filter": {"median_seconds": float(bm.get("date_filter_median_seconds") or 0.0)},
+                    "full_scan": {"median_seconds": float(bm.get("full_scan_median_seconds") or 0.0)},
+                },
+                "cache_benchmark": {
+                    "cached_reuse": {"median_seconds": float(bm.get("cached_reuse_median_seconds") or 0.0)},
+                    "uncached": {"median_seconds": float(bm.get("uncached_median_seconds") or 0.0)},
+                },
+            }
+        artifacts["archived_benchmarks"] = archived_loaded
 
     raw_bytes = _dir_bytes(base / "data" / "raw", ".csv")
     clean_bytes = _dir_bytes(base / "data" / "clean", ".parquet")

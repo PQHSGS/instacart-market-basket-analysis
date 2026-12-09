@@ -13,10 +13,9 @@ from pathlib import Path
 import re
 import time
 from typing import Any
-import urllib.request
-import json
 
 from src.module3.trend_bundle import BUNDLE_COLLECTION_NAME
+from .cluster_http import query_spark_master_json
 from src.module4.hybrid.config import (
     ALSRecommendation,
     HybridRankingConfig,
@@ -40,7 +39,6 @@ GRAPH_METRICS_COLLECTION = "product_graph_metrics"
 TREND_BUNDLE_COLLECTION = BUNDLE_COLLECTION_NAME
 SERVING_SCHEMA_VERSION = 1
 MAX_RECOMMENDATIONS = 20
-MAX_ALS_RECOMMENDATIONS = 20
 MAX_PRODUCT_NAME_CHARS = 4096
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _POINTER_FIELDS = {
@@ -147,22 +145,6 @@ class DatabaseReadFailure(SnapshotReadError):
 
 class TrendSnapshotIndexUnavailable(SnapshotReadError):
     """The administrator-provisioned index required by C5 selection is absent."""
-
-
-class ALSModelNotFound(SnapshotReadError):
-    """No active ALS model, or the requested model is not the active snapshot."""
-
-
-class ALSModelNotReady(SnapshotReadError):
-    """The active A/B pointer does not confirm a complete ALS publication."""
-
-
-class ALSSnapshotChanged(SnapshotReadError):
-    """The active A/B generation changed while ALS rows were being read."""
-
-
-class InvalidALSSnapshot(SnapshotReadError):
-    """Stored ALS recommendation rows violate the Module 4A contract."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -488,181 +470,6 @@ def _close_cursor(cursor: Any) -> None:
             pass
 
 
-def _active_als_identity(document: Any) -> tuple[str, str, str]:
-    if not isinstance(document, Mapping):
-        raise ALSModelNotReady("active A/B readiness document is missing")
-    if document.get("_id") != "active" or document.get("status") != "ready" or document.get("ready") is not True:
-        raise ALSModelNotReady("active A/B readiness does not identify a ready model")
-    if document.get("recommendation_published") is not True or document.get("graph_published") is not True:
-        raise ALSModelNotReady("active A/B readiness does not confirm both published snapshots")
-    if document.get("single_writer_policy") != "module4_publication_lock" or document.get("error"):
-        raise ALSModelNotReady("active A/B readiness violates the publication contract")
-    values = []
-    for field in ("run_id", "model_version", "graph_version"):
-        value = document.get(field)
-        if (
-            not isinstance(value, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", value)
-            or ".." in value
-        ):
-            raise ALSModelNotReady(f"active A/B readiness has an invalid {field}")
-        values.append(value)
-    return tuple(values)
-
-
-def _read_bounded_cursor(collection: Any, query: dict[str, Any], projection: dict[str, int], index: str, sort: list[tuple[str, int]], limit: int, max_time_ms: int) -> list[Mapping[str, Any]]:
-    cursor = None
-    try:
-        cursor = collection.find(query, projection=projection, max_time_ms=max_time_ms)
-        cursor = cursor.hint(index).sort(sort).limit(limit).max_time_ms(max_time_ms)
-        rows = list(cursor)
-    except Exception as exc:
-        raise DatabaseReadFailure("MongoDB could not complete a bounded source read") from exc
-    finally:
-        if cursor is not None:
-            _close_cursor(cursor)
-    if any(not isinstance(row, Mapping) for row in rows):
-        raise InvalidALSSnapshot("stored ALS source contains a non-document row")
-    return rows
-
-
-def read_als_snapshot(
-    database: Any,
-    user_id: int,
-    *,
-    model_version: str | None = None,
-    limit: int = MAX_ALS_RECOMMENDATIONS,
-    max_time_ms: int = 5_000,
-) -> dict[str, Any]:
-    """Read one bounded user ALS list from the active, paired A/B generation.
-
-    The active readiness identity is read before and after immutable ALS rows
-    and optional graph-catalog metadata. This path is strictly read-only.
-    """
-    if type(user_id) is not int or not 0 < user_id <= 9_223_372_036_854_775_807:
-        raise ValueError("user_id must be a positive signed 64-bit integer")
-    if type(limit) is not int or not 1 <= limit <= MAX_ALS_RECOMMENDATIONS:
-        raise ValueError("limit must be between 1 and 20")
-    if type(max_time_ms) is not int or not 1 <= max_time_ms <= 60_000:
-        raise ValueError("max_time_ms must be between 1 and 60000")
-
-    readiness = database[READINESS_COLLECTION]
-    try:
-        first_raw = readiness.find_one({"_id": "active"}, max_time_ms=max_time_ms)
-    except Exception as exc:
-        raise DatabaseReadFailure("MongoDB readiness lookup failed") from exc
-    if first_raw is None:
-        raise ALSModelNotFound("no active ALS model is published")
-    first = _active_als_identity(first_raw)
-    run_id, active_model, graph_version = first
-    if model_version is not None:
-        if (
-            not isinstance(model_version, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", model_version)
-            or ".." in model_version
-        ):
-            raise ValueError("model_version has an invalid format")
-        if model_version != active_model:
-            raise ALSModelNotFound("requested model_version is not the active published ALS model")
-
-    query = {"model_version": active_model, "run_id": run_id, "user_id": user_id}
-    rows = _read_bounded_cursor(
-        database[ALS_RECOMMENDATIONS_COLLECTION],
-        query,
-        {"_id": 0, "user_id": 1, "product_id": 1, "als_score": 1, "als_rank": 1, "model_version": 1, "run_id": 1},
-        "uq_model_user_rank",
-        [("als_rank", 1), ("product_id", 1)],
-        MAX_ALS_RECOMMENDATIONS + 1,
-        max_time_ms,
-    )
-    if len(rows) > MAX_ALS_RECOMMENDATIONS:
-        raise InvalidALSSnapshot("ALS recommendation rows exceed the published Top-20 bound")
-
-    product_ids: list[int] = []
-    ranks: list[int] = []
-    validated_rows: list[dict[str, Any]] = []
-    for row in rows:
-        if row.get("model_version") != active_model or row.get("run_id") != run_id:
-            raise InvalidALSSnapshot("ALS row provenance does not match the active A/B pointer")
-        if type(row.get("user_id")) is not int or row["user_id"] != user_id:
-            raise InvalidALSSnapshot("ALS row user_id does not match the request")
-        product_id, rank = row.get("product_id"), row.get("als_rank")
-        if type(product_id) is not int or product_id <= 0:
-            raise InvalidALSSnapshot("ALS row product_id must be a positive integer")
-        if type(rank) is not int or not 1 <= rank <= MAX_ALS_RECOMMENDATIONS:
-            raise InvalidALSSnapshot("ALS row als_rank is outside the published Top-20 bound")
-        try:
-            score = _finite_number(row.get("als_score"), "als_score")
-        except InvalidSnapshot as exc:
-            raise InvalidALSSnapshot("ALS score must be finite") from exc
-        product_ids.append(product_id)
-        ranks.append(rank)
-        validated_rows.append({"product_id": product_id, "als_rank": rank, "als_score": score})
-    if len(set(product_ids)) != len(product_ids) or len(set(ranks)) != len(ranks):
-        raise InvalidALSSnapshot("ALS rows contain duplicate products or ranks")
-    if ranks != list(range(1, len(ranks) + 1)):
-        raise InvalidALSSnapshot("ALS ranks must be contiguous from 1 in deterministic order")
-    score_order = sorted(validated_rows, key=lambda row: (-row["als_score"], row["product_id"]))
-    if [(row["als_rank"], row["product_id"]) for row in validated_rows] != [
-        (row["als_rank"], row["product_id"]) for row in score_order
-    ]:
-        raise InvalidALSSnapshot("ALS ranks do not follow descending score and ascending product ID")
-
-    names: dict[int, str] = {}
-    if product_ids:
-        catalog_rows = _read_bounded_cursor(
-            database[GRAPH_METRICS_COLLECTION],
-            {"graph_version": graph_version, "run_id": run_id, "product_id": {"$in": product_ids}},
-            {"_id": 0, "product_id": 1, "product_name": 1, "graph_version": 1, "run_id": 1},
-            "uq_graph_product",
-            [("product_id", 1)],
-            len(product_ids) + 1,
-            max_time_ms,
-        )
-        if len(catalog_rows) > len(product_ids):
-            raise InvalidALSSnapshot("graph metadata query exceeded its requested product IDs")
-        for row in catalog_rows:
-            product_id = row.get("product_id")
-            name = row.get("product_name")
-            if (
-                row.get("graph_version") != graph_version
-                or row.get("run_id") != run_id
-                or type(product_id) is not int
-                or product_id not in product_ids
-                or product_id in names
-            ):
-                raise InvalidALSSnapshot("graph metadata provenance or product identity is invalid")
-            if name is None:
-                continue
-            if not isinstance(name, str) or not name.strip() or len(name) > MAX_PRODUCT_NAME_CHARS:
-                raise InvalidALSSnapshot("graph product metadata has an invalid product_name")
-            names[product_id] = name
-
-    try:
-        second_raw = readiness.find_one({"_id": "active"}, max_time_ms=max_time_ms)
-    except Exception as exc:
-        raise DatabaseReadFailure("MongoDB readiness recheck failed") from exc
-    if second_raw is None or _active_als_identity(second_raw) != first:
-        raise ALSSnapshotChanged("active A/B source identity changed during the ALS read")
-
-    items = [
-        {"product_id": row["product_id"], "product_name": names.get(row["product_id"]),
-         "als_rank": row["als_rank"], "als_score": row["als_score"]}
-        for row in validated_rows[:limit]
-    ]
-    return {
-        "user_id": user_id,
-        "model_version": active_model,
-        "status": "available" if items else "empty",
-        "reason": None if items else "no_als_rows_for_user_in_selected_model",
-        "recommendation_count": len(items),
-        "requested_limit": limit,
-        "has_more": len(validated_rows) > limit,
-        "source": {"run_id": run_id, "model_version": active_model, "graph_version": graph_version},
-        "recommendations": items,
-    }
-
-
 def read_hybrid_snapshot(database: Any, user_id: int, *, max_time_ms: int = 5_000) -> dict[str, Any]:
     """Read one exact immutable Hybrid version bracketed by its readiness pointer."""
     if type(user_id) is not int or not 0 < user_id <= 9_223_372_036_854_775_807:
@@ -890,31 +697,9 @@ def read_control_room_catalog(
     *,
     max_time_ms: int = 5_000,
 ) -> dict[str, Any]:
-    """Read top graph-central products and available sample user IDs for the Control Room."""
+    """Read available sample user IDs and active model/graph versions for the Control Room."""
     model_version, graph_version = _active_versions(database, max_time_ms=max_time_ms)
     graph_query = {"graph_version": graph_version} if graph_version else {}
-    try:
-        graph_rows = list(
-            database[GRAPH_METRICS_COLLECTION]
-            .find(graph_query, projection={"_id": 0}, max_time_ms=max_time_ms)
-            .sort([("pagerank", -1), ("product_id", 1)])
-            .limit(24)
-        )
-    except Exception as exc:
-        raise DatabaseReadFailure("failed to query graph catalog") from exc
-
-    product_ids = [int(r["product_id"]) for r in graph_rows if "product_id" in r]
-    batch_map: dict[int, Mapping[str, Any]] = {}
-    if product_ids:
-        try:
-            for row in database["batch_product_metrics"].find(
-                {"product_id": {"$in": product_ids}},
-                projection={"_id": 0, "product_id": 1, "purchase_count": 1, "reorder_rate": 1},
-                max_time_ms=max_time_ms,
-            ):
-                batch_map[int(row["product_id"])] = row
-        except Exception as exc:
-            raise DatabaseReadFailure("failed to query batch product metrics") from exc
 
     user_query: dict[str, Any] = {"als_rank": 1}
     if model_version:
@@ -946,24 +731,6 @@ def read_control_room_catalog(
     except Exception as exc:
         raise DatabaseReadFailure("failed to query sample user catalog") from exc
 
-    top_products = []
-    for row in graph_rows:
-        pid = int(row["product_id"])
-        batch = batch_map.get(pid, {})
-        top_products.append(
-            {
-                "product_id": pid,
-                "product_name": str(row.get("product_name") or f"Product #{pid}"),
-                "aisle": str(row["aisle"]) if row.get("aisle") else None,
-                "department": str(row["department"]) if row.get("department") else None,
-                "pagerank": float(row.get("pagerank", 0.0)),
-                "weighted_degree": int(row.get("weighted_degree", 0)),
-                "neighbor_count": int(row.get("neighbor_count", 0)),
-                "purchase_count": int(batch["purchase_count"]) if batch.get("purchase_count") is not None else None,
-                "reorder_rate": float(batch["reorder_rate"]) if batch.get("reorder_rate") is not None else None,
-            }
-        )
-
     return {
         "sample_user_ids": sample_users,
         "total_indexed_users": total_indexed_users,
@@ -972,7 +739,6 @@ def read_control_room_catalog(
         "active_model_version": model_version,
         "active_graph_version": graph_version,
         "kafka_trigger_enabled": bool(kafka_trigger_enabled),
-        "top_products": top_products,
     }
 
 
@@ -1049,50 +815,40 @@ def read_cluster_status(
 ) -> dict[str, Any]:
     """Read live cluster topology, Kafka partition lag, and MongoDB collection counts."""
     spark_info: dict[str, Any] = {"available": False, "workers": [], "active_apps": [], "alive_workers": 0, "cores_total": 0, "cores_used": 0, "memory_mib": 0, "memory_used_mib": 0}
-    candidates = ["http://spark-master:8080/json/"]
-    if spark_master_ui_url:
-        candidates.append(spark_master_ui_url.rstrip("/") + "/json/")
-    candidates.append("http://127.0.0.1:8080/json/")
-    for url in dict.fromkeys(candidates):
-        try:
-            with urllib.request.urlopen(url, timeout=1.5) as resp:
-                if resp.status == 200:
-                    payload = json.loads(resp.read().decode("utf-8"))
-                    workers = [w for w in (payload.get("workers") or []) if w.get("state") == "ALIVE"]
-                    apps = list(payload.get("activeapps") or [])
-                    spark_info = {
-                        "available": True,
-                        "status": payload.get("status", "ALIVE"),
-                        "alive_workers": len(workers),
-                        "cores_total": sum(int(w.get("cores") or 0) for w in workers),
-                        "cores_used": sum(int(w.get("coresused") or 0) for w in workers),
-                        "memory_mib": sum(int(w.get("memory") or 0) for w in workers),
-                        "memory_used_mib": sum(int(w.get("memoryused") or 0) for w in workers),
-                        "workers": [
-                            {
-                                "id": w.get("id"),
-                                "host": w.get("host"),
-                                "cores": int(w.get("cores") or 0),
-                                "cores_used": int(w.get("coresused") or 0),
-                                "memory_mib": int(w.get("memory") or 0),
-                                "memory_used_mib": int(w.get("memoryused") or 0),
-                            }
-                            for w in workers
-                        ],
-                        "active_apps": [
-                            {
-                                "id": a.get("id"),
-                                "name": a.get("name"),
-                                "cores": int(a.get("cores") or 0),
-                                "memory_per_executor_mib": int(a.get("memoryperslave") or 0),
-                                "state": a.get("state"),
-                            }
-                            for a in apps
-                        ],
-                    }
-                    break
-        except Exception:
-            continue
+    payload = query_spark_master_json(spark_master_ui_url)
+    if payload is not None:
+        workers = [w for w in (payload.get("workers") or []) if w.get("state") == "ALIVE"]
+        apps = list(payload.get("activeapps") or [])
+        spark_info = {
+            "available": True,
+            "status": payload.get("status", "ALIVE"),
+            "alive_workers": len(workers),
+            "cores_total": sum(int(w.get("cores") or 0) for w in workers),
+            "cores_used": sum(int(w.get("coresused") or 0) for w in workers),
+            "memory_mib": sum(int(w.get("memory") or 0) for w in workers),
+            "memory_used_mib": sum(int(w.get("memoryused") or 0) for w in workers),
+            "workers": [
+                {
+                    "id": w.get("id"),
+                    "host": w.get("host"),
+                    "cores": int(w.get("cores") or 0),
+                    "cores_used": int(w.get("coresused") or 0),
+                    "memory_mib": int(w.get("memory") or 0),
+                    "memory_used_mib": int(w.get("memoryused") or 0),
+                }
+                for w in workers
+            ],
+            "active_apps": [
+                {
+                    "id": a.get("id"),
+                    "name": a.get("name"),
+                    "cores": int(a.get("cores") or 0),
+                    "memory_per_executor_mib": int(a.get("memoryperslave") or 0),
+                    "state": a.get("state"),
+                }
+                for a in apps
+            ],
+        }
 
     kafka_info: dict[str, Any] = {"available": False, "topic": kafka_topic, "partitions": 0, "end_offsets": {}, "consumed_offsets": {}, "lag_by_partition": {}, "total_lag": 0}
     consumed_offsets: dict[str, int] = {}
@@ -1203,8 +959,8 @@ def serve_live_hybrid_inspector(
                 trend_available = True
                 trend_window_end = trend_res.window_end
                 trend_snapshot = trend_res.trend_snapshot
-        except (TrendSnapshotIndexUnavailable, TrendSnapshotQueryError, TrendSnapshotIntegrityError):
-            trend_available = False
+        except TrendSnapshotIndexUnavailable:
+            trend_snapshot = TrendSnapshot(available=False, rows=(), unavailable_reason="trend_index_not_ready")
 
     model_meta = {int(r["product_id"]): r for r in model_rows}
     trend_scores = {int(r.product_id): float(r.trend_score) for r in trend_snapshot.rows}

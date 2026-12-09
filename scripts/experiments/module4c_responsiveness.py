@@ -866,7 +866,7 @@ def run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             "recommendation_accuracy_measured": False,
             "lambda_values": list(LAMBDAS),
             "ranking_config": {
-                "algorithm_version": "hybrid-v1",
+                "algorithm_version": "hybrid",
                 "als_top_n": OUTPUT_TOP_K,
                 "trend_top_m": OUTPUT_TOP_K,
                 "output_top_k": OUTPUT_TOP_K,

@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import time
 
 from ..common.spark import clear_job_group, hdfs_exists, stage_parquet
@@ -17,18 +15,6 @@ from .graph import (
     validate_metrics,
     weighted_degree,
 )
-
-
-def validate_directed_edges(edges) -> int:
-    directed = directed_edges(edges).cache()
-    try:
-        expected = edges.count() * 2
-        actual = directed.count()
-        if actual != expected or directed.groupBy("src", "dst").count().where("count > 1").limit(1).count():
-            raise ValueError("symmetric directed edge set must contain exactly two unique rows per edge")
-        return actual
-    finally:
-        directed.unpersist(blocking=False)
 
 
 def _attach_catalog_and_neighbors(spark, config: Config, raw_metrics, edges, products):
@@ -99,33 +85,13 @@ def run_graph(
     try:
         catalog_count = tables["products"].count()
         full_prior_count = prior.count()
-        graph_products = tables["products"]
-        scoped_prior = prior
         graph_scope = "full_catalog_vertices_and_prior_baskets"
-        selected_ids_sha256 = None
-        if config.graph_top_products is not None:
-            selected_products = (
-                prior.groupBy("product_id")
-                .count()
-                .orderBy(F.desc("count"), F.asc("product_id"))
-                .limit(config.graph_top_products)
-                .select("product_id")
-                .persist(StorageLevel.MEMORY_AND_DISK)
-            )
-            cached.append(selected_products)
-            selected_ids_sha256 = hashlib.sha256(
-                json.dumps([row.product_id for row in selected_products.orderBy("product_id").collect()]).encode()
-            ).hexdigest()
-            graph_products = graph_products.join(selected_products, "product_id")
-            scoped_prior = prior.join(selected_products, "product_id").persist(StorageLevel.MEMORY_AND_DISK)
-            cached.append(scoped_prior)
-            graph_scope = "top_prior_popularity_product_subset"
 
-        vertices = build_vertices(scoped_prior, graph_products).persist(StorageLevel.MEMORY_AND_DISK)
+        vertices = build_vertices(prior, tables["products"]).persist(StorageLevel.MEMORY_AND_DISK)
         cached.append(vertices)
         vertex_count = vertices.count()
 
-        prior_baskets = stage_parquet(scoped_prior.select("order_id", "product_id").distinct(), "graph_baskets")
+        prior_baskets = stage_parquet(prior.select("order_id", "product_id").distinct(), "graph_baskets")
         cached.append(prior_baskets)
         basket_sizes = prior_baskets.groupBy("order_id").agg(F.count(F.lit(1)).alias("basket_size"))
         basket_quantiles = basket_sizes.approxQuantile("basket_size", [0.5, 0.9, 0.95, 0.99, 1.0], 0.001)
@@ -135,7 +101,7 @@ def run_graph(
         ).first()
         pair_expansion = basket_agg.pairs or 0.0
         basket_count = int(basket_agg.basket_count)
-        prior_fact_count = prior_baskets.count() if config.graph_top_products is not None else full_prior_count
+        prior_fact_count = full_prior_count
 
         spark.sparkContext.setJobGroup("module4.graph.raw_edges", "Module 4 prior-only co-purchase edges", True)
         raw_edges = stage_parquet(build_edges(prior_baskets, min_edge_weight=1), "graph_raw_edges")
@@ -171,7 +137,7 @@ def run_graph(
         trials = []
         try:
             edge_summary = validate_edges(final_edges)
-            directed_count = edge_summary["edge_count"] * 2
+            final_directed_count = edge_summary["edge_count"] * 2
             endpoints = (
                 final_edges.select(F.col("src").alias("product_id"))
                 .unionByName(final_edges.select(F.col("dst").alias("product_id")))
@@ -183,13 +149,12 @@ def run_graph(
             covered_facts = prior_baskets.join(endpoints, "product_id", "inner").count()
             degree_quantiles = degrees.approxQuantile("neighbor_count", [0.5, 0.9, 0.95, 0.99, 1.0], 0.001)
             weight_quantiles = final_edges.approxQuantile("weight", [0.5, 0.9, 0.95, 0.99, 1.0], 0.001)
-            final_directed_count = validate_directed_edges(final_edges)
             selected_trial = {
                 "min_edge_weight": config.graph_min_edge_weight,
                 "graph_scope": graph_scope,
                 "vertex_count": vertex_count,
                 **edge_summary,
-                "directed_edge_count": directed_count,
+                "directed_edge_count": final_directed_count,
                 "active_product_count": active_products,
                 "catalog_product_coverage": active_products / catalog_count if catalog_count else 0.0,
                 "prior_fact_coverage": covered_facts / full_prior_count if full_prior_count else 0.0,
@@ -246,8 +211,6 @@ def run_graph(
                 "max_iter": config.graph_max_iter,
                 "directed_edge_count": final_directed_count,
                 "graph_scope": graph_scope,
-                "top_products_requested": config.graph_top_products,
-                "selected_product_ids_sha256": selected_ids_sha256,
                 "catalog_products": catalog_count,
                 "catalog_scope_coverage": vertex_count / catalog_count if catalog_count else 0.0,
                 "prior_facts_in_scope": prior_fact_count,

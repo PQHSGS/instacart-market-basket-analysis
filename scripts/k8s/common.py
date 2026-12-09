@@ -38,9 +38,8 @@ PIPELINE_CLAIMS: dict[str, str] = {
     "it4931-pipeline-data": "16Gi",
     "it4931-pipeline-checkpoints": "2Gi",
 }
-PIPELINE_STORAGE_BUDGET = "41Gi"
 DEMO_DATABASE_PREFIX = "module4d_demo_"
-TREND_SOURCE_NAMESPACE = "instacart-k8s-demo-v1"
+TREND_SOURCE_NAMESPACE = "instacart-k8s-demo"
 PIPELINE_HDFS_USER = "k8spipeline"
 FULL_PIPELINE_CLAIM_BYTES = 16 * 1024**3
 FULL_PIPELINE_RESERVE_BYTES = 2 * 1024**3
@@ -120,8 +119,7 @@ def write_json_atomic(
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
-        if os.name != "nt":
-            temporary.chmod(mode)
+        temporary.chmod(mode)
         temporary.replace(path)
     except OSError:
         temporary.unlink(missing_ok=True)

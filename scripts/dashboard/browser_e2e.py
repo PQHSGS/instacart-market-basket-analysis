@@ -90,7 +90,6 @@ def run() -> dict[str, Any]:
         "sample_users_found": len(catalog["sample_user_ids"]),
         "total_indexed_users": catalog.get("total_indexed_users", 0),
         "total_graph_products": catalog.get("total_graph_products", 0),
-        "top_products_found": len(catalog["top_products"]),
         "javascript_exceptions": page_errors,
     }
 

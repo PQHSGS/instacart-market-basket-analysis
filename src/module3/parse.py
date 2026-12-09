@@ -92,13 +92,6 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
     )
 
 
-def parse_json_events(json_df: DataFrame) -> DataFrame:
-    """Return only valid typed events; useful for static fixture tests."""
-    return parse_json_records(json_df).where("is_valid").drop(
-        "raw_payload", "invalid_reason", "is_valid"
-    )
-
-
 def read_kafka_source(spark, config: Config) -> DataFrame:
     """Build the Kafka source with explicit offset-loss semantics."""
     reader = (

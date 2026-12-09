@@ -217,4 +217,4 @@ The latest metrics document is keyed by namespace and read through a bounded ind
 - Module 3 to Module 4C integration: [`src/module4/hybrid/trend_reader.py`](../src/module4/hybrid/trend_reader.py), [`tests/test_hybrid_trend_reader.py`](../tests/test_hybrid_trend_reader.py), and [`tests/test_module3_bundle_integration.py`](../tests/test_module3_bundle_integration.py).
 - Static, bounded operating instructions: [Docker guide](docker.md).
 - Historical Module 3 recovery/performance archives are absent. Their reported scope must not be treated as current acceptance.
-- Available bounded observations and limitations: [historical findings](progress.md#historical-findings-and-evidence-limits) and [curated artifact index](README.md#historical-evidence-available-here).
+- Available bounded observations and limitations: [historical findings](progress.md#historical-findings-and-evidence-limits) and [curated artifact index](README.md#evidence-and-proof-artifacts-available-here).

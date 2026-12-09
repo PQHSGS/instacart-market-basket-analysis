@@ -91,32 +91,6 @@ class RecommendationResponse(StrictResponse):
     observed_at: datetime
 
 
-class ALSRecommendationItem(StrictResponse):
-    product_id: StrictInt = Field(gt=0)
-    product_name: StrictStr | None
-    als_rank: StrictInt = Field(ge=1, le=20)
-    als_score: FiniteFloat
-
-
-class ALSRecommendationSource(StrictResponse):
-    run_id: StrictStr
-    model_version: StrictStr
-    graph_version: StrictStr
-
-
-class ALSRecommendationResponse(StrictResponse):
-    user_id: StrictInt = Field(gt=0)
-    model_version: StrictStr
-    status: Literal["available", "empty"]
-    reason: StrictStr | None
-    recommendation_count: StrictInt = Field(ge=0, le=20)
-    requested_limit: StrictInt = Field(ge=1, le=20)
-    has_more: StrictBool
-    source: ALSRecommendationSource
-    recommendations: list[ALSRecommendationItem] = Field(max_length=20)
-    observed_at: datetime
-
-
 class TrendItem(StrictResponse):
     product_id: StrictInt = Field(gt=0)
     product_name: StrictStr | None = Field(default=None, max_length=512)
@@ -293,18 +267,6 @@ class GraphNeighborsResponse(StrictResponse):
     observed_at: datetime
 
 
-class ControlRoomProductSummary(StrictResponse):
-    product_id: StrictInt = Field(gt=0)
-    product_name: StrictStr = Field(max_length=512)
-    aisle: StrictStr | None = None
-    department: StrictStr | None = None
-    pagerank: FiniteFloat = Field(ge=0)
-    weighted_degree: StrictInt = Field(ge=0)
-    neighbor_count: StrictInt = Field(ge=0)
-    purchase_count: StrictInt | None = None
-    reorder_rate: FiniteFloat | None = None
-
-
 class ControlRoomCatalogResponse(StrictResponse):
     sample_user_ids: list[StrictInt]
     total_indexed_users: StrictInt = Field(default=0, ge=0)
@@ -314,7 +276,6 @@ class ControlRoomCatalogResponse(StrictResponse):
     active_graph_version: StrictStr | None
     kafka_trigger_enabled: StrictBool
     spark_master_ui_url: StrictStr | None = None
-    top_products: list[ControlRoomProductSummary]
     observed_at: datetime
 
 
@@ -379,11 +340,6 @@ class ControlRoomBenchmarksResponse(StrictResponse):
     observed_at: datetime
 
 
-class PandasRssSample(StrictResponse):
-    t: FiniteFloat = Field(ge=0)
-    rss_mib: FiniteFloat = Field(ge=0)
-
-
 class BenchmarkEngineStatus(StrictResponse):
     status: Literal["idle", "running", "crashed", "completed", "unavailable"]
     elapsed_seconds: FiniteFloat = Field(ge=0)
@@ -393,7 +349,6 @@ class BenchmarkEngineStatus(StrictResponse):
     executor_rss_mib: FiniteFloat | None = None
     exit_code: StrictInt | None
     summary: StrictStr | None
-    rss_samples: list[PandasRssSample]
     logs: list[StrictStr]
 
 

@@ -123,7 +123,7 @@ def run_cli(root: Path, fixture_root: str, output_root: str, run_id: str, model_
         "--max-trials",
         "1",
         "--scope",
-        "staged_fixture",
+        "staged",
     ]
     result = subprocess.run(args, cwd=root, text=True, capture_output=True, check=False)
     log_path = root / output_root / run_id / "flow-command.log"
@@ -210,7 +210,7 @@ def run_flow() -> int:
 
         output = {
             "status": "passed",
-            "scope": "staged_fixture",
+            "scope": "staged",
             "source_receipt_tables": sources,
             "first_run_id": first_run_id,
             "replay_run_id": replay_id,
@@ -331,7 +331,7 @@ def run_cross_module() -> int:
                 raise RuntimeError("cross-module recommendation count mismatch")
             if client[database]["product_graph_metrics"].count_documents({}) != 6:
                 raise RuntimeError("cross-module graph count mismatch")
-        print(json.dumps({"status": "passed", "scope": "staged_fixture", "run_id": run_id,
+        print(json.dumps({"status": "passed", "scope": "staged", "run_id": run_id,
                           "module1_partition_receipt_validated": True,
                           "module2_user_features": feature_users,
                           "module2_module4_counts_match": True, "source_receipt": receipt,

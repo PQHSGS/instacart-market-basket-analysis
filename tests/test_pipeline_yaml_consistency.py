@@ -35,14 +35,12 @@ def test_modules_load_single_source_of_truth_from_pipeline_yaml():
     assert m3.spark_total_cores == int(stream_yaml["spark_total_cores"])
     assert m3.spark_executor_cores == int(stream_yaml["spark_executor_cores"])
     assert m3.spark_executor_memory == str(stream_yaml["spark_executor_memory"])
-    assert m3.state_store_provider == "rocksdb"
 
     m4 = Module4Config.from_pipeline_config()
     assert m4.recommendation_k == int(als_yaml["recommendation_k"])
     assert m4.als_blocks == int(als_yaml["als_blocks"])
     assert m4.shuffle_partitions == int(als_yaml["shuffle_partitions"])
     assert m4.graph_min_edge_weight == int(graph_yaml["min_edge_weight"])
-    assert m4.graph_top_products is None
 
     assert ALSParams().strength_col == str(als_yaml["strength_col"])
 
@@ -54,8 +52,6 @@ def test_modules_load_single_source_of_truth_from_pipeline_yaml():
     )
 
     # Unified full dataset profile across Batch, Streaming, ALS, GraphFrames, and Serving
-    assert full_profile["limit_users"] is None
-    assert full_profile["graph_top_products"] is None
     assert int(full_profile["min_support"]) == 100
     assert int(full_profile["als_blocks"]) == int(als_yaml["als_blocks"])
 

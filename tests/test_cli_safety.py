@@ -214,7 +214,7 @@ def test_module4_artifacts_redact_config_command_and_errors(tmp_path, monkeypatc
 
     def session(config, eventlog):
         configs.append(config)
-        assert_safe((eventlog.parent / "manifest.json").read_text())
+        assert_safe((eventlog.parent / "summary.json").read_text())
         if failure:
             raise RuntimeError(ERROR)
         return spark
@@ -329,28 +329,6 @@ def test_module3_primary_and_cleanup_errors_are_reported_safely(tmp_path, monkey
     assert "cleanup_errors" in report
     captured = capsys.readouterr()
     assert_safe(json.dumps(report) + captured.out + captured.err)
-    spark.stop.assert_called_once()
-
-
-@pytest.mark.parametrize("failure", ["read", "stop"])
-def test_user_feature_inspection_failure_is_safe(tmp_path, monkeypatch, capsys, failure):
-    install_module4(monkeypatch)
-    spark = MagicMock()
-    monkeypatch.setattr(module4, "session", lambda *_: spark)
-    if failure == "read":
-        monkeypatch.setattr(module4, "read_user_features", MagicMock(side_effect=RuntimeError(ERROR)))
-    else:
-        spark.stop.side_effect = RuntimeError(ERROR)
-        monkeypatch.setattr(module4, "read_user_features", lambda *_: {
-            "status": "available", "scope": "prior_only", "source": "fixture", "user_id": 1, "features": {},
-        })
-    assert module4.main(["user-features", "--user-id", "1", "--output", str(tmp_path), "--run-id", "fixture"]) == 1
-    captured = capsys.readouterr()
-    assert_safe(captured.out + captured.err)
-    assert "connection refused" in captured.out + captured.err
-    report = (tmp_path / "user-features" / "fixture" / "user_features.json").read_text()
-    assert json.loads(report)["status"] == "failed"
-    assert_safe(report)
     spark.stop.assert_called_once()
 
 

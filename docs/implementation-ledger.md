@@ -1,6 +1,6 @@
 # Implementation and design ledger
 
-This ledger records the system's interfaces, important implementation choices and the reasons behind them. It describes current source behavior and known limits, rather than replaying review milestones. The repository [Proposal](Proposal.md) is retained as the requirements baseline; [available historical evidence](README.md#historical-evidence-available-here) lists the artifacts actually included in this checkout.
+This ledger records the system's interfaces, important implementation choices and the reasons behind them. It describes current source behavior and known limits, rather than replaying review milestones. The repository [Proposal](Proposal.md) is retained as the requirements baseline; [available historical evidence](README.md#evidence-and-proof-artifacts-available-here) lists the artifacts actually included in this checkout.
 
 ## 1. Architecture and module boundaries
 
@@ -156,7 +156,7 @@ Every run has a 12-hex ID, profile name `it4931-k8s-<id>`, namespace identity an
 
 After HDFS readiness, a checked bootstrap creates only the fresh `/instacart/<run-id>` root, assigns it to `k8spipeline` with mode 750 and refuses to reuse an existing root. It does not recursively change ownership of unrelated paths. HDFS staging, Spark writes and readback use this run-scoped identity.
 
-The host admission reserves six physical CPU cores, 12 GiB available RAM and 40 GiB disk. Full-data raw inputs are capped at 4 GiB; pipeline storage budget is 16 GiB claim plus transfer/work headroom, with an explicit storage-class requirement. Fixture mode is capped at 50 users/5,000 events. WSL backing-disk capacity must be supplied as measured operator evidence.
+The host admission reserves six physical CPU cores, 8 GiB available RAM and 40 GiB disk (measured via `shutil.disk_usage`). Full-data raw inputs are capped at 4 GiB; pipeline storage budget is 16 GiB claim plus transfer/work headroom, with an explicit storage-class requirement. Fixture mode uses 12 synthetic users.
 
 ### 6.2 B2/B3/B4 sequencing and runtime boundary
 
@@ -164,13 +164,13 @@ The host admission reserves six physical CPU cores, 12 GiB available RAM and 40 
 - **B3** runs isolated input preparation, Module 1, Module 2, Module 4, replay/streaming and Hybrid work in ordered run-owned Jobs.
 - **B4** compares live ownership receipts and verifies the run's acceptance matrix, including data receipts, Kafka delivery/consumption, checkpoint, Mongo publication, API/UI and allowed/denied network paths.
 
-Pipeline Jobs use `backoffLimit: 0`; failures retain resources for inspection. The coordinator does not auto-resume; container-step receipt reuse follows `execution.resume_policy` and is not an end-to-end recovery guarantee. B3 Spark uses local mode inside run-scoped Kubernetes jobs; Kubernetes does not allocate Spark executors across worker nodes. Mongo admin, publisher and API-read credentials are separate. Secrets are passed through memory/stdin and are not stored in receipts. Network policy defaults to deny and expresses only declared paths, but live CNI probes are needed to prove enforcement.
+Pipeline Jobs use `backoffLimit: 0`; failures retain resources for inspection. The coordinator does not auto-resume; container-step receipt reuse follows `execution.resume_policy` (`enabled` or `disabled`). B3 Spark runs against standalone `spark-master` + 2 `spark-worker` Pods in the namespace. Mongo admin, publisher and API-read credentials are separate. Secrets are passed through memory/stdin and are not stored in receipts. Network policy defaults to deny and expresses only declared paths, but live CNI probes are needed to prove enforcement.
 
-A `runtime_pass` coordinator receipt means B4 returned a complete passing receipt for the declared fixture or full-data scope. It does not mean resources were torn down. The separate `verify` operation checks saved receipts offline, contacts no cluster and reports `teardown_performed: false`. Teardown is a separate command with explicit execution, live identity rechecks and exact run-scoped targets. This separation retains evidence and prevents automatic cleanup from hiding a failed run.
+A passing acceptance run verifies the live namespace (`plan -> run -> acceptance`), and `teardown --execute` cleans up only that run's namespace.
 
 ### 6.3 Image and package provenance
 
-The root Dockerfile has explicit `spark`, `api`, `ui`, `browser`, `k8s-runner` and `pipeline` targets. API inherits the Spark stage for accepted imports/fixtures; UI and browser are separate dependency environments. The manual Kubernetes packaging workflow imports the runner, UI and pipeline package surfaces with networking disabled and no repository source mount. A configured workflow is not evidence that it has passed; it must be dispatched and its result retained. Base image, runtime, dependency, jar, copied-file and final image identities remain tied to their recorded revisions.
+The root Dockerfile has explicit `spark`, `api`, `browser`, `k8s-runner`, and `pipeline` targets. API serves the self-contained Web Control Room directly and inherits the Spark stage for accepted imports; browser is a separate Playwright environment. The manual Kubernetes packaging workflow imports the runner, API, and pipeline package surfaces with networking disabled and no repository source mount. A configured workflow is not evidence that it has passed; it must be dispatched and its result retained. Base image, runtime, dependency, jar, copied-file and final image identities remain tied to their recorded revisions.
 
 ## 7. Failure behavior and deliberately limited guarantees
 

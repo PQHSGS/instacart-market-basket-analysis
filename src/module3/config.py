@@ -85,7 +85,6 @@ class Config:
     spark_total_cores: int = 2
     spark_executor_cores: int = 1
     spark_executor_memory: str = "768m"
-    state_store_provider: str = "rocksdb"
 
     # Kafka source
     bootstrap_servers: str = "kafka:29092"
@@ -134,8 +133,6 @@ class Config:
             r"[1-9][0-9]*[mgMG]", self.spark_executor_memory
         ):
             raise ValueError("spark_executor_memory must be a positive Spark memory size")
-        if self.state_store_provider not in {"rocksdb", "hdfs"}:
-            raise ValueError("state_store_provider must be 'rocksdb' or 'hdfs'")
         if self.repetitions < 3:
             raise ValueError("Require positive partitions, >=3 measured runs and >=1 warm-up")
         if not isinstance(self.root, str) or not self.root.strip() or "\x00" in self.root or self.root.rstrip("/") in ("", "hdfs:", "file:"):
@@ -211,7 +208,6 @@ class Config:
             "watermark",
             "trigger_interval",
             "spark_executor_memory",
-            "state_store_provider",
         ):
             if key in section:
                 yaml_values[key] = str(section[key])
@@ -260,11 +256,12 @@ def session(config: Config, event_dir: Path | None = None):
     """Create the Module 3 Spark session."""
     from ..common.spark import build_session
 
-    extra_config = {"spark.sql.streaming.metricsEnabled": "true"}
-    if config.state_store_provider == "rocksdb":
-        extra_config["spark.sql.streaming.stateStore.providerClass"] = (
+    extra_config = {
+        "spark.sql.streaming.metricsEnabled": "true",
+        "spark.sql.streaming.stateStore.providerClass": (
             "org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider"
-        )
+        ),
+    }
     return build_session(
         config,
         event_dir,

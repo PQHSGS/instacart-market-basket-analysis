@@ -112,19 +112,18 @@ python3 -m src.module1.clean
 
 # Historical feed presets: 1 week, 1 month (4 weeks), or 3 months (13 weeks).
 python3 -m src.module1.generate --scenario default --scatter-weeks 1 \
-  --out-dir data/synthesized/scatter_1w
+  --output-dir data/synthesized/scatter_1w
 python3 -m src.module1.generate --scenario default --scatter-weeks 4 \
-  --out-dir data/synthesized/scatter_1m
+  --output-dir data/synthesized/scatter_1m
 python3 -m src.module1.generate --scenario default --scatter-weeks 13 \
-  --out-dir data/synthesized/scatter_3m
+  --output-dir data/synthesized/scatter_3m
 ```
 
 Generation reads `data/clean/`, defaults to seed 42 and 20,000 users per
 processing batch, and writes `events.parquet` and `manifest.json` in each
 selected output directory. The manifest records the seed/configuration, span,
 daily counts, and monotonicity result. Generation is deterministic for the
-same source and seed regardless of `--batch-users`. `--list-scenarios` prints
-the supported presets:
+same source and seed regardless of `--batch-users`.
 
 The feed, the cleaned tables and the staged interactions are written with
 Zstandard Parquet. On the full 33.8M event feed that is about 40% smaller
@@ -188,52 +187,27 @@ python3 -m src.module1.producer --feed data/synthesized/scatter_3m \
 
 # Fault injection belongs only on a controlled test topic/feed:
 python3 -m src.module1.producer --feed data/synthesized/scatter_3m \
-  --topic instacart-module1-fault-test --limit-events 20000 --replay-speed 0 \
-  --inject "late:0.05,dup:0.02,burst:2,poison:1" \
-  --receipt results/module1/fault-test-receipt.json
+  --topic instacart-module1-replay --limit-events 20000 --replay-speed 0 \
+  --receipt results/module1/replay-receipt.json
 ```
 
-`late` and `dup` values are probabilities; `burst` is the number of extra sends
-at each 500-record interval; `poison` is a count of malformed initial records.
-Duplicate sends retain an event ID, while injected late records get distinct
-IDs and older synthetic event times. Replay writes to the selected Kafka topic;
-the optional receipt is local. Do not inject faults into a shared production or
-acceptance topic. `scripts/module1.py all` also exists, but its staging step
-starts HDFS with `--remove-orphans`; the direct commands above make each write
-boundary explicit.
+Replay writes deterministic purchase events to the selected Kafka topic; the
+optional receipt is local. For interactive late/duplicate/malformed scenario
+injection into live Kafka + Spark Structured Streaming, use the Control Room API
+(`POST /api/v1/stream/trigger`) or Web UI Tab 2. Do not inject synthetic faults
+into a shared acceptance topic. `scripts/module1.py all` also exists, but its
+staging step starts HDFS with `--remove-orphans`; the direct commands above
+make each write boundary explicit.
 
-## Temporal split export and descriptive feature contracts
+## Descriptive feature contracts
 
-`python3 -m src.module4.split` reads the three curated orders/prior/train Parquet
-files and writes a fresh `data/clean/split_80_20/` directory. Set
-`temporal_split.train_ratio` in `config/pipeline.yaml`; `--pipeline-config`,
-`--clean-dir`, and `--output-dir` select explicit input/output locations.
-Existing output directories are refused. The manifest is written after all
-Parquet outputs; an export without its manifest is incomplete.
-
-The split sorts labeled orders by user and order number. It rounds the requested
-fraction of each user's observed order count (ties to even), retaining at least
-one training and one evaluation order where possible. Official `eval_set=train`
-baskets always stay in evaluation, so the actual ratio can differ. Official
-unlabeled `eval_set=test` orders are excluded and counted. Singleton prior users
-have training only; users with only official train truth are cold-start test
-users. Duplicate identities, unknown purchase orders, incorrect source provenance,
-and a failing chronology audit stop publication. The manifest records input and
-output SHA-256 hashes, row counts, actual ratios, and overlap/chronology checks.
-
-This is a standalone export. Modules 2/4 continue reading their existing curated
-inputs; Module 4 keeps its last-prior-order internal validation and official-train
-final evaluation. The export has no common absolute-time cutoff across users and
-does not establish leakage-safe Hybrid trend evaluation.
-
-Module 2 additionally writes `user_behavior_features`, `product_features`, and
-`user_product_features` alongside `user_features` under `<root>/features/`.
-All four carry `module2_run_id`, `feature_scope=prior_only`, and an explicit UTC
-`generated_at_utc`, including the new run-local exports and MongoDB
-`product_features`. MongoDB batch metrics retain their existing index contract.
-These features are descriptive and are not ALS or Hybrid fitting/ranking inputs.
-Do not use full-prior aggregates for an earlier temporal or internal-validation
-cutoff; regenerate all aggregates from the selected training baskets first.
+Module 2 writes `user_features` under `<root>/features/` carrying `module2_run_id`,
+`feature_scope=prior_only`, and an explicit UTC `generated_at_utc`. MongoDB
+`batch_product_metrics` and `department_metrics` retain their existing index
+contract. These descriptive aggregates are not ALS fitting inputs. Do not use
+full-prior aggregates for an earlier internal-validation cutoff; the Stage-2
+ranker (`src.module4.ranker`) recomputes all history, cadence, and graph
+features strictly inside each fold.
 
 Cadence uses distinct history basket identities and excludes the artificial
 first-order zero interval; a user without observed intervals receives zero mean
@@ -399,10 +373,10 @@ each run still writes artifacts and checkpoints under `/instacart` and
 
 ```bash
 run_tag="diagnostic-$(date -u +%Y%m%dT%H%M%SZ)"
-python3 scripts/module4.py validate --scope staged_curated
-python3 scripts/module4.py als --scope staged_curated \
+python3 scripts/module4.py validate --scope staged
+python3 scripts/module4.py als --scope staged \
   --run-id "$run_tag-als" --skip-serving
-python3 scripts/module4.py graph --scope staged_curated \
+python3 scripts/module4.py graph --scope staged \
   --run-id "$run_tag-graph" --skip-serving
 ```
 
@@ -411,7 +385,7 @@ IDs in the selected MongoDB database:
 
 ```bash
 publish_tag="pair-$(date -u +%Y%m%dT%H%M%SZ)"
-python3 scripts/module4.py all --scope staged_curated \
+python3 scripts/module4.py all --scope staged \
   --run-id "$publish_tag" --model-version "als-$publish_tag" \
   --graph-version "graph-$publish_tag"
 ```
@@ -419,10 +393,8 @@ python3 scripts/module4.py all --scope staged_curated \
 For a bounded fixture flow, use the repository helper. It creates a unique
 HDFS fixture root and MongoDB database, runs first publication and same-version
 replay, reads the snapshots back, and removes only those run-scoped resources.
-It still needs healthy services and the pinned Spark image. The CLI's
-`staged_fixture` label alone does not bound data; point it only at the fixture
-handoff. `staged_curated` reads the configured curated dataset and may be a
-full-data workload. The `full_data` scope requires
+It still needs healthy services and the pinned Spark image. `--scope staged`
+reads the configured curated dataset, whereas `full_data` requires
 `data/raw/source-receipt.json` plus the complete verified HDFS input.
 
 ```bash
@@ -762,8 +734,9 @@ python3 -m src.module4.hybrid.cli serve-user \
   --mongo-database "$MONGO_DATABASE"
 ```
 
-The cutoff must include a timezone. Optional `--lambda-weight` defaults to
-`0.7`; `--max-event-age-seconds` is also optional and has no default limit.
+The cutoff must include a timezone. Optional `--alpha`, `--beta`, `--gamma`,
+and `--output-top-k` override `models.hybrid` from `config/pipeline.yaml`, and
+`--max-event-age-seconds` is optional with no default limit.
 Set the URI and database variables through a protected publisher environment.
 The service checks A/B readiness internally. It captures the source context
 and ranks candidates, publishes immutable recommendation rows, and may promote

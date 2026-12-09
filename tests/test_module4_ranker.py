@@ -71,7 +71,7 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
         recs = out["recommendations"]
         summary = out["summary"]
         try:
-            assert summary["model_type"] == "unified_logreg_v1"
+            assert summary["model_type"] == "unified_logreg"
             assert summary["holdout_positive_rows"] >= 2
             assert summary["holdout_roc_auc"] is not None
             assert set(summary["feature_importances"]) == {
@@ -81,7 +81,7 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
             }
             rows = recs.orderBy("user_id", "als_rank").collect()
             assert len(rows) == 8 * 5
-            assert all(row.ranker_model == "unified_logreg_v1" for row in rows)
+            assert all(row.ranker_model == "unified_logreg" for row in rows)
             assert all(0.0 <= row.cadence_component <= 1.00001 for row in rows)
             assert all(0.0 <= row.als_component <= 1.00001 for row in rows)
             assert all(0.0 <= row.graph_component <= 1.00001 for row in rows)

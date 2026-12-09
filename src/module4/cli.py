@@ -11,7 +11,6 @@ from pathlib import Path
 import sys
 import time
 import traceback
-import uuid
 
 from ..common.mongo import mongo_client
 from ..common.runtime import (
@@ -24,14 +23,13 @@ from ..common.runtime import (
     redact_sensitive_values,
     redact_uri,
     safe_error_text,
-    save_json,
     save_redacted_json,
     validate_run_id,
 )
 from ..common.spark import clear_job_group, spark_conf_summary, stage_parquet, stop_spark_safely
 from .als_pipeline import run_als
 from .config import Config, session
-from .data import enrich_prior, read_inputs, read_user_features, validate_inputs, validate_source_receipts
+from .data import enrich_prior, read_inputs, validate_inputs, validate_source_receipts
 from .graph_pipeline import run_graph
 from .sink_mongo import (
     publication_lock,
@@ -107,26 +105,9 @@ def _mongo_preflight(config: Config, run_id: str) -> dict:
 
 
 def _save_run_artifacts(output: Path, report: dict) -> None:
-    finished = datetime.now(timezone.utc).isoformat()
-    report["finished_at_utc"] = finished
+    report["finished_at_utc"] = datetime.now(timezone.utc).isoformat()
     report = redact_sensitive_values(report)
     save_redacted_json(output / "summary.json", report)
-    manifest = {
-        **report.get("environment", {}),
-        "run_id": report.get("run_id"),
-        "status": report.get("status"),
-        "stages": report.get("stages", {}),
-        "source_receipt": report.get("validation", {}).get("source_receipt"),
-        "input_source_receipt": report.get("input_source_receipt"),
-        "scope": report.get("scope"),
-        "acceptance_status": report.get("acceptance_status"),
-        "checkpoint": report.get("checkpoint"),
-        "eventlog": report.get("eventlog"),
-        "error": report.get("error"),
-        "started_at_utc": report.get("started_at_utc"),
-        "finished_at_utc": finished,
-    }
-    save_redacted_json(output / "manifest.json", manifest)
     save_redacted_json(
         output / "mongo_validation.json",
         {
@@ -144,36 +125,15 @@ def _save_run_artifacts(output: Path, report: dict) -> None:
             "spark_job_groups": report.get("spark_event_metrics", {}),
         },
     )
-    (output / "environment.txt").write_text(
-        json.dumps(report.get("environment", {}), indent=2, sort_keys=True, default=str) + "\n",
-        encoding="utf-8",
-    )
-    if not (output / "test-results.txt").exists():
-        (output / "test-results.txt").write_text(
-            "Tests were not run by the Module 4 CLI. See the runbook for the fixture/runtime commands.\n",
-            encoding="utf-8",
-        )
-    (output / "README.md").write_text(
-        f"# Module 4 evidence: {report.get('run_id')}\n\n"
-        f"Status: **{report.get('status')}**.\n\n"
-        f"Scope: `{report.get('scope', 'unknown')}`. Serving: `"
-        f"{report.get('serving_status', 'not_run')}`.\n",
-        encoding="utf-8",
-    )
 
 
 def build_parser():
     parser = SensitiveArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["validate", "als", "graph", "all", "user-features"])
+    parser.add_argument("command", choices=["validate", "als", "graph", "all"])
     parser.add_argument("--root")
     parser.add_argument("--master")
     parser.add_argument("--shuffle-partitions", type=int)
-    parser.add_argument("--seed", type=int)
-    parser.add_argument("--recommendation-k", type=int)
     parser.add_argument("--graph-min-edge-weight", type=int)
-    parser.add_argument("--graph-reset-probability", type=float)
-    parser.add_argument("--graph-max-iter", type=int)
-    parser.add_argument("--graph-top-products", type=int)
     parser.add_argument("--executor-memory")
     parser.add_argument("--executor-cores", type=int)
     parser.add_argument("--total-cores", type=int)
@@ -181,59 +141,13 @@ def build_parser():
     parser.add_argument("--pilot-users", type=int, default=None)
     parser.add_argument("--max-trials", type=int, default=None)
     parser.add_argument("--output", type=Path, default=Path("results/module4"))
-    parser.add_argument("--scope", choices=["staged_curated", "staged_fixture", "full_data"], default="staged_curated")
+    parser.add_argument("--scope", choices=["staged", "full_data"], default="staged")
     parser.add_argument("--source-receipt", type=Path)
     parser.add_argument("--run-id")
-    parser.add_argument("--user-id", type=int, help="User ID for the descriptive user-features command")
     parser.add_argument("--model-version")
     parser.add_argument("--graph-version")
     parser.add_argument("--skip-serving", action="store_true")
     return parser
-
-
-def _run_user_features(args, config: Config) -> int:
-    if args.user_id is None or args.user_id <= 0:
-        raise ValueError("user-features requires a positive --user-id")
-    inspection_id = validate_run_id(
-        args.run_id or (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "_" + uuid.uuid4().hex[:8]),
-        "run_id",
-    )
-    output = args.output / "user-features" / inspection_id
-    output.mkdir(parents=True, exist_ok=False)
-    started_at = datetime.now(timezone.utc).isoformat()
-    spark = None
-    exit_code = 0
-    report = {"inspection_id": inspection_id, "status": "failed", "observed_at_utc": started_at}
-    try:
-        spark = session(config, output / "eventlog")
-        result = read_user_features(spark, config, args.user_id)
-        report = {
-            "inspection_id": inspection_id,
-            "status": result["status"],
-            "scope": result["scope"],
-            "observed_at_utc": started_at,
-            "module2_source": result["source"],
-            "user_id": result["user_id"],
-            "features": result["features"],
-            "model_input": False,
-            "module4_source_code_sha256": source_digest(),
-            "command": ["module4", "user-features", "--user-id", str(args.user_id)],
-        }
-    except Exception as exc:
-        exit_code = 1
-        report.update(status="failed", error=safe_error_text(exc))
-        print(f"[FAILED] user-features: {report['error']}", flush=True)
-    finally:
-        if spark is not None:
-            stop_error = stop_spark_safely(spark)
-            if stop_error is not None:
-                exit_code = 1
-                report.setdefault("cleanup_errors", []).append(f"Spark stop: {stop_error}")
-                report.update(status="failed")
-                print(f"[FAILED] Spark stop: {stop_error}", flush=True)
-        save_redacted_json(output / "user_features.json", redact_sensitive_values(report))
-    print(redact_sensitive_text(f"[USER FEATURES] {output.resolve()}"), flush=True)
-    return exit_code
 
 
 def main(argv=None):
@@ -242,9 +156,8 @@ def main(argv=None):
     overrides = {
         key: arg_values[key]
         for key in (
-            "root", "master", "shuffle_partitions", "seed", "recommendation_k",
-            "graph_min_edge_weight", "graph_reset_probability", "graph_max_iter",
-            "graph_top_products", "executor_memory", "executor_cores", "total_cores", "als_blocks",
+            "root", "master", "shuffle_partitions", "graph_min_edge_weight",
+            "executor_memory", "executor_cores", "total_cores", "als_blocks",
         )
         if arg_values[key] is not None
     }
@@ -265,8 +178,6 @@ def main(argv=None):
         raise ValueError("max_trials must be between 1 and 12")
     if args.command in {"als", "all"}:
         _trial_grid(args.max_trials)
-    if args.command == "user-features":
-        return _run_user_features(args, config)
 
     run_id = validate_run_id(args.run_id or new_run_id(), "run_id")
     model_version = validate_run_id(args.model_version or f"als-{run_id}", "model_version")
@@ -291,7 +202,7 @@ def main(argv=None):
             "command": redact_arguments(["module4", *(argv if argv is not None else sys.argv[1:])]),
         },
     }
-    save_redacted_json(output / "manifest.json", report["environment"] | {"run_id": run_id, "status": "running"})
+    save_redacted_json(output / "summary.json", report)
 
     spark = None
     prior = None
@@ -340,7 +251,6 @@ def main(argv=None):
         report["validation"] = validation
         report["stages"]["input_validation"] = "passed"
         report["stage_timings_ms"]["input_validation"] = round((time.perf_counter() - input_started) * 1000, 3)
-        save_redacted_json(output / "data_validation.json", validation)
 
         if args.command == "validate":
             report.update(
@@ -362,10 +272,6 @@ def main(argv=None):
                 report["stage_timings_ms"]["graph_compute"] = round((time.perf_counter() - stage_started) * 1000, 3)
                 save_redacted_json(output / "graph_trials.json", graph_result["trials"])
                 save_redacted_json(output / "graph_validation.json", graph_result["validation"])
-                save_redacted_json(
-                    output / "graph_metrics.json",
-                    {"validation": graph_result["validation"], "top20": graph_result["top20"]},
-                )
             if args.command in {"als", "all"}:
                 current_stage = "als_training_and_evaluation"
                 stage_started = time.perf_counter()
@@ -378,11 +284,7 @@ def main(argv=None):
                 report["als"] = {k: v for k, v in als_result.items() if k != "recommendations"}
                 report["stages"]["als_compute"] = "passed"
                 report["stage_timings_ms"]["als_compute"] = round((time.perf_counter() - stage_started) * 1000, 3)
-                save_redacted_json(output / "split_summary.json", als_result["split_summary"])
                 save_redacted_json(output / "als_trials.json", als_result["tuning"])
-                save_json(output / "evaluation.json", als_result["evaluation"])
-                save_redacted_json(output / "als_model.json", als_result["model"])
-                save_redacted_json(output / "recommendation_validation.json", als_result["recommendation_validation"])
 
             if args.skip_serving:
                 report["serving_status"] = "skipped_by_request"

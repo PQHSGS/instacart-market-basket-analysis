@@ -112,7 +112,6 @@ def validate() -> dict[str, Any]:
     )
     readonly = MongoClient(reader_uri, tz_aware=True, serverSelectionTimeoutMS=5_000)
     database = readonly[database_name]
-    reader_db = database
     try:
         index_details = _expected_indexes(database)
         bundle_index = TREND_SELECTION_INDEX_NAME
@@ -131,9 +130,9 @@ def validate() -> dict[str, Any]:
                 [(order, -1), ("product_id", 1)],
                 index_name,
             )
-        reader_db["batch_product_metrics"].find_one()
-        reader_db["batch_product_metrics"].index_information()
-        if reader_db["final_recommendations"].find_one({"user_id": WARM_USER_ID}) is None:
+        database["batch_product_metrics"].find_one()
+        database["batch_product_metrics"].index_information()
+        if database["final_recommendations"].find_one({"user_id": WARM_USER_ID}) is None:
             raise RuntimeError("read-only identity cannot read the published Hybrid rows")
 
         now = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")

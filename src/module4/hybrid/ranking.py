@@ -28,13 +28,25 @@ class SourceContextError(RankingContractError):
     """Raised when required Module 4A/4B sources have not been verified."""
 
 
+_RECORD_ACCESSORS = {
+    "user_id": lambda r: r.user_id,
+    "product_id": lambda r: r.product_id,
+    "als_rank": lambda r: r.als_rank,
+    "als_score": lambda r: r.als_score,
+    "trend_rank": lambda r: r.trend_rank,
+    "trend_score": lambda r: r.trend_score,
+    "product_name": lambda r: r.product_name,
+    "pagerank": lambda r: r.pagerank,
+}
+
+
 def _field(row: Any, key: str, source: str) -> Any:
     if isinstance(row, Mapping):
         if key not in row:
             raise RankingContractError(f"{source}: missing required field {key!r}")
         return row[key]
     if isinstance(row, (ALSRecommendation, TrendRecommendation, ProductMetadata)):
-        return getattr(row, key)
+        return _RECORD_ACCESSORS[key](row)
     raise RankingContractError(f"{source}: expected mapping or typed contract record, got {type(row).__name__}")
 
 

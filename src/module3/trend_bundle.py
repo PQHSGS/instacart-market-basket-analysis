@@ -210,11 +210,11 @@ def _duplicate_key_outcome(exc: Exception, documents: list[dict[str, Any]]):
         if not isinstance(write_errors, list) or not write_errors:
             return None
     elif isinstance(exc, DuplicateKeyError) and len(documents) == 1:
-        details = getattr(exc, "details", None)
+        details = exc.details
         write_errors = [
             {
                 "index": 0,
-                "code": getattr(exc, "code", None),
+                "code": exc.code,
                 "keyPattern": details.get("keyPattern") if isinstance(details, Mapping) else None,
                 "keyValue": details.get("keyValue") if isinstance(details, Mapping) else None,
             }

@@ -114,7 +114,7 @@ def test_config_defaults_and_immutability():
     assert (config.als_top_n, config.trend_top_m, config.output_top_k) == (20, 20, 20)
     assert (config.alpha, config.beta, config.gamma) == (0.5, 0.2, 0.3)
     assert config.epsilon == 1e-12
-    assert config.algorithm_version == "hybrid-v1"
+    assert config.algorithm_version == "hybrid"
     with pytest.raises(FrozenInstanceError):
         config.alpha = 0.6
 

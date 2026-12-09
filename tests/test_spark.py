@@ -51,11 +51,6 @@ def test_handoff_and_analytics(context):
     trends = outputs["department_daily_trends"].collect()
     assert sum(r.rolling_7day_purchase_count for r in trends if r.synthetic_date == "2024-01-04") == 24
     assert not any(r.synthetic_date == "2024-02-01" for r in trends)  # train excluded
-    assert summary["pivot_unpivot_validation"] == {
-        "pivot_total": 24,
-        "unpivot_total": 24,
-        "consistent": True,
-    }
     assert outputs["department_hour_metrics"].count() == 2 * 24
 
 

@@ -111,8 +111,6 @@ def create_environment_file(path: Path) -> None:
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as output:
         output.writelines(f"{key}={value}\n" for key, value in values.items())
-    if os.name != "nt":
-        path.chmod(0o600)
 
 
 def stop_demo(run_id: str, env_file: Path | None = None) -> None:
@@ -158,8 +156,6 @@ def start_demo(run_id: str | None = None, env_file: Path | None = None) -> str:
     env_file.unlink(missing_ok=True)
     try:
         create_environment_file(env_file)
-        if os.name != "nt":
-            env_file.chmod(0o600)
         compose = compose_command(run_id, env_file)
         run(compose + ["config", "--quiet"])
         run(compose + ["build", "module4d-api"])
@@ -273,8 +269,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
     total_cores = int(profile.get("total_cores", 4))
     max_trials = int(als_cfg["max_trials"])
     kafka_partitions = int(streaming_cfg.get("kafka_partitions", 4))
-    state_provider = str(streaming_cfg.get("state_store_provider", "rocksdb"))
-    run_id = "live-v1"
+    run_id = "live"
     port = 18000
 
     stop_live_demo(down_compose=False)
@@ -349,7 +344,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 (
                     "import shutil; from pathlib import Path; "
                     "from src.module3.kafka_utils import create_topic; "
-                    "shutil.rmtree(Path('/run/checkpoints/stream-live-v1'), ignore_errors=True); "
+                    "shutil.rmtree(Path('/run/checkpoints/stream-live'), ignore_errors=True); "
                     f"create_topic('kafka:29092', 'instacart-purchase-events', partitions={kafka_partitions}, reset=True)"
                 ),
             ]
@@ -358,8 +353,8 @@ def start_live_demo(*, rebuild: bool = False) -> None:
             [
                 "docker", "compose", "run", "-d", "--name", LIVE_STREAM_CONTAINER, "--entrypoint", "python3",
                 "module3", "-m", "src.module3.cli", "run",
-                "--run-id", "stream-live-v1", "--output", "/tmp/m3-live",
-                "--checkpoint-id", "stream-live-v1", "--checkpoint-root", "/run/checkpoints",
+                "--run-id", "stream-live", "--output", "/tmp/m3-live",
+                "--checkpoint-id", "stream-live", "--checkpoint-root", "/run/checkpoints",
                 "--master", "spark://spark-master:7077", "--bootstrap-servers", "kafka:29092",
                 "--topic", "instacart-purchase-events", "--starting-offsets", "earliest",
                 "--window-short", str(live_stream.get("window_short", streaming_cfg["window_short"])),
@@ -367,7 +362,6 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 "--slide", str(live_stream.get("slide", streaming_cfg["slide"])),
                 "--watermark", str(live_stream.get("watermark", streaming_cfg["watermark"])),
                 "--trigger-interval", str(live_stream.get("trigger_interval", streaming_cfg["trigger_interval"])),
-                "--state-store-provider", state_provider,
                 "--publish-trend-bundles",
                 "--trend-source-namespace", "instacart-live", "--trend-source-scope", "live_control_room",
                 "--duration-seconds", "0",

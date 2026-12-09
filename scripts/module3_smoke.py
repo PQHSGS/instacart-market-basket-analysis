@@ -9,10 +9,8 @@ and reads only new records.
 from __future__ import annotations
 
 from collections.abc import Sequence
-import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
 import sys
 import argparse
@@ -68,57 +66,13 @@ def artifact_path(output: str) -> Path:
 
 
 def ensure_output(path: Path) -> None:
-    """Create an output directory the container is also able to write to."""
-    try:
-        path.mkdir(parents=True, exist_ok=True)
-        return
-    except PermissionError:
-        pass
-    if os.name == "nt":
-        path.mkdir(parents=True, exist_ok=True)
-        return
-    container_path = Path("/workspace") / path.relative_to(ROOT)
-    command = (
-        f"mkdir -p {shlex.quote(str(container_path))} && "
-        f"chown {os.getuid()}:{os.getgid()} {shlex.quote(str(container_path))}"
-    )
-    run_command(
-        [
-            "docker", "compose", "--profile", "tools", "run", "--rm", "--no-deps",
-            "--entrypoint", "sh", "module3", "-c", command,
-        ]
-    )
+    """Create an output directory for a smoke run."""
+    path.mkdir(parents=True, exist_ok=True)
 
 
 def archive_checkpoint(checkpoint: Path, archived: Path) -> None:
     """Move a checkpoint aside so a new run can create its own."""
-    try:
-        checkpoint.rename(archived)
-        return
-    except PermissionError:
-        pass
-    if os.name == "nt":
-        raise PermissionError(f"Cannot archive checkpoint on Windows host: {checkpoint}")
-    checkpoint_container = Path("/workspace") / checkpoint.relative_to(ROOT)
-    archived_container = Path("/workspace") / archived.relative_to(ROOT)
-    command = (
-        f"mv {shlex.quote(str(checkpoint_container))} {shlex.quote(str(archived_container))} && "
-        f"chown -R {os.getuid()}:{os.getgid()} {shlex.quote(str(archived_container.parent))}"
-    )
-    run_command(
-        [
-            "docker", "compose", "--profile", "tools", "run", "--rm", "--no-deps",
-            "--entrypoint", "sh", "module3", "-c", command,
-        ]
-    )
-
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-
-
-
+    checkpoint.rename(archived)
 
 
 def run_live(args: argparse.Namespace) -> int:

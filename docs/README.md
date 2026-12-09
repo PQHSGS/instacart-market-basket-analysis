@@ -50,7 +50,5 @@ The full `docs/evidence/` archive is absent from this checkout. Bounded curated 
 | [Batch analytics](assets/analytics.json) | Full batch product, department, and order aggregates. |
 | [Batch benchmark receipt](assets/current-hardening-2026-10-03.json) | Single-host data, generation, and join/partition/cache timing scope. |
 | [ALS evaluation](assets/evaluation.json) | Official-train cohorts and baseline comparisons. |
-| [2 GiB Pandas vs. Spark proof](assets/pandas_vs_spark.json) | `6,024,719`-row co-purchase pair stress comparison (`Pandas OOM exit 137 at 14.8s` vs `Spark completed in 191.2s`). |
-| [Kubernetes auto-revive probe](assets/k8s_resilience.json) | Measured live Pod kill recovery latencies in Minikube (`spark-worker` & `module4d-api`). |
 | [Hybrid responsiveness receipt](assets/c8a-receipt.json) | Controlled synthetic ranking response receipt. |
 | [Streaming demonstration receipt](assets/c8b-receipt.json) | Bounded event/bundle reconciliation receipt. |

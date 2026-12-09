@@ -308,7 +308,7 @@ def _check_hybrid_trend_sensitivity(spark) -> dict[str, Any]:
 
     user_id = int(os.environ.get("PIPELINE_DEMO_USER_ID", "1"))
     uri, database = os.environ["MONGODB_URI"], os.environ["MODULE4D_MONGO_DATABASE"]
-    source_namespace = os.environ.get("PIPELINE_TREND_NAMESPACE", "instacart-k8s-demo-v1")
+    source_namespace = os.environ.get("PIPELINE_TREND_NAMESPACE", "instacart-k8s-demo")
     as_of = datetime.fromisoformat(os.environ["PIPELINE_AS_OF_EVENT_TIME"].replace("Z", "+00:00"))
     as_of = as_of.replace(microsecond=(as_of.microsecond // 1000) * 1000)
     spark_master = os.environ.get("SPARK_MASTER", "spark://spark-master:7077")

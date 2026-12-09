@@ -5,13 +5,12 @@ and the Spark session contract live in `runtime` and `spark`. They are
 imported here so a caller can use one import path.
 """
 
-from .mongo import bounded_find, ensure_indexes, mongo_client
+from .mongo import ensure_indexes, mongo_client
 from .runtime import (
     REPOSITORY_ROOT,
     aware_utc_millisecond,
     canonical_json,
     code_digest,
-    create_run_directory,
     env_float,
     env_int,
     env_report_metadata,
@@ -51,12 +50,10 @@ from .spark import (
 __all__ = [
     "REPOSITORY_ROOT",
     "aware_utc_millisecond",
-    "bounded_find",
     "build_session",
     "canonical_json",
     "clear_job_group",
     "code_digest",
-    "create_run_directory",
     "ensure_indexes",
     "env_float",
     "env_int",

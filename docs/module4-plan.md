@@ -356,7 +356,7 @@ artifacts are summarized in [project status](progress.md#historical-findings-and
 
 This section specifies the implemented Module 4C boundary. It complements the
 requirements baseline in [Proposal §§28–32](Proposal.md) without changing its
-scope. The original C8/C9 run archive is absent; [available evidence](README.md#historical-evidence-available-here) identifies the surviving curated receipts and their limits.
+scope. The original C8/C9 run archive is absent; [available evidence](README.md#evidence-and-proof-artifacts-available-here) identifies the surviving curated receipts and their limits.
 
 ### 19.1. Inputs and source consistency
 
@@ -447,8 +447,7 @@ The supported serving entry point is
 `--user-id`, `--source-namespace`, `--as-of-event-time`, `--mongodb-uri`, and
 `--mongo-database`; the user ID must be positive. The cutoff must include a
 timezone; timestamps and namespaces are explicit per run, not universal
-defaults. Optional `--lambda-weight` defaults to `0.7`, and
-`--max-event-age-seconds` is optional. There is no readiness flag:
+defaults. Optional `--alpha`, `--beta`, `--gamma`, `--output-top-k`, and `--max-event-age-seconds` override `models.hybrid` from `config/pipeline.yaml`. There is no readiness flag:
 the implementation verifies the required A/B readiness internally. This is a
 publisher operation that writes immutable rows and may promote the per-user
 readiness pointer, so it requires publisher credentials separate from the
@@ -607,9 +606,9 @@ provisions or repairs indexes.
 
 The 3-tab Web Control Room views (`GET /`) are:
 
-1. **System Performance & Benchmarks (Tab 1):** Enlarged 38k-user Unified Stage-2 GBT Ranker metrics (`NDCG@10`, `Recall@10`, `MAP@10`, `ROC-AUC` vs baselines), distributed Kubernetes Pod health + Pod-kill self-healing resilience metrics, and the `2 GiB` Pandas OOMKilled vs Spark completion comparison.
-2. **Real-Time Kafka Event Stream (Tab 2):** Live Spark Structured Streaming throughput/latency metrics, current surging window leaderboard, and interactive **Burst Trigger** controls (`POST /api/v1/stream/trigger`) that inject synthetic product events directly into Kafka when configured.
-3. **Shopper Recommendations & Graph Explorer (Tab 3):** Interactive shopper catalog search (`GET /api/v1/control-room/catalog`), unified Graph + GBT ranker comparison (`GET /api/v1/hybrid/serve/{user_id}`), and component-score explanations.
+1. **1. Batch Storage & Engine Race (Tab 1):** Parquet compression, Catalyst join/pruning/cache benchmarks, Module 4 distributed Spark event metrics, and the live `2 GiB` Pandas-vs-Spark parallel race.
+2. **2. Streaming Peak Stress & Live Cluster (Tab 2):** Live Spark Structured Streaming throughput/latency metrics, current surging window leaderboard, live Spark Master workers + Kafka lag + RocksDB state telemetry, worker kill-and-respawn failover, and interactive **Burst / Replay Trigger** controls (`POST /api/v1/stream/trigger`).
+3. **3. Lambda Serving & Distributed Graph (Tab 3):** Interactive shopper selector (`GET /api/v1/control-room/catalog`), unified Graph + `unified_logreg` + Stream ranking (`GET /api/v1/hybrid/serve/{user_id}`), Co-Purchase Neighbor Explorer (`GET /api/v1/graph/neighbors/{product_id}`), and component-score attributions.
 
 The browser has no Mongo driver, database URI, report file reader, or publication path; every view is driven by bounded FastAPI HTTP endpoints.
 

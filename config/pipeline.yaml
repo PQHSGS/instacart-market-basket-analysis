@@ -6,7 +6,6 @@ synthesis:
   time_mode: "hash"                # uniform or hash
   limit_users: null                # null for full 206,209-user run, integer for calibrated slice
   limit_events: 5000
-  batch_users: 20000
   delta_sampler:
     kind: "exponential"            # exponential or uniform
     mean_s: 30.0
@@ -21,21 +20,14 @@ analytics:
 profiles:
   full:
     scatter_weeks: 4
-    limit_users: null
     min_support: 100
     pilot_users: 5000
-    graph_top_products: null       # Full 49,688-product catalog
     graph_min_edge_weight: 2
     shuffle_partitions: 24
     als_blocks: 16
     executor_memory: "1792m"
     executor_cores: 2
     total_cores: 4
-    streaming_window_short: "30 minutes"
-    streaming_window_long: "120 minutes"
-    streaming_slide: "5 minutes"
-    streaming_watermark: "10 minutes"
-    trigger_interval: "10 seconds"
 
 # 2. Recommendation Models Hyperparameters
 models:
@@ -88,7 +80,6 @@ streaming:
   spark_total_cores: 2             # 2 executors x 1 core x 768m across BOTH workers; leaves 2c free for Workspace 1
   spark_executor_cores: 1
   spark_executor_memory: "768m"
-  state_store_provider: "rocksdb"
   live:
     window_short: "30 seconds"
     window_long: "120 seconds"
@@ -108,10 +99,8 @@ timeouts:
     hybrid: 900
   acceptance:
     checkpoint_recovery_duration: 90
-    command_timeout: 60
   infrastructure:
     rollout_timeout: 900
-    pod_ready_timeout: 300
 
 # 5. Host Capacity Reserve
 resources:
@@ -122,4 +111,4 @@ resources:
 
 # 6. Checkpoint & Resume Policy
 execution:
-  resume_policy: "enabled"         # enabled, strict, or disabled
+  resume_policy: "enabled"         # enabled or disabled

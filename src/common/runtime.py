@@ -184,14 +184,6 @@ def validate_run_id(run_id: str, label: str = "run_id") -> str:
     return run_id
 
 
-def create_run_directory(base: Path, run_id: str) -> Path:
-    """Create and return the directory that owns one run's artifacts."""
-    validate_run_id(run_id)
-    directory = base / run_id
-    directory.mkdir(parents=True, exist_ok=False)
-    return directory
-
-
 def save_json(path: Path, value) -> None:
     """Write a JSON report, creating the parent directory when needed."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -281,8 +273,6 @@ def parse_utc_iso(
     value: Any,
     field: str,
     *,
-    align_ms: bool = False,
-    require_utc_tz: bool = False,
     error: type[Exception] = ValueError,
 ) -> datetime:
     """Parse an ISO-8601 string or aware datetime into canonical UTC."""
@@ -296,11 +286,7 @@ def parse_utc_iso(
         parsed = value
     else:
         raise error(f"{field} must be an ISO-8601 timestamp")
-    if align_ms:
-        return aware_utc_millisecond(parsed, field, error=error)
-    if require_utc_tz:
-        return aware_utc(parsed, field, error=error)
-    return stored_utc(parsed, field, error=error)
+    return aware_utc(parsed, field, error=error)
 
 
 def file_sha256(path: str | Path) -> str:

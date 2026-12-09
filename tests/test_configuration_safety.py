@@ -56,7 +56,6 @@ def test_supported_environment_values_reach_configuration(monkeypatch, owner, va
     (StreamConfig, "MODULE3_PUBLISH_TREND_BUNDLES", "publish_trend_bundles", False),
     (ModelConfig, "MODULE4_SHUFFLE_PARTITIONS", "shuffle_partitions", 4),
     (ModelConfig, "MODULE4_GRAPH_RESET_PROBABILITY", "graph_reset_probability", 0.2),
-    (ModelConfig, "MODULE4_GRAPH_TOP_PRODUCTS", "graph_top_products", None),
 ])
 def test_explicit_values_do_not_parse_shadowed_invalid_environment(monkeypatch, owner, variable, field, value):
     monkeypatch.setenv(variable, "synthetic-invalid-value")
@@ -102,10 +101,9 @@ def test_model_executor_core_budgets_are_not_treated_as_exact_allocations(cores,
 
 
 @pytest.mark.parametrize("cores,total", [(1, 2), (4, 4)])
-def test_valid_model_executor_allocations_and_optional_catalog_limit(cores, total):
+def test_valid_model_executor_allocations(cores, total):
     config = ModelConfig(executor_cores=cores, total_cores=total, executor_memory="2G")
     assert (config.executor_cores, config.total_cores, config.executor_memory) == (cores, total, "2G")
-    assert config.graph_top_products is None
 
 
 @pytest.mark.parametrize("options", [
@@ -312,4 +310,3 @@ def test_stream_config_loads_streaming_defaults_from_pipeline_yaml():
             declared["streaming"]["slide"], declared["streaming"]["trigger_interval"]) == (
         "30 minutes", "120 minutes", "5 minutes", "10 seconds",
     )
-    assert ModelConfig().graph_top_products is None

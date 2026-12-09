@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 from threading import Lock
@@ -19,16 +18,12 @@ import warnings
 
 import numpy as np
 from kafka import KafkaProducer
+from kafka.errors import KafkaError
 
 from ..common.runtime import safe_error_text, save_json
 from .event_reader import iter_ordered_events, manifest_declares_sorted
 
 warnings.filterwarnings("ignore", message=".*serializer does not implement.*")
-
-try:
-    from kafka.errors import NoBrokersAvailable
-except ImportError:
-    NoBrokersAvailable = Exception
 
 DEFAULT_TOPIC = "instacart-purchase-events"
 KAFKA_RETRIES = 5
@@ -84,38 +79,13 @@ def build_producer(bootstrap_servers: str) -> KafkaProducer:
             linger_ms=5,
             batch_size=262_144,
         )
-    except NoBrokersAvailable as exc:
+    except KafkaError as exc:
         raise RuntimeError(
             f"Cannot reach Kafka at {bootstrap_servers} (is docker compose up?)"
         ) from exc
 
 
-_ALLOWED_INJECTIONS = frozenset({"late", "dup", "burst", "poison"})
-
-
-def parse_injections(injection_spec: str | None) -> dict[str, float]:
-    injections: dict[str, float] = {}
-    if not injection_spec:
-        return injections
-    for raw_item in injection_spec.split(","):
-        item = raw_item.strip()
-        if not item:
-            raise ValueError("injection specification must not contain empty segments")
-        key, sep, value = item.partition(":")
-        name = key.strip()
-        if name not in _ALLOWED_INJECTIONS:
-            raise ValueError(f"unknown injection {name!r}; choose from {sorted(_ALLOWED_INJECTIONS)}")
-        if sep and not value.strip():
-            raise ValueError(f"injection {name!r} requires a numeric value after ':'")
-        injections[name] = float(value.strip() if value.strip() else 1.0)
-    return injections
-
-
-def format_iso(epoch_ms: int) -> str:
-    return datetime.fromtimestamp(epoch_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")
-
-
-def build_message(row: dict, event_time_ms: int, iso_string: str | None = None) -> dict:
+def build_message(row: dict, event_time_ms: int) -> dict:
     return {
         "event_id": str(row["event_id"]),
         "order_id": int(row["order_id"]),
@@ -128,22 +98,9 @@ def build_message(row: dict, event_time_ms: int, iso_string: str | None = None) 
         "order_dow": int(row["order_dow"]),
         "order_hour_of_day": int(row["order_hour_of_day"]),
         "event_time_epoch_ms": event_time_ms,
-        "event_time_iso": iso_string if iso_string is not None else str(row["event_time_iso"]),
+        "event_time_iso": str(row["event_time_iso"]),
         "ingestion_time_epoch_ms": int(time.time() * 1000),
     }
-
-
-def build_late_event_id(source_event_id: str, injection_sequence: int) -> str:
-    """Return the stable, namespaced identity of an injected late event.
-
-    Generated source IDs use ``<order_id>_<cart_position>``.  The reserved
-    suffix keeps the injected event distinct from that source event while the
-    monotonically increasing injection sequence keeps multiple late copies
-    collision-free and reproducible for the same replay.
-    """
-    if injection_sequence < 1:
-        raise ValueError("injection_sequence must be positive")
-    return f"{source_event_id}__late_{injection_sequence}"
 
 
 def send_tracked(producer, topic: str, message: dict, accounting: DeliveryAccounting) -> None:
@@ -165,24 +122,16 @@ def publish_rows(
     replay_speed: float,
     target_events_per_second: float | None,
     start_delay_seconds: float,
-    injections: dict[str, float],
 ) -> tuple[dict, list[int]]:
     """Publish an ordered iterator and return delivery metrics plus latency samples."""
     accounting = DeliveryAccounting()
     latencies: list[int] = []
     lifecycle_errors: list[str] = []
     try:
-        probability_late = injections.get("late", 0.0)
-        probability_duplicate = injections.get("dup", 0.0)
-        burst_count = int(injections.get("burst", 0) or 0)
-        poison_remaining = int(injections.get("poison", 0) or 0)
-        rng = np.random.default_rng(1234)
-        first_event_ms = None
-        late_injection_sequence = 0
-
         if start_delay_seconds:
             time.sleep(start_delay_seconds)
         replay_start = time.monotonic()
+        first_event_ms = None
 
         for index, row in enumerate(rows):
             event_time_ms = int(row["event_time_epoch_ms"])
@@ -201,11 +150,7 @@ def publish_rows(
                 if sleep_duration > 0:
                     time.sleep(sleep_duration)
 
-            message = build_message(row, event_time_ms)
-            if poison_remaining > 0:
-                message["product_id"] = "MALFORMED"
-                poison_remaining -= 1
-            send_tracked(producer, topic, message, accounting)
+            send_tracked(producer, topic, build_message(row, event_time_ms), accounting)
             if accounting.attempted_events % 100 == 0:
                 pacing_lag_ms = int(max(0.0, (time.monotonic() - target_time) * 1000.0)) if (
                     (target_events_per_second is not None and target_events_per_second > 0)
@@ -215,21 +160,6 @@ def publish_rows(
             if accounting.attempted_events % 50_000 == 0:
                 rate = accounting.attempted_events / max(1e-9, time.monotonic() - replay_start)
                 print(f"  attempted={accounting.attempted_events:,} rate={rate:,.0f}/s", flush=True)
-
-            if burst_count and index % 500 == 0:
-                for _ in range(burst_count):
-                    send_tracked(producer, topic, build_message(row, event_time_ms), accounting)
-            if probability_duplicate and rng.random() < probability_duplicate:
-                send_tracked(producer, topic, build_message(row, event_time_ms), accounting)
-            if probability_late and rng.random() < probability_late:
-                late_injection_sequence += 1
-                late_delta_ms = int(rng.uniform(4 * 60, 25 * 60) * 1000)
-                late_epoch_ms = max(1, event_time_ms - late_delta_ms)
-                late_message = build_message(row, late_epoch_ms, format_iso(late_epoch_ms))
-                late_message["event_id"] = build_late_event_id(
-                    message["event_id"], late_injection_sequence
-                )
-                send_tracked(producer, topic, late_message, accounting)
 
     finally:
         try:
@@ -269,15 +199,6 @@ def main(argv=None) -> int:
     parser.add_argument("--limit-events", type=int, default=None)
     parser.add_argument("--start-delay-seconds", type=float, default=0.0)
     parser.add_argument("--receipt", type=Path, default=None)
-    parser.add_argument("--inject", default=None)
-    parser.add_argument(
-        "--input-order",
-        choices=("auto", "sorted", "unsorted"),
-        default="auto",
-        help="Use 'sorted' only when the feed is ordered by the documented event key",
-    )
-    parser.add_argument("--sort-chunk-rows", type=int, default=65_536)
-    parser.add_argument("--sort-merge-fan-in", type=int, default=32)
     args = parser.parse_args(argv)
     if args.target_events_per_second is not None and args.target_events_per_second < 0:
         parser.error("--target-events-per-second must be non-negative")
@@ -288,20 +209,13 @@ def main(argv=None) -> int:
 
     feed_path = Path(args.feed)
     event_path = feed_path if feed_path.name == "events.parquet" else feed_path / "events.parquet"
-    declared_sorted = manifest_declares_sorted(event_path)
-    input_sorted = args.input_order == "sorted" or (
-        args.input_order == "auto" and declared_sorted
-    )
     reader_stats: dict = {}
     rows = iter_ordered_events(
         event_path,
         limit=args.limit_events,
-        input_sorted=input_sorted,
-        chunk_rows=args.sort_chunk_rows,
-        merge_fan_in=args.sort_merge_fan_in,
+        input_sorted=manifest_declares_sorted(event_path),
         stats=reader_stats,
     )
-    injections = parse_injections(args.inject)
 
     try:
         producer = build_producer(args.bootstrap)
@@ -312,7 +226,6 @@ def main(argv=None) -> int:
             replay_speed=args.replay_speed,
             target_events_per_second=args.target_events_per_second,
             start_delay_seconds=args.start_delay_seconds,
-            injections=injections,
         )
     except Exception as exc:
         print(f"[error] {safe_error_text(exc)}", flush=True)
@@ -325,7 +238,6 @@ def main(argv=None) -> int:
         **delivery,
         "target_events_per_second": args.target_events_per_second,
         "replay_speed_multiplier": args.replay_speed,
-        "injections": injections,
         "reader": reader_stats,
     }
     print(

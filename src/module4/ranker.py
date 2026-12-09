@@ -425,7 +425,7 @@ def fit_and_score_unified_ranker(
             )
 
         # Step 2: Fit vectorized Spark MLlib StandardScaler + LogisticRegression on holdout dataset
-        model_tag = "unified_logreg_v1"
+        model_tag = "unified_logreg"
         assembler = VectorAssembler(inputCols=list(UNIFIED_FEATURE_COLS), outputCol="_raw_features")
         scaler = StandardScaler(inputCol="_raw_features", outputCol="features", withMean=True, withStd=True)
         logreg = LogisticRegression(

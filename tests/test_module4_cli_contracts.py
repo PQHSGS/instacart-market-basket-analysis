@@ -18,20 +18,19 @@ def test_cli_commands_preserve_defaults_and_explicit_experiment_arguments():
     parser = cli.build_parser()
     defaults = {
         name: None for name in (
-            "root", "master", "shuffle_partitions", "seed", "recommendation_k", "graph_min_edge_weight",
-            "graph_reset_probability", "graph_max_iter", "graph_top_products", "executor_memory",
-            "executor_cores", "total_cores", "als_blocks", "source_receipt", "run_id", "user_id",
-            "model_version", "graph_version",
+            "root", "master", "shuffle_partitions", "graph_min_edge_weight",
+            "executor_memory", "executor_cores", "total_cores", "als_blocks",
+            "source_receipt", "run_id", "model_version", "graph_version",
         )
     }
-    defaults.update(pilot_users=None, max_trials=None, output=Path("results/module4"), scope="staged_curated", skip_serving=False)
-    for command in ("validate", "als", "graph", "all", "user-features"):
+    defaults.update(pilot_users=None, max_trials=None, output=Path("results/module4"), scope="staged", skip_serving=False)
+    for command in ("validate", "als", "graph", "all"):
         assert vars(parser.parse_args([command])) == {"command": command, **defaults}
     arguments = parser.parse_args([
-        "als", "--pilot-users", "2", "--max-trials", "3", "--seed", "7", "--als-blocks", "2",
+        "als", "--pilot-users", "2", "--max-trials", "3", "--als-blocks", "2",
         "--output", "fixture", "--skip-serving",
     ])
-    assert (arguments.pilot_users, arguments.max_trials, arguments.seed, arguments.als_blocks) == (2, 3, 7, 2)
+    assert (arguments.pilot_users, arguments.max_trials, arguments.als_blocks) == (2, 3, 2)
     assert arguments.output == Path("fixture") and arguments.skip_serving
 
 
@@ -66,22 +65,14 @@ def test_run_artifacts_preserve_manifest_schema_redaction_and_existing_test_evid
 
     monkeypatch.setattr(cli, "datetime", FixedDatetime)
     report = {
-        "run_id": "fixture", "status": "passed", "scope": "staged_fixture", "serving_status": "skipped",
+        "run_id": "fixture", "status": "passed", "scope": "staged", "serving_status": "skipped",
         "environment": {"source_code_sha256": "a" * 64, "config": {"password": "synthetic-secret"}},
         "stages": {"als_compute": "passed"}, "stage_timings_ms": {"als_compute": 12},
         "validation": {"source_receipt": {"receipt_sha256": "b" * 64}},
         "started_at_utc": "2025-12-31T23:59:00+00:00",
     }
-    (tmp_path / "test-results.txt").write_text("existing evidence\n")
     cli._save_run_artifacts(tmp_path, report)
-    manifest = json.loads((tmp_path / "manifest.json").read_text())
-    assert manifest == {
-        "source_code_sha256": "a" * 64, "config": {"password": "<redacted>"},
-        "run_id": "fixture", "status": "passed", "stages": {"als_compute": "passed"},
-        "source_receipt": {"receipt_sha256": "b" * 64}, "input_source_receipt": None,
-        "scope": "staged_fixture", "acceptance_status": None, "checkpoint": None, "eventlog": None,
-        "error": None, "started_at_utc": report["started_at_utc"], "finished_at_utc": finished.isoformat(),
-    }
+    assert not (tmp_path / "manifest.json").exists()
     assert json.loads((tmp_path / "performance.json").read_text()) == {
         "stages": {"als_compute": 12}, "als_ms": None, "graph_ms": None, "spark_job_groups": {},
     }
@@ -91,7 +82,6 @@ def test_run_artifacts_preserve_manifest_schema_redaction_and_existing_test_evid
     assert report["finished_at_utc"] == finished.isoformat()
     assert report["environment"]["config"]["password"] == "synthetic-secret"
     assert "synthetic-secret" not in (tmp_path / "summary.json").read_text()
-    assert (tmp_path / "test-results.txt").read_text() == "existing evidence\n"
 
 
 def test_cli_exports_run_als_and_tuning_stays_spark_free():

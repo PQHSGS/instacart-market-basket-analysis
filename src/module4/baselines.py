@@ -1,8 +1,6 @@
-"""Deterministic prior-only recommendation baselines and replenishment blending."""
+"""Deterministic prior-only recommendation baselines."""
 
 from __future__ import annotations
-
-from ..common.runtime import positive_int
 
 
 def popularity_products(interactions, k: int = 20):
@@ -45,22 +43,6 @@ def personal_frequency(interactions, users, k: int = 20, fallback_products=None)
     if fallback_products is None:
         fallback_products = popularity_products(interactions, 2 * k)
     return _rank_personal_products(interactions, users, k, "purchase_count", fallback_products)
-
-
-def recency_weighted_reorder(prior, users, k, half_life_orders, fallback_products):
-    """Rank products by summing purchase weights decayed by basket age."""
-    from pyspark.sql import Window
-    from pyspark.sql import functions as F
-
-    half_life = positive_int(half_life_orders, "models.reorder.half_life_orders")
-    history = prior.join(users.select("user_id").distinct(), "user_id", "left_semi")
-    latest_order = F.max("order_number").over(Window.partitionBy("user_id"))
-    scores = (
-        history.withColumn("basket_age", latest_order - F.col("order_number"))
-        .groupBy("user_id", "product_id")
-        .agg(F.sum(F.pow(F.lit(0.5), F.col("basket_age") / half_life)).alias("reorder_score"))
-    )
-    return _rank_personal_products(scores, users, k, "reorder_score", fallback_products)
 
 
 def _rank_personal_products(interactions, users, k, score_column, fallback_products):

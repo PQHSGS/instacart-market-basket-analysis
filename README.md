@@ -1,6 +1,6 @@
 # Instacart market basket analysis
 
-A Big Data Storage and Processing project that combines historical purchase analytics with replayed Kafka event-time trends, GraphFrames co-purchase centrality, ALS collaborative filtering, and a unified two-stage Gradient Boosted Tree ranker — served through FastAPI and an air-gapped 3-tab Web Control Room on Docker Compose and Kubernetes.
+A Big Data Storage and Processing project that combines historical purchase analytics with replayed Kafka event-time trends, GraphFrames co-purchase centrality, ALS collaborative filtering, and a unified two-stage Spark MLlib LogisticRegression ranker (`unified_logreg`) — served through FastAPI and an air-gapped 3-tab Web Control Room on Docker Compose and Kubernetes.
 
 Start with the synthetic dashboard below, then use the
 [documentation index](docs/README.md) for module operations and acceptance.
@@ -34,7 +34,7 @@ flowchart LR
 | **1 — Ingestion and storage** | Validate and clean six related source tables, generate deterministic replay events, stage partitioned Parquet in HDFS, and publish keyed purchase events to Kafka. |
 | **2 — Batch analytics** | Compute prior-history product, department, user and time-pattern analytics; publish MongoDB metrics and descriptive HDFS user features; verify Spark join, partition-pruning, and executor scaling. |
 | **3 — Speed layer** | Validate and deduplicate Kafka events within 10-minute watermark state, aggregate finalized 30m/120m sliding event-time trends, and publish telemetry and immutable trend bundles. |
-| **4A — ALS & Unified Ranker** | Fit implicit-feedback ALS (`strength_log`) from prior interactions, unite candidates (`History ∪ ALS ∪ 1-Hop Graph ∪ Popularity`), and train a leakage-free Spark GBT ranker with 4-way score attributions. |
+| **4A — ALS & Unified Ranker** | Fit implicit-feedback ALS (`strength_log`) from prior interactions, unite candidates (`History ∪ ALS ∪ 1-Hop Graph ∪ Popularity`), and train a leakage-free Spark MLlib LogisticRegression ranker (`unified_logreg`) with component attributions. |
 | **4B — Product graph** | Build prior-basket co-purchase relationships, weighted degree, GraphFrames PageRank, and Top-8 `top_neighbors` per vertex while retaining isolated catalog products. |
 | **4C — Hybrid** | Read ready batch generations and eligible immutable trend bundles at an explicit cutoff, rank candidates on demand, and promote versioned snapshots in MongoDB. |
 | **4D — API & Web Control Room** | Expose bounded read/trigger APIs and serve the self-contained 3-workspace HTML/CSS/JS Control Room at `/` (1. Batch Storage & Engine Race, 2. Streaming Peak Stress & Live Cluster, 3. Lambda Serving & Distributed Graph). |
@@ -67,8 +67,8 @@ See the [requirements baseline](docs/Proposal.md#4-dataset) and
 
 All Control Room views run on a single URL: **`http://127.0.0.1:18000/`**. Pick either mode below:
 
-### Option A — Full Live Stack (HDFS + Kafka + Spark Streaming + Unified GBT + Web UI)
-Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka (4 partitions), HDFS, Spark Master + 2 Workers (`2 × 1c × 768m` RocksDB streaming + 2 free cores for live parallel benchmarks), MongoDB (`0.5 GiB` WiredTiger cache), the calibrated `23,574`-shopper (`15K`-train / `8.6K`-test, `3.73M` prior rows, full `49,688`-product GraphFrames) live dataset persisted in Docker volumes, continuous Spark Structured Streaming, and the 3-Workspace Web Control Room with live Kafka scenario triggers enabled:
+### Option A — Full Live Stack (HDFS + Kafka + Spark Streaming + Unified Ranker + Web UI)
+Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose. Spins up Kafka (4 partitions), HDFS, Spark Master + 2 Workers (`2 × 1c × 768m` RocksDB streaming + 2 free cores for live parallel benchmarks), MongoDB (`0.5 GiB` WiredTiger cache), the unified `206,209`-shopper (`3.42M` orders / `32.4M` prior rows / `49,688`-product GraphFrames) dataset staged in Docker volumes, continuous Spark Structured Streaming, and the 3-Workspace Web Control Room with live Kafka scenario triggers enabled:
 
 ```bash
 python scripts/dashboard/demo.py live-up
@@ -104,14 +104,14 @@ do not establish multi-host fault tolerance or production capacity.
 
 ## Configuration and scoring
 
-[`config/pipeline.yaml`](config/pipeline.yaml) is the **Single Source of Truth** for synthesis, batch analytics (`min_support`), ALS/GBT/Graph/Hybrid hyperparameters, streaming windows/RocksDB/worker sizing, and named execution profiles (`full` and `live_calibrated`).
+[`config/pipeline.yaml`](config/pipeline.yaml) is the **Single Source of Truth** for synthesis, batch analytics (`min_support`), ALS/Ranker/Graph/Hybrid hyperparameters, streaming windows/RocksDB/worker sizing, and the canonical `profiles.full` execution profile.
 
 | Consumer | Effective configuration |
 |---|---|
 | Module 1, 2, 3, and 4 CLIs | Load defaults directly from `config/pipeline.yaml` (`from_pipeline_config` / `from_pipeline_yaml`), with explicit CLI flags and environment variables taking precedence. |
-| Module 4 ALS & GBT tuning | [`tuning.py`](src/module4/tuning.py), [`ranker.py`](src/module4/ranker.py), and [`cli.py`](src/module4/cli.py) load `models.als` (`strength_log`, `als_blocks=8`, `shuffle_partitions=16`, `pilot_users`, `max_trials=1`) and `models.ranker` (`max_iter=12`, `max_depth=4`, `max_train_users=15000`) from `config/pipeline.yaml`. |
+| Module 4 ALS & Ranker tuning | [`tuning.py`](src/module4/tuning.py), [`ranker.py`](src/module4/ranker.py), and [`cli.py`](src/module4/cli.py) load `models.als` (`strength_log`, `als_blocks=16`, `shuffle_partitions=24`, `pilot_users=5000`, `max_trials=1`) and `models.ranker` (`max_iter=20`, `reg_param=0.05`, `max_train_users=15000`) from `config/pipeline.yaml`. |
 | Hybrid serving CLI & Live API | Uses `HybridRankingConfig.from_pipeline_config()` from `config/pipeline.yaml` (default `alpha=0.5`, `beta=0.2`, `gamma=0.3`, `output_top_k=20`) with global catalog PageRank bounds. |
-| Kubernetes tasks | [`config.py`](scripts/k8s/config.py) loads operational settings, synthesis/model/streaming parameters, 4-partition Kafka topology, and timeouts from `config/pipeline.yaml`. |
+| Kubernetes tasks | [`config.py`](scripts/k8s/config.py) loads operational settings, synthesis/model/streaming parameters, 4-partition Kafka topology, capacity reserves (`6` CPU / `8 GiB` RAM / `40 GiB` disk), and timeouts from `config/pipeline.yaml`. |
 
 Streaming defaults live in [`config/pipeline.yaml`](config/pipeline.yaml) (loaded by `Config.from_pipeline_config()`): 30-minute short counts within 120-minute
 windows, a five-minute slide, a ten-minute watermark, and a ten-second trigger.
@@ -120,8 +120,7 @@ Results are finalized-window rankings, not an open-window leaderboard.
 The default Hybrid CLI blends normalized ALS, PageRank, and Trend scores using `(alpha, beta, gamma)`. Missing-source
 and cold-user rules determine the effective blend and candidate set. See [Hybrid contracts](docs/module4-plan.md#module4c-spec).
 
-Kubernetes task-level receipt reuse follows `execution.resume_policy`;
-`enabled` and `strict` currently permit reuse, while `disabled` bypasses it.
+Kubernetes task-level receipt reuse follows `execution.resume_policy` (`enabled` or `disabled`).
 This does not provide automatic coordinator recovery or prove checkpoint
 compatibility. See [configuration and recovery limits](docs/progress.md#configuration-and-recovery-boundaries).
 

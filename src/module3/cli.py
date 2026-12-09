@@ -4,7 +4,7 @@ Mirrors module2.cli: run_id + summary.json + status + code_digest + Spark eventl
 Subcommands:
     validate                - Kafka + Mongo connectivity only, no streaming
     run                     - streaming query until Ctrl+C or --duration-seconds
-    late-demo               - run + guidance to start producer with --inject late
+    late-demo               - automated out-of-order late-arrival & dedup demonstration
     benchmark-throughput    - Proposal §15.4
     benchmark-partitions    - Proposal §15.5 (caller recreates topic per arm)
     all                     - validate + benchmark-throughput + benchmark-partitions
@@ -43,11 +43,8 @@ def main(argv=None):
             "all",
         ],
     )
-    parser.add_argument("--root", default=None)
     parser.add_argument("--master", default=None)
     parser.add_argument("--shuffle-partitions", type=int, default=None)
-    parser.add_argument("--repetitions", type=int, default=None)
-    parser.add_argument("--warmups", type=int, default=None)
     parser.add_argument("--output", type=Path, default=Path("results/module3"))
     parser.add_argument("--run-id", help="Stable caller-supplied evidence identity for an isolated orchestration run")
 
@@ -55,28 +52,19 @@ def main(argv=None):
     parser.add_argument("--bootstrap-servers", default=None)
     parser.add_argument("--topic", default=None)
     parser.add_argument("--starting-offsets", default=None)
-    data_loss = parser.add_mutually_exclusive_group()
-    data_loss.add_argument(
-        "--fail-on-data-loss",
-        dest="fail_on_data_loss",
-        action="store_true",
-        help="Fail if requested Kafka offsets are unavailable (default)",
-    )
-    data_loss.add_argument(
+    parser.add_argument(
         "--allow-data-loss",
         dest="fail_on_data_loss",
         action="store_false",
+        default=None,
         help="Explicitly allow Spark to skip unavailable Kafka offsets",
     )
-    parser.set_defaults(fail_on_data_loss=None)
 
-    # Windows / watermark / weights
+    # Windows / watermark / trigger
     parser.add_argument("--window-short", default=None)
     parser.add_argument("--window-long", default=None)
     parser.add_argument("--slide", default=None)
     parser.add_argument("--watermark", default=None)
-    parser.add_argument("--weight-short", type=float, default=None)
-    parser.add_argument("--weight-long", type=float, default=None)
     parser.add_argument("--trigger-interval", default=None)
 
     # Mongo
@@ -95,20 +83,13 @@ def main(argv=None):
         default=None,
         help="Mongo TTL on updated_at (default 7 days; 0 explicitly disables retention)",
     )
-    bundle_publication = parser.add_mutually_exclusive_group()
-    bundle_publication.add_argument(
+    parser.add_argument(
         "--publish-trend-bundles",
         dest="publish_trend_bundles",
         action="store_true",
+        default=None,
         help="Also publish immutable finalized-window documents to MongoDB",
     )
-    bundle_publication.add_argument(
-        "--no-publish-trend-bundles",
-        dest="publish_trend_bundles",
-        action="store_false",
-        help="Disable optional finalized-window bundle publication",
-    )
-    parser.set_defaults(publish_trend_bundles=None)
 
     parser.add_argument(
         "--trend-source-namespace",
@@ -148,12 +129,6 @@ def main(argv=None):
         help="Maximum Kafka records processed per micro-batch trigger",
     )
     parser.add_argument(
-        "--state-store-provider",
-        choices=("rocksdb", "hdfs"),
-        default=None,
-        help="Spark Structured Streaming state store backend",
-    )
-    parser.add_argument(
         "--benchmark-events",
         type=int,
         default=500,
@@ -183,23 +158,17 @@ def main(argv=None):
             finite_number(rate, "benchmark-rates", minimum=0)
 
     config_options = {
-        "root": args.root,
         "master": args.master,
         "shuffle_partitions": args.shuffle_partitions,
-        "repetitions": args.repetitions,
-        "warmups": args.warmups,
         "bootstrap_servers": args.bootstrap_servers,
         "topic": args.topic,
         "starting_offsets": args.starting_offsets,
         "fail_on_data_loss": args.fail_on_data_loss,
         "max_offsets_per_trigger": args.max_offsets_per_trigger,
-        "state_store_provider": args.state_store_provider,
         "window_short": args.window_short,
         "window_long": args.window_long,
         "slide": args.slide,
         "watermark": args.watermark,
-        "weight_short": args.weight_short,
-        "weight_long": args.weight_long,
         "trigger_interval": args.trigger_interval,
         "mongodb_uri": args.mongodb_uri,
         "mongo_database": args.mongo_database,

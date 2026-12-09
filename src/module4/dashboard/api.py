@@ -7,7 +7,6 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import random
-import re
 from typing import Any, Callable, Literal
 import uuid
 
@@ -51,12 +50,7 @@ from .readers import (
     SnapshotNotFound,
     SnapshotNotReady,
     TrendSnapshotIndexUnavailable,
-    ALSModelNotFound,
-    ALSModelNotReady,
-    ALSSnapshotChanged,
-    InvalidALSSnapshot,
     catalog_name_lookup,
-    read_als_snapshot,
     read_cluster_status,
     read_control_room_catalog,
     read_graph_neighbors,
@@ -68,7 +62,6 @@ from .readers import (
 from .schemas import (
     ErrorEnvelope,
     AlsEvaluationResponse,
-    ALSRecommendationResponse,
     BatchDepartmentsResponse,
     BatchProductsResponse,
     ClusterStatusResponse,
@@ -90,18 +83,9 @@ from .schemas import (
 )
 
 
-def _request_id(request: Request) -> str:
-    try:
-        current = request.state.request_id
-    except AttributeError:
-        current = uuid.uuid4().hex
-        request.state.request_id = current
-    return current
-
-
 def _error(request: Request, status: int, code: str, message: str) -> JSONResponse:
     envelope = ErrorEnvelope(
-        error={"code": code, "message": message, "request_id": _request_id(request)}
+        error={"code": code, "message": message, "request_id": uuid.uuid4().hex}
     )
     return JSONResponse(status_code=status, content=envelope.model_dump(mode="json"))
 
@@ -193,10 +177,6 @@ def create_app(
         (SnapshotChanged, 409, "snapshot_changed", "The snapshot changed during the read; retry the request."),
         (InvalidSnapshot, 502, "invalid_snapshot", "The stored recommendation snapshot failed validation."),
         (DatabaseReadFailure, 503, "service_unavailable", "The data service is temporarily unavailable."),
-        (ALSModelNotFound, 404, "als_model_not_found", "The requested ALS model is not the active published model."),
-        (ALSModelNotReady, 503, "als_model_not_ready", "The active ALS publication is not ready."),
-        (ALSSnapshotChanged, 409, "snapshot_changed", "The active model changed during the read; retry the request."),
-        (InvalidALSSnapshot, 502, "invalid_source_document", "The stored ALS snapshot failed validation."),
         (BatchDatabaseFailure, 503, "service_unavailable", "The data service is temporarily unavailable."),
         (BatchIndexUnavailable, 503, "batch_index_unavailable", "A required product ranking index is not provisioned."),
         (InvalidBatchDocument, 502, "invalid_source_document", "The Module 2 metric snapshot failed validation."),
@@ -241,43 +221,6 @@ def create_app(
     ) -> dict[str, Any]:
         settings: ApiConfig = request.app.state.api_config
         result = read_hybrid_snapshot(request.app.state.database, user_id, max_time_ms=settings.max_time_ms)
-        result["observed_at"] = datetime.now(timezone.utc)
-        return result
-
-    @app.get(
-        "/api/v1/als/recommendations/{user_id}",
-        response_model=ALSRecommendationResponse,
-        responses={
-            404: {"model": ErrorEnvelope},
-            409: {"model": ErrorEnvelope},
-            422: {"model": ErrorEnvelope},
-            502: {"model": ErrorEnvelope},
-            503: {"model": ErrorEnvelope},
-        },
-        tags=["recommendations"],
-    )
-    def als_recommendations(
-        request: Request,
-        user_id: int = ApiPath(..., gt=0, le=9_223_372_036_854_775_807),
-        model_version: str | None = Query(None, min_length=1, max_length=80),
-        limit: int = Query(20, ge=1, le=20),
-    ) -> dict[str, Any]:
-        """Return the active version's stored ALS rows; never compute or publish."""
-        settings: ApiConfig = request.app.state.api_config
-        if model_version is not None and (
-            not model_version.strip()
-            or model_version != model_version.strip()
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", model_version)
-            or ".." in model_version
-        ):
-            return _error(request, 422, "invalid_model_version", "model_version has an invalid format.")
-        result = read_als_snapshot(
-            request.app.state.database,
-            user_id,
-            model_version=model_version,
-            limit=limit,
-            max_time_ms=settings.max_time_ms,
-        )
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
@@ -545,10 +488,17 @@ def create_app(
                     projection={"_id": 0, "product_id": 1, "aisle_id": 1, "department_id": 1},
                     max_time_ms=2_000,
                 )
+                if fdoc is None:
+                    return _error(
+                        request,
+                        404,
+                        "product_not_found",
+                        "Requested focus product was not found in the active graph catalog.",
+                    )
                 focus_tuple = (
                     focus_product_id,
-                    int((fdoc or {}).get("aisle_id") or 24),
-                    int((fdoc or {}).get("department_id") or 4),
+                    int(fdoc.get("aisle_id") or 24),
+                    int(fdoc.get("department_id") or 4),
                 )
         except Exception as exc:
             raise DatabaseReadFailure("failed to query product catalog for scenario dispatch") from exc
@@ -559,6 +509,14 @@ def create_app(
                 "catalog_not_ready",
                 "Product catalog is not published yet for live scenario dispatch.",
             )
+        cohort_users = [int(d["user_id"]) for d in user_docs if d.get("user_id") is not None]
+        if not cohort_users:
+            return _error(
+                request,
+                503,
+                "catalog_not_ready",
+                "User recommendation index is not published yet for live scenario dispatch.",
+            )
         catalog = [
             (
                 int(d["product_id"]),
@@ -568,7 +526,6 @@ def create_app(
             for d in top_docs
         ]
         weights = [max(0.05, float(d.get("pagerank") or 0.1)) for d in top_docs]
-        cohort_users = [int(d["user_id"]) for d in user_docs if d.get("user_id") is not None] or list(range(1000, 1250))
 
         # True wall-clock event times (<= now_utc): 75% land in the just-closing window
         # [now - 45s .. now - 31s], while 25% stamp at now_utc to advance Spark's 30s
@@ -580,7 +537,7 @@ def create_app(
         events: list[dict[str, Any]] = []
         batch_tag = uuid.uuid4().hex[:8]
         if scenario == "feed_replay":
-            feed_path = (settings.application_root or Path("/workspace")) / "data" / "synthesized" / "latest" / "events.parquet"
+            feed_path = settings.application_root / "data" / "synthesized" / "latest" / "events.parquet"
             if not feed_path.is_file():
                 return _error(
                     request,

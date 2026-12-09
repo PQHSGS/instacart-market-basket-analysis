@@ -34,7 +34,6 @@ class Config:
     graph_min_edge_weight: int = 2
     graph_reset_probability: float = 0.15
     graph_max_iter: int = 10
-    graph_top_products: int | None = None
     executor_memory: str = "1792m"
     executor_cores: int = 2
     total_cores: int = 4
@@ -61,10 +60,6 @@ class Config:
         reset_probability = finite_number(self.graph_reset_probability, "graph_reset_probability")
         if not 0.0 < reset_probability < 1.0:
             raise ValueError("graph_reset_probability must be between 0 and 1")
-        if self.graph_top_products is not None:
-            positive_int(self.graph_top_products, "graph_top_products")
-            if self.graph_top_products < 2:
-                raise ValueError("graph_top_products must be at least two")
         if not isinstance(self.executor_memory, str) or not re.fullmatch(r"[1-9][0-9]*[mgMG]", self.executor_memory):
             raise ValueError("executor_memory must be an explicit positive Spark memory size")
         if not isinstance(self.driver_memory, str) or not re.fullmatch(r"[1-9][0-9]*[mgMG]", self.driver_memory):
@@ -90,10 +85,6 @@ class Config:
 
     def model_path(self, model_version: str) -> str:
         return self.root.rstrip("/") + "/models/als/" + model_version
-
-    def features(self) -> str:
-        """Return the optional Module 2 user-feature handoff path."""
-        return self.root.rstrip("/") + "/features/user_features"
 
     @classmethod
     def from_pipeline_config(cls, path: Path | None = None, **overrides):
@@ -132,7 +123,6 @@ class Config:
             ("seed", "MODULE4_SEED", cls.seed), ("recommendation_k", "MODULE4_RECOMMENDATION_K", cls.recommendation_k),
             ("graph_min_edge_weight", "MODULE4_GRAPH_MIN_EDGE_WEIGHT", cls.graph_min_edge_weight),
             ("graph_max_iter", "MODULE4_GRAPH_MAX_ITER", cls.graph_max_iter),
-            ("graph_top_products", "MODULE4_GRAPH_TOP_PRODUCTS", cls.graph_top_products),
             ("executor_cores", "MODULE4_EXECUTOR_CORES", cls.executor_cores),
             ("total_cores", "MODULE4_TOTAL_CORES", cls.total_cores), ("als_blocks", "MODULE4_ALS_BLOCKS", cls.als_blocks),
         ):

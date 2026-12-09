@@ -61,26 +61,16 @@ class DeltaSampler:
     def exponential(cls, mean_s: float, lo_s: float, hi_s: float) -> "DeltaSampler":
         return cls("exponential", mean_s, lo_s, hi_s)
 
-    @classmethod
-    def uniform(cls, lo_s: float, hi_s: float) -> "DeltaSampler":
-        return cls("uniform", None, lo_s, hi_s)
-
     def validate(self) -> None:
         """Reject unsupported distributions or invalid distribution parameters."""
-        if self.kind == "exponential":
-            if self.mean_s is None or not (5.0 <= self.mean_s <= 300.0):
-                raise ValueError(f"exponential mean out of range: {self.mean_s}")
-            if self.lo_s <= 0 or self.hi_s < self.lo_s:
-                raise ValueError(
-                    f"exponential bounds must satisfy 0 < lo <= hi: {self.lo_s}, {self.hi_s}"
-                )
-        elif self.kind == "uniform":
-            if self.lo_s <= 0 or self.hi_s <= self.lo_s:
-                raise ValueError(
-                    f"uniform bounds must satisfy 0 < lo < hi: {self.lo_s}, {self.hi_s}"
-                )
-        else:
+        if self.kind != "exponential":
             raise ValueError(f"unknown delta kind: {self.kind!r}")
+        if self.mean_s is None or not (5.0 <= self.mean_s <= 300.0):
+            raise ValueError(f"exponential mean out of range: {self.mean_s}")
+        if self.lo_s <= 0 or self.hi_s < self.lo_s:
+            raise ValueError(
+                f"exponential bounds must satisfy 0 < lo <= hi: {self.lo_s}, {self.hi_s}"
+            )
 
     def to_dict(self) -> dict:
         """Return the distribution parameters recorded in feed manifests."""
@@ -177,14 +167,13 @@ class SyntheticConfig:
         )
         if scenario is None and isinstance(delta_cfg, dict):
             kind = str(delta_cfg["kind"])
-            if kind == "uniform":
-                delta = DeltaSampler.uniform(float(delta_cfg["lo_s"]), float(delta_cfg["hi_s"]))
-            else:
-                delta = DeltaSampler.exponential(
-                    float(delta_cfg["mean_s"]),
-                    float(delta_cfg["lo_s"]),
-                    float(delta_cfg["hi_s"]),
-                )
+            if kind != "exponential":
+                raise ValueError(f"unknown delta kind: {kind!r}")
+            delta = DeltaSampler.exponential(
+                float(delta_cfg["mean_s"]),
+                float(delta_cfg["lo_s"]),
+                float(delta_cfg["hi_s"]),
+            )
             config = cls(
                 seed=config.seed,
                 scatter_window_weeks=config.scatter_window_weeks,
@@ -211,33 +200,8 @@ SCENARIOS: dict[str, dict] = {
         delta=DeltaSampler.exponential(30.0, 5.0, 120.0),
         time_mode="uniform",
     ),
-    "mobile-fast": dict(
-        delta=DeltaSampler.exponential(20.0, 3.0, 90.0),
-        time_mode="uniform",
-    ),
-    "desktop-browse": dict(
-        delta=DeltaSampler.exponential(40.0, 10.0, 240.0),
-        time_mode="uniform",
-    ),
-    "uniform": dict(
-        delta=DeltaSampler.uniform(15.0, 50.0),
-        time_mode="uniform",
-    ),
     "deterministic": dict(
         delta=DeltaSampler.exponential(30.0, 5.0, 120.0),
         time_mode="hash",
     ),
 }
-
-
-def preset_summary() -> str:
-    """Describe presets in their declared order for the generator CLI."""
-    lines = []
-    for name, scenario in SCENARIOS.items():
-        delta = scenario["delta"]
-        if delta.kind == "exponential":
-            params = f"Exp(mean={delta.mean_s}s, clip=[{delta.lo_s}, {delta.hi_s}]s)"
-        else:
-            params = f"U([{delta.lo_s}, {delta.hi_s}]s)"
-        lines.append(f"  {name:<16s} {delta.kind:<12s} {params:<42s} time={scenario['time_mode']}")
-    return "\n".join(lines)

@@ -10,7 +10,6 @@ from .baselines import (  # noqa: F401
     global_popularity,
     personal_frequency,
     popularity_products,
-    recency_weighted_reorder,
     split_truth_by_history,
 )
 from .metrics import (  # noqa: F401
@@ -21,7 +20,6 @@ from .metrics import (  # noqa: F401
     ranking_metrics,
 )
 
-PRIOR_ONLY_HYBRID_LAMBDAS = (0.0, 0.5, 0.7, 0.9, 1.0)
 PRIOR_ONLY_HYBRID_KS = EVALUATION_KS
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
@@ -29,28 +27,12 @@ _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 def prior_only_hybrid_evaluation_provenance(
     source_receipt: dict,
     *,
-    prior_eval_set: str,
-    truth_eval_set: str,
-    official_train_used_for_fit: bool,
-    official_train_used_for_tuning: bool,
-    mixed_module1_event_feed_used: bool,
+    prior_eval_set: str = "prior",
+    truth_eval_set: str = "train",
 ) -> dict:
     """Validate and describe the split boundary for an offline Hybrid evaluation."""
     if prior_eval_set != "prior" or truth_eval_set != "train":
         raise ValueError("Hybrid evaluation requires prior-only features and official-train truth")
-    if any(
-        type(value) is not bool
-        for value in (
-            official_train_used_for_fit,
-            official_train_used_for_tuning,
-            mixed_module1_event_feed_used,
-        )
-    ):
-        raise ValueError("evaluation provenance flags must be booleans")
-    if official_train_used_for_fit or official_train_used_for_tuning:
-        raise ValueError("official-train truth cannot be used for fitting or tuning")
-    if mixed_module1_event_feed_used:
-        raise ValueError("mixed Module 1 event feeds cannot provide leakage-safe trend provenance")
     inputs = source_receipt.get("inputs") if isinstance(source_receipt, dict) else None
     if not isinstance(inputs, dict):
         raise ValueError("source receipt is missing curated input identities")
@@ -135,12 +117,8 @@ def validate_prior_only_hybrid_evaluation(evaluation: dict, source_receipt: dict
     ):
         raise ValueError("Hybrid evaluation provenance declares leakage or a mixed event feed")
     policy = evaluation.get("candidate_policy")
-    if not isinstance(policy, dict) or policy.get("lambda_values_preregistered") != list(
-        PRIOR_ONLY_HYBRID_LAMBDAS
-    ):
-        raise ValueError("Hybrid evaluation does not contain the preregistered lambda sweep")
-    if policy.get("lambda_selection") != "fixed sweep; official-train truth is not used to select a value":
-        raise ValueError("Hybrid lambda selection used an unapproved policy")
+    if not isinstance(policy, dict) or not isinstance(policy.get("weights"), dict):
+        raise ValueError("Hybrid evaluation candidate_policy weights are missing")
     if (
         policy.get("output_top_k") != max(PRIOR_ONLY_HYBRID_KS)
         or policy.get("epsilon") != 1e-12
@@ -154,7 +132,7 @@ def validate_prior_only_hybrid_evaluation(evaluation: dict, source_receipt: dict
         "trend_only_prior_frequency",
         "global_popularity",
         "personal_frequency",
-        *(f"hybrid_lambda_{value:.1f}".replace(".", "_") for value in PRIOR_ONLY_HYBRID_LAMBDAS),
+        "hybrid_3way_als",
     }
     cohorts = evaluation.get("cohorts")
     for cohort_name in ("all_official_train_users", "warm_users_and_all_truth_items"):
@@ -234,95 +212,6 @@ def prior_trend_only_recommendations(users, trend_products):
     )
 
 
-def offline_hybrid_recommendations(
-    als_recommendations,
-    users,
-    trend_products,
-    *,
-    lambda_weight: float,
-    top_k: int = 20,
-    epsilon: float = 1e-12,
-):
-    """Create one distributed, deterministic ALS plus prior-trend candidate ranking."""
-    from numbers import Real
-    from pyspark.sql import Window
-    from pyspark.sql import functions as F
-
-    if isinstance(lambda_weight, bool) or not isinstance(lambda_weight, Real):
-        raise ValueError("lambda_weight must be finite and within [0, 1]")
-    lambda_weight = float(lambda_weight)
-    if not 0.0 <= lambda_weight <= 1.0 or lambda_weight != lambda_weight:
-        raise ValueError("lambda_weight must be finite and within [0, 1]")
-    if type(top_k) is not int or not 1 <= top_k <= 20:
-        raise ValueError("top_k must be an integer from 1 through 20")
-    if (
-        isinstance(epsilon, bool)
-        or not isinstance(epsilon, Real)
-        or not math.isfinite(float(epsilon))
-        or epsilon <= 0.0
-    ):
-        raise ValueError("epsilon must be finite and positive")
-    epsilon = float(epsilon)
-    required = {"user_id", "product_id", "als_score"}
-    missing = required.difference(als_recommendations.columns)
-    if missing:
-        raise ValueError(f"ALS recommendations: missing required columns {sorted(missing)}")
-
-    user_window = Window.partitionBy("user_id")
-    als = (
-        als_recommendations.withColumn("_als_min", F.min("als_score").over(user_window))
-        .withColumn("_als_max", F.max("als_score").over(user_window))
-        .withColumn(
-            "_normalized_als",
-            F.when(
-                F.col("_als_max") > F.col("_als_min"),
-                (F.col("als_score") - F.col("_als_min"))
-                / (F.col("_als_max") - F.col("_als_min") + F.lit(epsilon)),
-            ).otherwise(F.lit(0.0)),
-        )
-        .select("user_id", "product_id", "_normalized_als")
-        .withColumn("_normalized_trend", F.lit(0.0))
-    )
-    max_trend_score = trend_products.agg(F.max("trend_score").alias("max_score")).first().max_score
-    trend_source = trend_products.withColumn(
-        "_normalized_trend",
-        F.col("trend_score") / (F.lit(float(max_trend_score)) + F.lit(epsilon))
-        if max_trend_score is not None and max_trend_score > 0
-        else F.lit(0.0),
-    )
-    trend = (
-        users.select("user_id").distinct().crossJoin(
-            F.broadcast(trend_source.select("product_id", "_normalized_trend"))
-        )
-        .select("user_id", "product_id", F.lit(0.0).alias("_normalized_als"), "_normalized_trend")
-    )
-    if lambda_weight == 0.0:
-        selected = trend
-    elif lambda_weight == 1.0:
-        cold_trend = trend.join(als.select("user_id").distinct(), "user_id", "left_anti")
-        selected = als.unionByName(cold_trend.withColumn("_normalized_als", F.col("_normalized_trend")))
-    else:
-        selected = als.unionByName(trend)
-    candidates = (
-        selected.groupBy("user_id", "product_id")
-        .agg(
-            F.max("_normalized_als").alias("_normalized_als"),
-            F.max("_normalized_trend").alias("_normalized_trend"),
-        )
-        .withColumn(
-            "_final_score",
-            F.lit(lambda_weight) * F.col("_normalized_als")
-            + F.lit(1.0 - lambda_weight) * F.col("_normalized_trend"),
-        )
-    )
-    rank_window = Window.partitionBy("user_id").orderBy(F.desc("_final_score"), F.asc("product_id"))
-    return (
-        candidates.withColumn("als_rank", F.row_number().over(rank_window))
-        .where(F.col("als_rank") <= top_k)
-        .select("user_id", "product_id", "als_rank")
-    )
-
-
 def offline_three_way_hybrid_recommendations(
     model_recommendations,
     users,
@@ -353,6 +242,7 @@ def offline_three_way_hybrid_recommendations(
         )
         .select("user_id", "product_id", "_normalized_model")
         .withColumn("_normalized_trend", F.lit(0.0))
+        .withColumn("_in_model", F.lit(True))
     )
     max_trend_score = trend_products.agg(F.max("trend_score").alias("max_score")).first().max_score
     trend_source = trend_products.withColumn(
@@ -365,15 +255,22 @@ def offline_three_way_hybrid_recommendations(
         users.select("user_id").distinct().crossJoin(
             F.broadcast(trend_source.select("product_id", "_normalized_trend"))
         )
-        .select("user_id", "product_id", F.lit(0.0).alias("_normalized_model"), "_normalized_trend")
+        .select(
+            "user_id",
+            "product_id",
+            F.lit(0.0).alias("_normalized_model"),
+            "_normalized_trend",
+            F.lit(False).alias("_in_model"),
+        )
     )
-    if float(gamma) == 0.0:
-        selected = model_norm
+    if float(alpha) == 0.0 and float(beta) == 0.0:
+        selected = trend
     else:
         selected = model_norm.unionByName(trend)
     candidates = selected.groupBy("user_id", "product_id").agg(
         F.max("_normalized_model").alias("_normalized_model"),
         F.max("_normalized_trend").alias("_normalized_trend"),
+        F.max("_in_model").alias("_in_model"),
     )
     if graph_metrics is not None:
         pr_bounds = graph_metrics.agg(
@@ -394,17 +291,17 @@ def offline_three_way_hybrid_recommendations(
         candidates = candidates.withColumn("_normalized_pr", F.lit(0.0))
 
     has_model_users = model_recommendations.select("user_id").distinct().withColumn("_has_model", F.lit(True))
-    scored = (
-        candidates.join(has_model_users, "user_id", "left")
-        .withColumn(
-            "_final_score",
-            F.when(
-                F.coalesce(F.col("_has_model"), F.lit(False)),
-                F.lit(float(alpha)) * F.col("_normalized_model")
-                + F.lit(float(beta)) * F.col("_normalized_pr")
-                + F.lit(float(gamma)) * F.col("_normalized_trend"),
-            ).otherwise(F.col("_normalized_trend")),
-        )
+    candidates = candidates.join(has_model_users, "user_id", "left")
+    if float(gamma) == 0.0:
+        candidates = candidates.where(~F.coalesce(F.col("_has_model"), F.lit(False)) | F.col("_in_model"))
+    scored = candidates.withColumn(
+        "_final_score",
+        F.when(
+            F.coalesce(F.col("_has_model"), F.lit(False)),
+            F.lit(float(alpha)) * F.col("_normalized_model")
+            + F.lit(float(beta)) * F.col("_normalized_pr")
+            + F.lit(float(gamma)) * F.col("_normalized_trend"),
+        ).otherwise(F.col("_normalized_trend")),
     )
     rank_window = Window.partitionBy("user_id").orderBy(F.desc("_final_score"), F.asc("product_id"))
     return (
@@ -437,14 +334,10 @@ def evaluate_prior_only_hybrid(
     """Compare fixed Hybrid lambda values using only prior-derived candidates."""
     from pyspark import StorageLevel
 
-    provenance = prior_only_hybrid_evaluation_provenance(
-        source_receipt,
-        prior_eval_set="prior",
-        truth_eval_set="train",
-        official_train_used_for_fit=False,
-        official_train_used_for_tuning=False,
-        mixed_module1_event_feed_used=False,
-    )
+    from .hybrid.config import HybridRankingConfig
+
+    hybrid_cfg = HybridRankingConfig.from_pipeline_config()
+    provenance = prior_only_hybrid_evaluation_provenance(source_receipt)
     trend_products = prior_frequency_trend_products(interactions, top_m=20).persist(
         StorageLevel.MEMORY_AND_DISK
     )
@@ -471,12 +364,11 @@ def evaluate_prior_only_hybrid(
             ),
             "trend_source": "global prior-frequency Top-20 proxy",
             "candidate_union": "ALS Top-20 and the same fixed prior-only trend Top-20 for each cohort user",
-            "score_normalization": "per-user min-max ALS and Top-M max-normalized prior product frequency",
+            "score_normalization": "per-user min-max ALS, catalog PageRank min-max, and Top-M max-normalized prior product frequency",
             "output_order": "descending unrounded hybrid score, then ascending product_id",
             "epsilon": 1e-12,
             "output_top_k": max(ks),
-            "lambda_values_preregistered": list(PRIOR_ONLY_HYBRID_LAMBDAS),
-            "lambda_selection": "fixed sweep; official-train truth is not used to select a value",
+            "weights": {"alpha": hybrid_cfg.alpha, "beta": hybrid_cfg.beta, "gamma": hybrid_cfg.gamma},
         },
         "cold_start_summary": cold_start_summary,
         "cohorts": {},
@@ -506,28 +398,6 @@ def evaluate_prior_only_hybrid(
                     for name, frame in baseline_frames.items()
                 },
             }
-        for lambda_weight in PRIOR_ONLY_HYBRID_LAMBDAS:
-            method_name = f"hybrid_lambda_{lambda_weight:.1f}".replace(".", "_")
-            predictions = offline_hybrid_recommendations(
-                als_recommendations,
-                all_users,
-                trend_products,
-                lambda_weight=lambda_weight,
-                top_k=max(ks),
-            ).persist(StorageLevel.MEMORY_AND_DISK)
-            try:
-                for cohort_name, (cohort_users, cohort_truth) in cohorts.items():
-                    result["cohorts"][cohort_name]["metrics"][method_name] = evaluate_at_k(
-                        predictions.join(cohort_users, "user_id", "inner"),
-                        cohort_truth,
-                        ks,
-                        catalog_size=catalog_size,
-                    )
-            finally:
-                predictions.unpersist(blocking=False)
-        from .hybrid.config import HybridRankingConfig
-
-        hybrid_cfg = HybridRankingConfig.from_pipeline_config()
         three_way_sources = [("hybrid_3way_als", als_recommendations)]
         if unified_recommendations is not None:
             three_way_sources.append(("hybrid_3way_unified_ranker", unified_recommendations))

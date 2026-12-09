@@ -28,7 +28,7 @@ class HybridRankingConfig:
     beta: float = 0.2
     gamma: float = 0.3
     epsilon: float = 1e-12
-    algorithm_version: str = "hybrid-v1"
+    algorithm_version: str = "hybrid"
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -53,7 +53,15 @@ class HybridRankingConfig:
         nonempty_str(self.algorithm_version, "algorithm_version")
 
     @classmethod
-    def from_pipeline_config(cls, path: Any = None, **overrides: Any) -> "HybridRankingConfig":
+    def from_pipeline_config(
+        cls,
+        path: Any = None,
+        *,
+        alpha: float | None = None,
+        beta: float | None = None,
+        gamma: float | None = None,
+        output_top_k: int | None = None,
+    ) -> "HybridRankingConfig":
         cfg_path = Path(path) if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
         hybrid_cfg = config_section(read_yaml_mapping(cfg_path), "models", "hybrid")
         allowed = {"alpha", "beta", "gamma", "output_top_k"}
@@ -61,17 +69,23 @@ class HybridRankingConfig:
             raise ValueError("models.hybrid contains unsupported settings")
         defaults = cls()
         values = {
-            "alpha": finite_number(hybrid_cfg.get("alpha", defaults.alpha), "models.hybrid.alpha"),
-            "beta": finite_number(hybrid_cfg.get("beta", defaults.beta), "models.hybrid.beta"),
-            "gamma": finite_number(hybrid_cfg.get("gamma", defaults.gamma), "models.hybrid.gamma"),
+            "alpha": finite_number(
+                alpha if alpha is not None else hybrid_cfg.get("alpha", defaults.alpha),
+                "models.hybrid.alpha",
+            ),
+            "beta": finite_number(
+                beta if beta is not None else hybrid_cfg.get("beta", defaults.beta),
+                "models.hybrid.beta",
+            ),
+            "gamma": finite_number(
+                gamma if gamma is not None else hybrid_cfg.get("gamma", defaults.gamma),
+                "models.hybrid.gamma",
+            ),
             "output_top_k": positive_int(
-                hybrid_cfg.get("output_top_k", defaults.output_top_k),
+                output_top_k if output_top_k is not None else hybrid_cfg.get("output_top_k", defaults.output_top_k),
                 "models.hybrid.output_top_k",
             ),
         }
-        for key, value in overrides.items():
-            if value is not None:
-                values[key] = value
         return cls(**values)
 
 
