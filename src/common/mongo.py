@@ -11,16 +11,17 @@ from typing import Any
 def mongo_client(
     uri: str,
     *,
-    timeout_ms: int | None = 10_000,
+    timeout_ms: int = 10_000,
     server_selection_timeout_ms: int = 10_000,
 ) -> Iterator[Any]:
     """Open a bounded-timeout MongoClient and close it cleanly on exit."""
     import pymongo
 
-    kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": server_selection_timeout_ms}
-    if timeout_ms is not None:
-        kwargs["timeoutMS"] = timeout_ms
-    client = pymongo.MongoClient(uri, **kwargs)
+    client = pymongo.MongoClient(
+        uri,
+        timeoutMS=timeout_ms,
+        serverSelectionTimeoutMS=server_selection_timeout_ms,
+    )
     try:
         yield client
     finally:
