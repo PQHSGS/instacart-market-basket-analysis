@@ -102,7 +102,11 @@ def prepare_orders(orders: pd.DataFrame, config: SyntheticConfig) -> pd.DataFram
     """Compute per-order absolute base timestamp: synthetic date + hour + minute + second."""
     stream = orders[orders["eval_set"].isin(["prior", "train"])].copy()
     if config.limit_users:
-        retained_users = np.sort(stream["user_id"].unique())[: config.limit_users]
+        rng = np.random.default_rng(config.seed)
+        unique_users = np.sort(stream["user_id"].unique())
+        retained_users = np.sort(
+            rng.choice(unique_users, size=min(config.limit_users, len(unique_users)), replace=False)
+        )
         stream = stream[stream["user_id"].isin(retained_users)]
     stream = stream.sort_values(["user_id", "order_number"]).reset_index(drop=True)
 
@@ -329,7 +333,10 @@ def main(argv: list[str] | None = None) -> int:
     del orders
     user_ids = np.unique(np.sort(scope["user_id"].to_numpy()))
     if config.limit_users:
-        user_ids = user_ids[: config.limit_users]
+        rng = np.random.default_rng(config.seed)
+        user_ids = np.sort(
+            rng.choice(user_ids, size=min(config.limit_users, len(user_ids)), replace=False)
+        )
         scope = scope[scope["user_id"].isin(user_ids)].copy()
 
     # Pre-partition orders and order_products once by user batch index, then

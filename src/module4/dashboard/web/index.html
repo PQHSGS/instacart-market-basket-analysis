@@ -55,7 +55,7 @@
         <div class="kpi-card">
           <span class="kpi-label">Distributed Stage Stability</span>
           <strong id="kpi-stability" class="kpi-value">—</strong>
-          <span id="kpi-stability-sub" class="kpi-sub">Spark tasks with DISK_ONLY spill</span>
+          <span id="kpi-stability-sub" class="kpi-sub">HDFS Parquet staging &amp; memory-disk spill</span>
         </div>
       </div>
 
@@ -70,7 +70,7 @@
           </div>
           <div id="pipeline-flow-box" class="pipeline-steps"></div>
           <hr class="sep" />
-          <h3 class="subhead" id="catalyst-table-heading">Spark Plan Benchmarks (Wall Time, Bytes Read &amp; Shuffle)</h3>
+          <h3 class="subhead" id="catalyst-table-heading">Spark Plan Benchmarks (Bytes Read, Shuffle Read &amp; Wall Time)</h3>
           <div id="catalyst-table-wrap" class="table-wrap"></div>
           <hr class="sep" />
           <h3 class="subhead" id="spark-stages-heading">Distributed Spark Job Execution Telemetry</h3>
@@ -112,6 +112,9 @@
           <label>Namespace
             <select id="stream-namespace"></select>
           </label>
+          <button type="button" class="btn btn-primary stream-trigger" data-scenario="feed_replay" data-count="600">
+            Replay Real Feed (600 · ~5% late/dup/poison)
+          </button>
           <button type="button" class="btn btn-primary stream-trigger" data-scenario="peak_hour_rush" data-count="1200">
             Trigger Peak-Hour Rush Wave (1,200)
           </button>

@@ -39,7 +39,7 @@ def load_timeouts_config(path: Path | str | None = None) -> dict[str, Any]:
         (
             config_section(loaded, "models", "ranker"),
             "models.ranker",
-            "max_iter max_depth step_size max_train_users history_candidate_k als_candidate_k "
+            "max_iter reg_param max_train_users history_candidate_k als_candidate_k "
             "graph_candidate_k graph_anchor_items graph_neighbors_per_item",
         ),
         (

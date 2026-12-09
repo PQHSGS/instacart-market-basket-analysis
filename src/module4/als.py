@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..common.runtime import finite_number, positive_int
-from ..common.spark import materialize_disk
+from ..common.spark import stage_parquet
 
 @dataclass(frozen=True)
 class ALSParams:
@@ -117,7 +117,7 @@ def fit_model(
         prepared
         .repartition(blocks, "user_id")
         .sortWithinPartitions("user_id", "product_id")
-        .persist(StorageLevel.DISK_ONLY)
+        .persist(StorageLevel.MEMORY_AND_DISK)
     )
     try:
         training.count()
@@ -166,11 +166,10 @@ def model_summary(model, params: ALSParams, seed: int, input_frame=None, blocks:
 
 
 def recommend_top_k(model, users, k: int = 20):
-    """Return materialized Top-K rows, expanding exact boundary ties as needed.
+    """Return Parquet-staged Top-K rows, expanding exact boundary ties as needed.
 
-    The caller owns the returned DISK_ONLY cache and must unpersist it. Temporary
-    candidate caches prevent repeating the full factor cross join for the tie
-    check and are released before returning, including on failure.
+    Temporary candidate caches prevent repeating the full factor cross join for the
+    tie check and are released before returning, including on failure.
     """
     from pyspark import StorageLevel
     from pyspark.sql import functions as F
@@ -215,7 +214,7 @@ def recommend_top_k(model, users, k: int = 20):
     cached = []
 
     def retain(frame):
-        cached.append(frame.persist(StorageLevel.DISK_ONLY))
+        cached.append(frame.persist(StorageLevel.MEMORY_AND_DISK))
         return frame
 
     try:
@@ -262,10 +261,11 @@ def _materialize_top_k(fetch, requested, available_items, k, retain):
     ranking = Window.partitionBy("user_id").orderBy(
         F.desc("als_score"), F.asc("product_id")
     )
-    result = materialize_disk(
+    result = stage_parquet(
         candidates.withColumn("als_rank", F.row_number().over(ranking))
         .select("user_id", "product_id", "als_score", "als_rank")
-        .where(F.col("als_rank") <= k)
+        .where(F.col("als_rank") <= k),
+        "als_top_k",
     )
     return result
 

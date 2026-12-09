@@ -409,7 +409,7 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
                 "als_component": 0.72,
                 "graph_component": 0.44,
                 "global_component": 0.51,
-                "ranker_model": "unified_gbt_v1",
+                "ranker_model": "unified_logreg_v1",
             }
         ],
         products=[
@@ -439,15 +439,17 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
 
         hybrid = client.get("/api/v1/hybrid/serve/71")
         assert hybrid.status_code == 200
-        assert hybrid.json()["items"][0]["ranker_model"] == "unified_gbt_v1"
+        assert hybrid.json()["items"][0]["ranker_model"] == "unified_logreg_v1"
 
-        trig = client.post("/api/v1/stream/trigger", json={"scenario": "peak_hour_rush", "count": 100})
+        trig = client.post("/api/v1/stream/trigger", json={"scenario": "feed_replay", "count": 100})
         assert trig.status_code == 503
         assert trig.json()["error"]["code"] == "streaming_trigger_disabled"
 
         bench_get = client.get("/api/v1/benchmark/parallel")
         assert bench_get.status_code == 200
         assert bench_get.json()["memory_limit_mib"] == 2048
+        assert "driver_rss_mib" in bench_get.json()["spark"]
+        assert "executor_rss_mib" in bench_get.json()["spark"]
 
         cluster = client.get("/api/v1/cluster/status")
         assert cluster.status_code == 200
@@ -525,9 +527,9 @@ def test_hybrid_serve_matches_canonical_ranker_and_reranks_from_trend_snapshot()
     )
     db = ALSDatabase(
         recommendations=[
-            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
-            {"user_id": 71, "product_id": 503, "als_rank": 2, "als_score": 0.45, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
-            {"user_id": 71, "product_id": 502, "als_rank": 3, "als_score": 0.15, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_gbt_v1"},
+            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.95, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg_v1"},
+            {"user_id": 71, "product_id": 503, "als_rank": 2, "als_score": 0.45, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg_v1"},
+            {"user_id": 71, "product_id": 502, "als_rank": 3, "als_score": 0.15, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg_v1"},
         ],
         products=[
             {

@@ -1,4 +1,4 @@
-"""Unified Stage-1 + Stage-2 GBT ranker tests on bounded Spark fixtures."""
+"""Unified Stage-1 + Stage-2 Vectorized MLlib Ranker tests on bounded Spark fixtures."""
 
 # ruff: noqa: E402 -- imports intentionally follow the optional Spark guard.
 
@@ -22,7 +22,7 @@ def spark():
     runtime.stop()
 
 
-def test_unified_ranker_trains_gbt_on_prior_holdout_and_scores_with_attributions(spark):
+def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributions(spark):
     orders = []
     prior = []
     train = []
@@ -65,12 +65,13 @@ def test_unified_ranker_trains_gbt_on_prior_holdout_and_scores_with_attributions
             graph_metrics=gmetrics,
             config=Config(master="local[2]", shuffle_partitions=2, recommendation_k=5),
             evaluation_k=5,
-            ranker_config=RankerConfig(max_iter=4, max_depth=3),
+            ranker_config=RankerConfig(max_iter=10, reg_param=0.05),
+            full_interactions=interactions,
         )
         recs = out["recommendations"]
         summary = out["summary"]
         try:
-            assert summary["model_type"] == "unified_gbt_v1"
+            assert summary["model_type"] == "unified_logreg_v1"
             assert summary["holdout_positive_rows"] >= 2
             assert summary["holdout_roc_auc"] is not None
             assert set(summary["feature_importances"]) == {
@@ -80,7 +81,7 @@ def test_unified_ranker_trains_gbt_on_prior_holdout_and_scores_with_attributions
             }
             rows = recs.orderBy("user_id", "als_rank").collect()
             assert len(rows) == 8 * 5
-            assert all(row.ranker_model == "unified_gbt_v1" for row in rows)
+            assert all(row.ranker_model == "unified_logreg_v1" for row in rows)
             assert all(0.0 <= row.cadence_component <= 1.00001 for row in rows)
             assert all(0.0 <= row.als_component <= 1.00001 for row in rows)
             assert all(0.0 <= row.graph_component <= 1.00001 for row in rows)

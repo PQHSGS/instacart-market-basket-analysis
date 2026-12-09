@@ -6,7 +6,9 @@ from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
+import tempfile
 from typing import Any
+import uuid
 
 from .runtime import safe_error_text
 
@@ -137,10 +139,11 @@ def spark_conf_summary(spark: Any) -> dict[str, str]:
 
 
 def stop_spark_safely(spark: Any) -> str | None:
-    """Stop a SparkSession if present, returning a redacted error string on failure."""
+    """Clean staging artifacts and stop a SparkSession if present."""
     if spark is None:
         return None
     try:
+        cleanup_staging(spark)
         spark.stop()
         return None
     except Exception as exc:
@@ -196,17 +199,43 @@ def hdfs_sha256(spark: Any, path: str) -> str:
         stream.close()
 
 
-def materialize_disk(df: Any):
-    """Materialize a DataFrame to DISK_ONLY and truncate its Catalyst lineage."""
-    from pyspark import StorageLevel
+def _resolve_staging_root(spark: Any, staging_root: str | None = None) -> str:
+    root = (staging_root or "").strip() or spark.conf.get("spark.it4931.staging_dir", "").strip()
+    if not root:
+        ckpt = spark.sparkContext.getCheckpointDir()
+        root = (
+            str(ckpt).strip()
+            if ckpt
+            else Path(tempfile.gettempdir(), f"it4931-stage-{spark.sparkContext.applicationId}").as_uri()
+        )
+        spark.conf.set("spark.it4931.staging_dir", root)
+    return root
 
-    detached = df.sparkSession.createDataFrame(df.rdd, df.schema).persist(StorageLevel.DISK_ONLY)
+
+def stage_parquet(df: Any, name: str = "stage", *, staging_root: str | None = None):
+    """Persist a DataFrame as Snappy Parquet on HDFS/staging and reload it to break Catalyst lineage."""
+    spark = df.sparkSession
+    root = _resolve_staging_root(spark, staging_root)
+    safe_name = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in (name or "stage"))
+    path = root.rstrip("/") + f"/{safe_name}_{uuid.uuid4().hex[:8]}"
+    df.write.mode("overwrite").parquet(path)
+    return spark.read.parquet(path)
+
+
+def cleanup_staging(spark: Any, staging_root: str | None = None) -> None:
+    """Remove run-scoped Parquet staging directories when stopping or finishing a pipeline."""
+    if spark is None:
+        return
     try:
-        detached.count()
-        return detached
-    except BaseException:
-        detached.unpersist(blocking=False)
-        raise
+        root = (staging_root or "").strip() or spark.conf.get("spark.it4931.staging_dir", "").strip()
+        if not root:
+            return
+        location = spark._jvm.org.apache.hadoop.fs.Path(root)
+        fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+        if fs.exists(location):
+            fs.delete(location, True)
+    except Exception:
+        pass
 
 
 def hdfs_size_bytes(spark: Any, path: str) -> int:

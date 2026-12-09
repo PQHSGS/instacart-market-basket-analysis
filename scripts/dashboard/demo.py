@@ -194,58 +194,30 @@ def _load_live_profile() -> tuple[dict[str, object], dict[str, object], dict[str
 
     root_cfg = read_yaml_mapping(ROOT / "config" / "pipeline.yaml")
     return (
-        config_section(root_cfg, "profiles", "live_calibrated"),
+        config_section(root_cfg, "profiles", "full"),
         config_section(root_cfg, "streaming"),
         config_section(root_cfg, "models", "als"),
     )
 
 
-def _prepare_live_slice(users: int, scatter_weeks: int) -> Path:
-    """Build a proportional train+test cohort slice (matching full 63.6%/36.4% split) for HDFS staging."""
-    import numpy as np
-    import pandas as pd
-
-    clean_src = ROOT / "data" / "clean"
-    if not (clean_src / "orders.parquet").is_file():
+def _ensure_full_dataset_prepared(scatter_weeks: int) -> None:
+    """Verify full cleaned Parquet & synthesized event feed exist for unified HDFS staging."""
+    clean_dir = ROOT / "data" / "clean"
+    if not (clean_dir / "orders.parquet").is_file():
         raise DemoError(
             "data/clean/orders.parquet not found; run `python -m src.module1.clean` first or use `demo.py up` for synthetic fixture UI."
         )
-    out_root = ROOT / "data" / "synthesized" / f"demo_calibrated_{users}"
-    clean_dst = out_root / "clean"
-    feed_dst = out_root / "feed"
-    if clean_dst.exists():
-        shutil.rmtree(clean_dst)
-    if feed_dst.exists():
-        shutil.rmtree(feed_dst)
-    clean_dst.mkdir(parents=True, exist_ok=True)
-
-    orders = pd.read_parquet(clean_src / "orders.parquet")
-    all_users = np.sort(orders["user_id"].unique())
-    sampled = np.sort(np.random.default_rng(42).choice(all_users, size=min(users, len(all_users)), replace=False))
-    user_set = set(sampled.tolist())
-    sub_orders = orders[orders["user_id"].isin(user_set) & orders["eval_set"].isin(["prior", "train", "test"])].copy()
-    sub_orders.to_parquet(clean_dst / "orders.parquet", index=False)
-
-    prior_oids = set(sub_orders.loc[sub_orders["eval_set"] == "prior", "order_id"].tolist())
-    train_oids = set(sub_orders.loc[sub_orders["eval_set"] == "train", "order_id"].tolist())
-    prior = pd.read_parquet(clean_src / "order_products__prior.parquet")
-    prior[prior["order_id"].isin(prior_oids)].to_parquet(clean_dst / "order_products__prior.parquet", index=False)
-    train = pd.read_parquet(clean_src / "order_products__train.parquet")
-    train[train["order_id"].isin(train_oids)].to_parquet(clean_dst / "order_products__train.parquet", index=False)
-    for dim in ("products.parquet", "aisles.parquet", "departments.parquet"):
-        shutil.copy2(clean_src / dim, clean_dst / dim)
-
-    run(
-        [
-            sys.executable, "-m", "src.module1.generate",
-            "--data-dir", str(clean_dst),
-            "--output-dir", str(feed_dst),
-            "--scatter-weeks", str(scatter_weeks),
-            "--limit-users", str(users),
-            "--batch-users", str(min(users, 20000)),
-        ]
-    )
-    return out_root
+    feed_file = ROOT / "data" / "synthesized" / "latest" / "events.parquet"
+    if not feed_file.is_file():
+        run(
+            [
+                sys.executable, "-m", "src.module1.generate",
+                "--data-dir", str(clean_dir),
+                "--output-dir", str(ROOT / "data" / "synthesized" / "latest"),
+                "--scatter-weeks", str(scatter_weeks),
+                "--sort-by-event-time",
+            ]
+        )
 
 
 def _active_run_is_ready(expected_run_id: str) -> bool:
@@ -266,23 +238,25 @@ def _active_run_is_ready(expected_run_id: str) -> bool:
 
 
 def start_live_demo(*, rebuild: bool = False) -> None:
-    """Start the complete live Docker Compose stack driven by config/pipeline.yaml profiles.live_calibrated."""
+    """Start the complete live Docker Compose stack on the unified full 206,209-user dataset."""
     profile, streaming_cfg, als_cfg = _load_live_profile()
-    users = int(profile["limit_users"])
+    live_stream = streaming_cfg.get("live", {})
     scatter_weeks = int(profile["scatter_weeks"])
     min_support = int(profile["min_support"])
     pilot_users = int(profile["pilot_users"])
     graph_min_edge = int(profile["graph_min_edge_weight"])
     shuffle_parts = int(profile["shuffle_partitions"])
     als_blocks = int(profile["als_blocks"])
+    executor_memory = str(profile.get("executor_memory", "1280m"))
+    executor_cores = int(profile.get("executor_cores", 2))
+    total_cores = int(profile.get("total_cores", 4))
     max_trials = int(als_cfg["max_trials"])
     kafka_partitions = int(streaming_cfg.get("kafka_partitions", 4))
     state_provider = str(streaming_cfg.get("state_store_provider", "rocksdb"))
-    run_id = "live-calibrated-v1"
+    run_id = "live-v1"
     port = 18000
 
     stop_live_demo(down_compose=False)
-    slice_root: Path | None = None
     try:
         run(["docker", "compose", "build", "spark-master"])
         run(["docker", "build", "--target", "api", "-t", LIVE_API_IMAGE, "."])
@@ -290,9 +264,8 @@ def start_live_demo(*, rebuild: bool = False) -> None:
 
         need_batch = rebuild or not _active_run_is_ready(run_id)
         if need_batch:
-            slice_root = _prepare_live_slice(users, scatter_weeks)
+            _ensure_full_dataset_prepared(scatter_weeks)
             run(["docker", "compose", "exec", "-T", "namenode", "hdfs", "dfsadmin", "-safemode", "wait"])
-            rel_slice = slice_root.relative_to(ROOT).as_posix()
             run(
                 [
                     "docker", "compose", "exec", "-T", "spark-master", "python3", "-c",
@@ -300,14 +273,12 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                         "from pathlib import Path; from hdfs import InsecureClient; "
                         "from src.module1.stage_hdfs import stage_curated, stage_places, stage_interactions; "
                         "c = InsecureClient('http://namenode:9870', user='root'); "
-                        f"stage_curated(c, 'http://namenode:9870', 'root', clean_dir=Path('{rel_slice}/clean'), rewrite_datanode_to_localhost=False); "
+                        "stage_curated(c, 'http://namenode:9870', 'root', clean_dir=Path('data/clean'), rewrite_datanode_to_localhost=False); "
                         "stage_places(c); "
-                        f"stage_interactions(c, Path('{rel_slice}/feed'), 'http://namenode:9870', 'root', rewrite_datanode_to_localhost=False)"
+                        "stage_interactions(c, Path('data/synthesized/latest'), 'http://namenode:9870', 'root', rewrite_datanode_to_localhost=False)"
                     ),
                 ]
             )
-            shutil.rmtree(slice_root, ignore_errors=True)
-            slice_root = None
 
             m2_out = ROOT / "results" / "module2" / run_id
             m4_out = ROOT / "results" / "module4" / run_id
@@ -317,7 +288,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 shutil.rmtree(m4_out)
             run(
                 [
-                    "docker", "compose", "run", "--rm", "module2", "stats",
+                    "docker", "compose", "run", "--rm", "module2", "all",
                     "--run-id", run_id, "--output", "results/module2",
                     "--min-support", str(min_support), "--shuffle-partitions", str(shuffle_parts),
                 ]
@@ -330,7 +301,10 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                     "--pilot-users", str(pilot_users), "--max-trials", str(max_trials),
                     "--graph-min-edge-weight", str(graph_min_edge),
                     "--als-blocks", str(als_blocks),
-                    "--shuffle-partitions", str(shuffle_parts), "--executor-memory", "1g",
+                    "--shuffle-partitions", str(shuffle_parts),
+                    "--executor-memory", executor_memory,
+                    "--executor-cores", str(executor_cores),
+                    "--total-cores", str(total_cores),
                 ]
             )
         run(
@@ -362,11 +336,11 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 "--checkpoint-id", "stream-live-v1", "--checkpoint-root", "/run/checkpoints",
                 "--master", "spark://spark-master:7077", "--bootstrap-servers", "kafka:29092",
                 "--topic", "instacart-purchase-events", "--starting-offsets", "earliest",
-                "--window-short", str(profile["streaming_window_short"]),
-                "--window-long", str(profile["streaming_window_long"]),
-                "--slide", str(profile["streaming_slide"]),
-                "--watermark", str(profile["streaming_watermark"]),
-                "--trigger-interval", str(profile["trigger_interval"]),
+                "--window-short", str(live_stream.get("window_short", streaming_cfg["window_short"])),
+                "--window-long", str(live_stream.get("window_long", streaming_cfg["window_long"])),
+                "--slide", str(live_stream.get("slide", streaming_cfg["slide"])),
+                "--watermark", str(live_stream.get("watermark", streaming_cfg["watermark"])),
+                "--trigger-interval", str(live_stream.get("trigger_interval", streaming_cfg["trigger_interval"])),
                 "--state-store-provider", state_provider,
                 "--publish-trend-bundles",
                 "--trend-source-namespace", "instacart-live", "--trend-source-scope", "live_control_room",
@@ -415,8 +389,6 @@ def start_live_demo(*, rebuild: bool = False) -> None:
             pass
     except Exception:
         stop_live_demo(down_compose=False)
-        if slice_root is not None:
-            shutil.rmtree(slice_root, ignore_errors=True)
         raise
 
     print(f"Live Full-Stack Control Room is available at http://127.0.0.1:{port}/")
@@ -442,7 +414,7 @@ def main(argv: list[str] | None = None) -> int:
     down = commands.add_parser("down", help="stop a fixture demo session and discard its data")
     down.add_argument("run_id", help="the 12 hexadecimal run identifier")
     live_up = commands.add_parser("live-up", help="start the full live Compose stack (Kafka + Spark Streaming + GraphFrames + Web Control Room)")
-    live_up.add_argument("--rebuild", action="store_true", help="force fresh HDFS staging and Module 2/4 calibrated rebuild")
+    live_up.add_argument("--rebuild", action="store_true", help="force fresh full-scale HDFS staging and Module 2/4 rebuild")
     commands.add_parser("live-down", help="stop the full live Compose stack")
     arguments = parser.parse_args(argv)
     if arguments.command == "up":

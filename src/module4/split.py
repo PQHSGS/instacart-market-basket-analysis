@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from ..common.spark import materialize_disk
+from ..common.spark import stage_parquet
 
 
 def make_internal_holdout(prior_enriched, official_train_order_ids=None):
@@ -20,10 +20,10 @@ def make_internal_holdout(prior_enriched, official_train_order_ids=None):
 
     def retain(frame, *, keep_for_caller: bool = False):
         if keep_for_caller:
-            detached = materialize_disk(frame)
+            detached = stage_parquet(frame, "holdout_split")
             returned.append(detached)
             return detached
-        persisted = frame.persist(StorageLevel.DISK_ONLY)
+        persisted = frame.persist(StorageLevel.MEMORY_AND_DISK)
         cached.append(persisted)
         return persisted
 

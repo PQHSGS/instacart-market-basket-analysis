@@ -1,4 +1,4 @@
-"""Unified Stage-1 (History + ALS + 1-Hop GraphFrames) + Stage-2 Spark GBT ranker."""
+"""Unified Stage-1 (History + ALS + 1-Hop GraphFrames) + Stage-2 Vectorized MLlib LogisticRegression ranker."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from ..common.runtime import REPOSITORY_ROOT, config_section, finite_number, positive_int, read_yaml_mapping
-from ..common.spark import clear_job_group, materialize_disk
+from ..common.spark import clear_job_group, stage_parquet
 from .als import ALSParams, fit_model, recommend_top_k
 from .baselines import popularity_products
 from .config import Config
@@ -29,9 +29,8 @@ UNIFIED_FEATURE_COLS: tuple[str, ...] = (
 @dataclass(frozen=True)
 class RankerConfig:
     half_life_orders: int = 5
-    max_iter: int = 12
-    max_depth: int = 4
-    step_size: float = 0.1
+    max_iter: int = 20
+    reg_param: float = 0.05
     max_train_users: int = 15000
     history_candidate_k: int = 35
     als_candidate_k: int = 20
@@ -47,8 +46,7 @@ class RankerConfig:
         return cls(
             half_life_orders=positive_int(reorder_cfg["half_life_orders"], "models.reorder.half_life_orders"),
             max_iter=positive_int(ranker_cfg["max_iter"], "models.ranker.max_iter"),
-            max_depth=positive_int(ranker_cfg["max_depth"], "models.ranker.max_depth"),
-            step_size=finite_number(ranker_cfg["step_size"], "models.ranker.step_size", minimum=0.01),
+            reg_param=finite_number(ranker_cfg["reg_param"], "models.ranker.reg_param", minimum=0.0),
             max_train_users=positive_int(ranker_cfg["max_train_users"], "models.ranker.max_train_users"),
             history_candidate_k=positive_int(ranker_cfg["history_candidate_k"], "models.ranker.history_candidate_k"),
             als_candidate_k=positive_int(ranker_cfg["als_candidate_k"], "models.ranker.als_candidate_k"),
@@ -210,8 +208,9 @@ def _assemble_stage1_features(
 
     owned_caches = []
     try:
-        history_feats = materialize_disk(
-            _compute_user_history_features(history_prior, users, cfg.half_life_orders)
+        history_feats = stage_parquet(
+            _compute_user_history_features(history_prior, users, cfg.half_life_orders),
+            "ranker_history_feats",
         )
         owned_caches.append(history_feats)
 
@@ -225,7 +224,7 @@ def _assemble_stage1_features(
 
         als_top = recommend_top_k(als_model, users, max(cfg.als_candidate_k, 1))
         try:
-            als_feats = materialize_disk(
+            als_feats = stage_parquet(
                 als_top.withColumn("_min_s", F.min("als_score").over(user_win))
                 .withColumn("_max_s", F.max("als_score").over(user_win))
                 .select(
@@ -238,13 +237,14 @@ def _assemble_stage1_features(
                     .otherwise(F.lit(0.5))
                     .cast("double")
                     .alias("f_als_norm"),
-                )
+                ),
+                "ranker_als_feats",
             )
             owned_caches.append(als_feats)
         finally:
             als_top.unpersist(blocking=False)
 
-        graph_feats = materialize_disk(_compute_graph_candidates(history_feats, graph_edges, cfg))
+        graph_feats = stage_parquet(_compute_graph_candidates(history_feats, graph_edges, cfg), "ranker_graph_feats")
         owned_caches.append(graph_feats)
 
         backfill = users.select("user_id").distinct().crossJoin(
@@ -272,14 +272,13 @@ def _assemble_stage1_features(
 
         fill_map = {col_name: 0.0 for col_name in UNIFIED_FEATURE_COLS}
         raw_result = featured.fillna(fill_map).select("user_id", "product_id", *UNIFIED_FEATURE_COLS)
-        return materialize_disk(raw_result)
+        return stage_parquet(raw_result, "ranker_stage1_features")
     finally:
         for frame in reversed(owned_caches):
             frame.unpersist(blocking=False)
 
 
 def _score_with_attributions(scored_frame, score_expr, model_tag: str, top_k: int):
-    from pyspark import StorageLevel
     from pyspark.sql import Window
     from pyspark.sql import functions as F
 
@@ -298,7 +297,7 @@ def _score_with_attributions(scored_frame, score_expr, model_tag: str, top_k: in
         .withColumn("ranker_model", F.lit(model_tag))
     )
     rank_win = Window.partitionBy("user_id").orderBy(F.desc("als_score"), F.asc("product_id"))
-    final = (
+    return stage_parquet(
         with_score.withColumn("als_rank", F.row_number().over(rank_win))
         .where(F.col("als_rank") <= top_k)
         .select(
@@ -311,11 +310,9 @@ def _score_with_attributions(scored_frame, score_expr, model_tag: str, top_k: in
             "cadence_component",
             "global_component",
             "ranker_model",
-        )
-        .persist(StorageLevel.DISK_ONLY)
+        ),
+        "ranker_scored_top_k",
     )
-    final.count()
-    return final
 
 
 def fit_and_score_unified_ranker(
@@ -332,12 +329,14 @@ def fit_and_score_unified_ranker(
     config: Config,
     evaluation_k: int,
     ranker_config: RankerConfig | None = None,
+    full_interactions=None,
 ) -> dict[str, Any]:
-    """Fit ONE Stage-1+Stage-2 Spark GBT ranker strictly on prior holdout, then score full prior."""
+    """Fit vectorized Stage-2 Spark MLlib LogisticRegression on prior holdout, then infer across all users."""
     from pyspark import StorageLevel
-    from pyspark.ml.classification import GBTClassifier
+    from pyspark.ml import Pipeline
+    from pyspark.ml.classification import LogisticRegression
     from pyspark.ml.evaluation import BinaryClassificationEvaluator
-    from pyspark.ml.feature import VectorAssembler
+    from pyspark.ml.feature import StandardScaler, VectorAssembler
     from pyspark.ml.functions import vector_to_array
     from pyspark.sql import functions as F
 
@@ -346,41 +345,43 @@ def fit_and_score_unified_ranker(
     owned_caches = []
     final_scored = None
     retain_final = False
-    spark.sparkContext.setJobGroup("module4.ranker", "Module 4 unified two-stage GBT ranker", True)
+    spark.sparkContext.setJobGroup("module4.ranker", "Module 4 vectorized two-stage MLlib ranker", True)
     try:
-        # Step 1: Fit holdout ALS + fast Co-purchase Graph strictly on split["training"]
-        hold_interactions = build_prior_interactions(split["training"]).persist(StorageLevel.DISK_ONLY)
+        # Step 1: Fit holdout ALS + fast Co-purchase Edges strictly on sampled prior holdout
+        hold_interactions = stage_parquet(build_prior_interactions(split["training"]), "ranker_hold_interactions")
         owned_caches.append(hold_interactions)
         hold_als_model = fit_model(
             hold_interactions, selected_als, config.seed, config.als_blocks, validate_interactions=False
         )
-        hold_edges = build_edges(split["training"], min_edge_weight=config.graph_min_edge_weight).persist(
-            StorageLevel.DISK_ONLY
+        train_users = stage_parquet(
+            _sample_users(split["validation_truth"], cfg.max_train_users, config.seed),
+            "ranker_train_users",
         )
-        owned_caches.append(hold_edges)
-        if hold_edges.limit(1).count():
+        owned_caches.append(train_users)
+
+        hold_pop = popularity_products(hold_interactions, 2 * evaluation_k).persist(StorageLevel.MEMORY_AND_DISK)
+        owned_caches.append(hold_pop)
+        hold_edges = graph_edges
+        if hold_edges is None:
+            hold_edges = stage_parquet(
+                build_edges(split["training"], min_edge_weight=config.graph_min_edge_weight),
+                "ranker_hold_edges",
+            )
+            owned_caches.append(hold_edges)
+        hold_graph_metrics = graph_metrics
+        if hold_graph_metrics is None and hold_edges.limit(1).count():
             hold_vertices = build_vertices(split["training"], tables["products"])
-            hold_graph_metrics = (
+            hold_graph_metrics = stage_parquet(
                 pagerank(
                     hold_vertices,
                     directed_edges(hold_edges),
                     config.graph_reset_probability,
                     min(config.graph_max_iter, 5),
                     deduplicate_edges=False,
-                )
-                .withColumnRenamed("id", "product_id")
-                .persist(StorageLevel.DISK_ONLY)
+                ).withColumnRenamed("id", "product_id"),
+                "ranker_hold_graph_metrics",
             )
             owned_caches.append(hold_graph_metrics)
-        else:
-            hold_graph_metrics = None
-
-        hold_pop = popularity_products(hold_interactions, 2 * evaluation_k).persist(StorageLevel.DISK_ONLY)
-        owned_caches.append(hold_pop)
-        train_users = _sample_users(split["validation_truth"], cfg.max_train_users, config.seed).persist(
-            StorageLevel.DISK_ONLY
-        )
-        owned_caches.append(train_users)
 
         hold_features = _assemble_stage1_features(
             history_prior=split["training"],
@@ -405,7 +406,7 @@ def fit_and_score_unified_ranker(
             hold_features.join(hold_truth_pairs, ["user_id", "product_id"], "left")
             .fillna({"label": 0.0})
         )
-        hold_dataset = materialize_disk(hold_raw)
+        hold_dataset = stage_parquet(hold_raw, "ranker_hold_dataset")
         owned_caches.append(hold_dataset)
 
         counts_row = hold_dataset.agg(
@@ -418,67 +419,70 @@ def fit_and_score_unified_ranker(
         total_truth_items = int(hold_truth_pairs.count())
         stage1_recall = float(pos_rows / total_truth_items) if total_truth_items > 0 else 0.0
 
-        assembler = VectorAssembler(inputCols=list(UNIFIED_FEATURE_COLS), outputCol="features")
-
         if pos_rows < 2 or neg_rows < 2:
             raise ValueError(
-                f"Unified GBT ranker requires at least 2 positive and 2 negative holdout candidates (got pos={pos_rows}, neg={neg_rows})"
+                f"Unified ranker requires at least 2 positive and 2 negative holdout candidates (got pos={pos_rows}, neg={neg_rows})"
             )
 
-        # Step 2: Fit unified Spark MLlib GBTClassifier on non-leaky holdout dataset
-        model_tag = "unified_gbt_v1"
-        assembled_train = materialize_disk(
-            assembler.transform(hold_dataset).select("features", "label").coalesce(4)
-        )
-        owned_caches.append(assembled_train)
-        gbt = GBTClassifier(
+        # Step 2: Fit vectorized Spark MLlib StandardScaler + LogisticRegression on holdout dataset
+        model_tag = "unified_logreg_v1"
+        assembler = VectorAssembler(inputCols=list(UNIFIED_FEATURE_COLS), outputCol="_raw_features")
+        scaler = StandardScaler(inputCol="_raw_features", outputCol="features", withMean=True, withStd=True)
+        logreg = LogisticRegression(
             featuresCol="features",
             labelCol="label",
             maxIter=cfg.max_iter,
-            maxDepth=cfg.max_depth,
-            stepSize=cfg.step_size,
-            seed=config.seed,
+            regParam=cfg.reg_param,
         )
-        gbt_model = gbt.fit(assembled_train)
-        preds_train = gbt_model.transform(assembled_train)
+        ranker_pipeline = Pipeline(stages=[assembler, scaler, logreg])
+        assembled_train = hold_dataset.select(*UNIFIED_FEATURE_COLS, "label").coalesce(4).persist(
+            StorageLevel.MEMORY_AND_DISK
+        )
+        owned_caches.append(assembled_train)
+        fitted_pipeline = ranker_pipeline.fit(assembled_train)
+        lr_model = fitted_pipeline.stages[-1]
+        preds_train = fitted_pipeline.transform(assembled_train)
         evaluator = BinaryClassificationEvaluator(
             rawPredictionCol="rawPrediction", labelCol="label", metricName="areaUnderROC"
         )
         holdout_auc = float(evaluator.evaluate(preds_train))
+        abs_weights = [abs(float(val)) for val in lr_model.coefficients.toArray()]
+        weight_sum = sum(abs_weights) or 1.0
         feature_importances = {
-            col: round(float(val), 6) for col, val in zip(UNIFIED_FEATURE_COLS, gbt_model.featureImportances.toArray())
+            col: round(w / weight_sum, 6) for col, w in zip(UNIFIED_FEATURE_COLS, abs_weights)
         }
 
         for factors in (hold_als_model.userFactors, hold_als_model.itemFactors):
             if factors is not None:
                 factors.unpersist(blocking=False)
 
-        # Step 3: Build identical Stage-1 + 8-feature vector on FULL prior cleanly and score with exact same model
+        # Step 3: Build identical Stage-1 + 8-feature vector across ALL prior users and infer cleanly
         full_edges = graph_edges
         if full_edges is None:
-            full_edges = build_edges(full_prior, min_edge_weight=config.graph_min_edge_weight).persist(
-                StorageLevel.DISK_ONLY
+            full_edges = stage_parquet(
+                build_edges(full_prior, min_edge_weight=config.graph_min_edge_weight),
+                "ranker_full_edges",
             )
             owned_caches.append(full_edges)
         full_graph_metrics = graph_metrics
         if full_graph_metrics is None and full_edges.limit(1).count():
             full_vertices = build_vertices(full_prior, tables["products"])
-            full_graph_metrics = (
+            full_graph_metrics = stage_parquet(
                 pagerank(
                     full_vertices,
                     directed_edges(full_edges),
                     config.graph_reset_probability,
                     config.graph_max_iter,
                     deduplicate_edges=False,
-                )
-                .withColumnRenamed("id", "product_id")
-                .persist(StorageLevel.DISK_ONLY)
+                ).withColumnRenamed("id", "product_id"),
+                "ranker_full_graph_metrics",
             )
             owned_caches.append(full_graph_metrics)
 
-        full_interactions = build_prior_interactions(full_prior).persist(StorageLevel.DISK_ONLY)
-        owned_caches.append(full_interactions)
-        full_pop = popularity_products(full_interactions, 2 * evaluation_k).persist(StorageLevel.DISK_ONLY)
+        if full_interactions is None:
+            full_interactions = build_prior_interactions(full_prior).persist(StorageLevel.MEMORY_AND_DISK)
+            owned_caches.append(full_interactions)
+        full_pop = popularity_products(full_interactions, 2 * evaluation_k).persist(StorageLevel.MEMORY_AND_DISK)
         owned_caches.append(full_pop)
 
         full_features = _assemble_stage1_features(
@@ -493,8 +497,7 @@ def fit_and_score_unified_ranker(
         )
         owned_caches.append(full_features)
 
-        assembled_full = assembler.transform(full_features)
-        scored_df = gbt_model.transform(assembled_full)
+        scored_df = fitted_pipeline.transform(full_features)
         score_expr = vector_to_array(F.col("probability")).getItem(1)
 
         final_scored = _score_with_attributions(scored_df, score_expr, model_tag, evaluation_k)
@@ -510,10 +513,9 @@ def fit_and_score_unified_ranker(
                 "holdout_positive_rows": pos_rows,
                 "holdout_stage1_recall": round(stage1_recall, 6),
                 "holdout_roc_auc": round(holdout_auc, 6) if holdout_auc is not None else None,
-                "gbt_params": {
+                "logreg_params": {
                     "max_iter": cfg.max_iter,
-                    "max_depth": cfg.max_depth,
-                    "step_size": cfg.step_size,
+                    "reg_param": cfg.reg_param,
                     "half_life_orders": cfg.half_life_orders,
                 },
                 "duration_ms": round((time.perf_counter() - started) * 1000, 3),

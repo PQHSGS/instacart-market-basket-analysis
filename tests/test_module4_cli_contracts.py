@@ -24,7 +24,7 @@ def test_cli_commands_preserve_defaults_and_explicit_experiment_arguments():
             "model_version", "graph_version",
         )
     }
-    defaults.update(pilot_users=5000, max_trials=12, output=Path("results/module4"), scope="staged_curated", skip_serving=False)
+    defaults.update(pilot_users=None, max_trials=None, output=Path("results/module4"), scope="staged_curated", skip_serving=False)
     for command in ("validate", "als", "graph", "all", "user-features"):
         assert vars(parser.parse_args([command])) == {"command": command, **defaults}
     arguments = parser.parse_args([

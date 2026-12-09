@@ -19,7 +19,7 @@ def test_modules_load_single_source_of_truth_from_pipeline_yaml():
     als_yaml = config_section(root, "models", "als")
     graph_yaml = config_section(root, "models", "graph")
     hybrid_yaml = config_section(root, "models", "hybrid")
-    live_profile = config_section(root, "profiles", "live_calibrated")
+    full_profile = config_section(root, "profiles", "full")
 
     synth = SyntheticConfig.from_pipeline_config()
     assert synth.scatter_window_weeks == int(synth_yaml["scatter_weeks"])
@@ -53,10 +53,11 @@ def test_modules_load_single_source_of_truth_from_pipeline_yaml():
         float(hybrid_yaml["gamma"]),
     )
 
-    # Calibrated live profile matches max_train_users / full warm fraction (131,209 / 206,209)
-    assert int(live_profile["limit_users"]) == 23574
-    assert live_profile["graph_top_products"] is None
-    assert int(live_profile["min_support"]) == 15
+    # Unified full dataset profile across Batch, Streaming, ALS, GraphFrames, and Serving
+    assert full_profile["limit_users"] is None
+    assert full_profile["graph_top_products"] is None
+    assert int(full_profile["min_support"]) == 100
+    assert int(full_profile["als_blocks"]) == int(als_yaml["als_blocks"])
 
 
 def test_ranker_config_matches_pipeline_yaml():
@@ -67,5 +68,5 @@ def test_ranker_config_matches_pipeline_yaml():
     ranker_yaml = config_section(root, "models", "ranker")
     rk = RankerConfig.from_pipeline_yaml()
     assert rk.max_iter == int(ranker_yaml["max_iter"])
-    assert rk.max_depth == int(ranker_yaml["max_depth"])
+    assert rk.reg_param == float(ranker_yaml["reg_param"])
     assert rk.max_train_users == int(ranker_yaml["max_train_users"])

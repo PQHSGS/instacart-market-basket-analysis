@@ -806,24 +806,7 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
     if synth_manifest is not None:
         artifacts["ingestion_manifest"] = synth_manifest
 
-    m2_dir = base / "results" / "module2"
-    if m2_dir.is_dir():
-        candidates = sorted(
-            [p for p in m2_dir.iterdir() if p.is_dir() and (p / "summary.json").is_file()],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        m2_runs: list[tuple[int, Path, dict[str, Any]]] = []
-        for p in candidates:
-            s = _safe_load(p / "summary.json")
-            a = _safe_load(p / "analytics.json")
-            if s is not None:
-                interactions = int(((a or {}).get("counts") or {}).get("interactions") or 0)
-                m2_runs.append((interactions, p, s))
-        if m2_runs:
-            _, best_p, best_s = max(m2_runs, key=lambda item: (item[0], item[1].stat().st_mtime))
-            artifacts["live_module2_benchmarks"] = {"run_dir": best_p.name, **best_s}
-
+    m4_run_dir: str | None = None
     m4_dir = base / "results" / "module4"
     if m4_dir.is_dir():
         candidates = sorted(
@@ -833,6 +816,7 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
         )
         if candidates:
             latest = candidates[0]
+            m4_run_dir = latest.name
             for name, filename in (
                 ("live_module4_performance", "performance.json"),
                 ("live_module4_graph_validation", "graph_validation.json"),
@@ -847,5 +831,24 @@ def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
                         if isinstance(loaded, dict)
                         else {"run_dir": latest.name, "trials": loaded}
                     )
+
+    m2_dir = base / "results" / "module2"
+    if m2_dir.is_dir():
+        candidates = sorted(
+            [p for p in m2_dir.iterdir() if p.is_dir() and (p / "summary.json").is_file()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        m2_runs: list[tuple[int, int, Path, dict[str, Any]]] = []
+        for p in candidates:
+            s = _safe_load(p / "summary.json")
+            a = _safe_load(p / "analytics.json")
+            if s is not None:
+                matches_m4 = 1 if (m4_run_dir and p.name == m4_run_dir) else 0
+                interactions = int(((a or {}).get("counts") or {}).get("interactions") or 0)
+                m2_runs.append((matches_m4, interactions, p, s))
+        if m2_runs:
+            _, _, best_p, best_s = max(m2_runs, key=lambda item: (item[0], item[1], item[2].stat().st_mtime))
+            artifacts["live_module2_benchmarks"] = {"run_dir": best_p.name, **best_s}
 
     return artifacts

@@ -230,8 +230,8 @@ def validate_inputs(tables) -> dict:
                 f"{name}: cart positions must be unique and contiguous from 1",
             )
 
-        prior_enriched = _enrich_facts(prior, orders, "prior").persist(StorageLevel.DISK_ONLY)
-        train_enriched = _enrich_facts(train, orders, "train").persist(StorageLevel.DISK_ONLY)
+        prior_enriched = _enrich_facts(prior, orders, "prior").persist(StorageLevel.MEMORY_AND_DISK)
+        train_enriched = _enrich_facts(train, orders, "train").persist(StorageLevel.MEMORY_AND_DISK)
         cached.extend((prior_enriched, train_enriched))
         for name, eval_set, facts in (("prior", "prior", prior), ("train", "train", train)):
             _no_rows(
@@ -246,7 +246,7 @@ def validate_inputs(tables) -> dict:
         )
         prior_distribution = prior.groupBy("reordered").count().orderBy("reordered").collect()
         train_distribution = train.groupBy("reordered").count().orderBy("reordered").collect()
-        interactions = build_prior_interactions(prior_enriched).persist(StorageLevel.DISK_ONLY)
+        interactions = build_prior_interactions(prior_enriched).persist(StorageLevel.MEMORY_AND_DISK)
         cached.append(interactions)
         purchase_quantiles = interactions.approxQuantile(
             "purchase_count", [0.0, 0.25, 0.5, 0.75, 0.95, 1.0], 0.001

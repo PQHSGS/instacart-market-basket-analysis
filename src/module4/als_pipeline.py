@@ -21,7 +21,7 @@ from ..common.spark import (
     hdfs_read_json,
     hdfs_size_bytes,
     hdfs_write_json,
-    materialize_disk,
+    stage_parquet,
 )
 from .als import (
     ALSParams,
@@ -130,9 +130,9 @@ def run_als(
     publish_recommendations_frame = None
     retain_publish_frame = False
     try:
-        interactions = materialize_disk(build_prior_interactions(prior))
-        train_truth = materialize_disk(build_train_truth(tables))
-        all_prior_users = materialize_disk(prior.select("user_id").distinct())
+        interactions = stage_parquet(build_prior_interactions(prior), "als_interactions")
+        train_truth = stage_parquet(build_train_truth(tables), "als_train_truth")
+        all_prior_users = stage_parquet(prior.select("user_id").distinct(), "als_prior_users")
         cached.extend((interactions, train_truth, all_prior_users))
 
         official_train_orders = tables["orders"].where("eval_set = 'train'").select("order_id")
@@ -230,8 +230,8 @@ def run_als(
         )
         save_redacted_json(output / "als_model.json", model_report)
 
-        factor_users = model.userFactors.select(F.col("id").alias("user_id")).distinct().persist(StorageLevel.DISK_ONLY)
-        factor_items = model.itemFactors.select(F.col("id").alias("product_id")).distinct().persist(StorageLevel.DISK_ONLY)
+        factor_users = model.userFactors.select(F.col("id").alias("user_id")).distinct().persist(StorageLevel.MEMORY_AND_DISK)
+        factor_items = model.itemFactors.select(F.col("id").alias("product_id")).distinct().persist(StorageLevel.MEMORY_AND_DISK)
         cached.extend((factor_users, factor_items))
         if (
             all_prior_users.join(factor_users, "user_id", "left_anti").limit(1).count()
@@ -239,7 +239,7 @@ def run_als(
         ):
             raise ValueError("ALS user factors do not exactly match prior-active users")
 
-        truth_users = train_truth.select("user_id").distinct().persist(StorageLevel.DISK_ONLY)
+        truth_users = train_truth.select("user_id").distinct().persist(StorageLevel.MEMORY_AND_DISK)
         cached.append(truth_users)
         truth_items = train_truth.select("user_id", F.explode("ground_truth").alias("product_id"))
         warm_truth_users = (
@@ -253,7 +253,7 @@ def run_als(
                 "user_id",
                 "left_anti",
             )
-            .persist(StorageLevel.DISK_ONLY)
+            .persist(StorageLevel.MEMORY_AND_DISK)
         )
         cached.append(warm_truth_users)
         cold_truth_items = truth_items.select("product_id").distinct().join(factor_items, "product_id", "left_anti")
@@ -263,9 +263,9 @@ def run_als(
         mixed_users = warm_truth_users_with_item.join(cold_truth_users, "user_id", "inner")
 
         evaluation_k = max(max(EVALUATION_KS), config.recommendation_k)
-        fallback_products = popularity_products(interactions, 2 * evaluation_k).persist(StorageLevel.DISK_ONLY)
+        fallback_products = popularity_products(interactions, 2 * evaluation_k).persist(StorageLevel.MEMORY_AND_DISK)
         popular_products = (
-            fallback_products.where(F.col("als_rank") <= evaluation_k).persist(StorageLevel.DISK_ONLY)
+            fallback_products.where(F.col("als_rank") <= evaluation_k).persist(StorageLevel.MEMORY_AND_DISK)
         )
         cached.extend((fallback_products, popular_products))
 
@@ -277,11 +277,11 @@ def run_als(
         all_factor_recommendations = recommend_top_k(model, factor_users, evaluation_k)
         cached.append(all_factor_recommendations)
         reorder_all_users = recency_weighted_reorder(
-            prior, factor_users, evaluation_k, reorder_half_life, fallback_products
-        ).persist(StorageLevel.DISK_ONLY)
+            prior, truth_users, evaluation_k, reorder_half_life, fallback_products
+        ).persist(StorageLevel.MEMORY_AND_DISK)
         cached.append(reorder_all_users)
 
-        _log("[MODULE 4][PHASE 5/7] Fitting unified Stage-1+Stage-2 GBT ranker (History + ALS + 1-Hop Graph)...")
+        _log("[MODULE 4][PHASE 5/7] Fitting vectorized Stage-1+Stage-2 MLlib ranker (History + ALS + 1-Hop Graph)...")
         ranker_result = fit_and_score_unified_ranker(
             spark=spark,
             tables=tables,
@@ -294,14 +294,16 @@ def run_als(
             graph_metrics=graph_metrics,
             config=config,
             evaluation_k=evaluation_k,
+            full_interactions=interactions,
         )
         unified_all_users = ranker_result["recommendations"]
         cached.append(unified_all_users)
         save_redacted_json(output / "ranker_summary.json", ranker_result["summary"])
 
-        publish_recommendations_frame = unified_all_users.where(
-            F.col("als_rank") <= config.recommendation_k
-        ).persist(StorageLevel.DISK_ONLY)
+        publish_recommendations_frame = stage_parquet(
+            unified_all_users.where(F.col("als_rank") <= config.recommendation_k),
+            "publish_recommendations",
+        )
         publication_validation = assert_recommendation_cohort(
             publish_recommendations_frame,
             all_prior_users,
@@ -316,13 +318,13 @@ def run_als(
         )
         all_als_recommendations = all_als_for_truth.unionByName(
             global_popularity(interactions, no_factor_predictions, evaluation_k, popular_products)
-        ).persist(StorageLevel.DISK_ONLY)
+        ).persist(StorageLevel.MEMORY_AND_DISK)
         all_global = global_popularity(
             interactions, truth_users, evaluation_k, popular_products
-        ).persist(StorageLevel.DISK_ONLY)
+        ).persist(StorageLevel.MEMORY_AND_DISK)
         all_personal = personal_frequency(
             interactions, truth_users, evaluation_k, fallback_products
-        ).persist(StorageLevel.DISK_ONLY)
+        ).persist(StorageLevel.MEMORY_AND_DISK)
         cached.extend((all_als_recommendations, all_global, all_personal))
 
         catalog_size = tables["products"].select("product_id").distinct().count()
@@ -343,7 +345,7 @@ def run_als(
                 "definition": "all users with non-empty official train truth; cold items remain in denominator",
                 "metrics": evaluate_methods(
                     {
-                        "unified_gbt": unified_all_users.join(truth_users, "user_id", "inner").select(
+                        "unified_ranker": unified_all_users.join(truth_users, "user_id", "inner").select(
                             "user_id", "product_id", "als_score", "als_rank"
                         ),
                         "als": all_als_recommendations,
@@ -359,7 +361,7 @@ def run_als(
                 "definition": "user factor exists and every official train truth product has an item factor",
                 "metrics": evaluate_methods(
                     {
-                        "unified_gbt": unified_all_users.join(warm_truth_users, "user_id", "inner").select(
+                        "unified_ranker": unified_all_users.join(warm_truth_users, "user_id", "inner").select(
                             "user_id", "product_id", "als_score", "als_rank"
                         ),
                         "als": all_factor_recommendations.join(warm_truth_users, "user_id", "inner"),
@@ -371,14 +373,14 @@ def run_als(
                 ),
             },
         }
-        truth_cohorts = split_truth_by_history(train_truth, interactions).persist(StorageLevel.DISK_ONLY)
+        truth_cohorts = split_truth_by_history(train_truth, interactions).persist(StorageLevel.MEMORY_AND_DISK)
         reorder_predictions = reorder_all_users.join(truth_users, "user_id", "left_semi").persist(
-            StorageLevel.DISK_ONLY
+            StorageLevel.MEMORY_AND_DISK
         )
         unified_predictions = (
             unified_all_users.join(truth_users, "user_id", "left_semi")
             .select("user_id", "product_id", "als_score", "als_rank")
-            .persist(StorageLevel.DISK_ONLY)
+            .persist(StorageLevel.MEMORY_AND_DISK)
         )
         cached.extend((truth_cohorts, reorder_predictions, unified_predictions))
 
@@ -386,7 +388,7 @@ def run_als(
             "all_official_train_users": evaluate_at_k(
                 reorder_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
             ),
-            "unified_gbt": evaluate_at_k(
+            "unified_ranker": evaluate_at_k(
                 unified_predictions, train_truth, EVALUATION_KS, catalog_size=catalog_size
             ),
         }

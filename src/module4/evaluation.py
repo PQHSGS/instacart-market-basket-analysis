@@ -446,12 +446,12 @@ def evaluate_prior_only_hybrid(
         mixed_module1_event_feed_used=False,
     )
     trend_products = prior_frequency_trend_products(interactions, top_m=20).persist(
-        StorageLevel.DISK_ONLY
+        StorageLevel.MEMORY_AND_DISK
     )
     trend_only = prior_trend_only_recommendations(all_users, trend_products).persist(
-        StorageLevel.DISK_ONLY
+        StorageLevel.MEMORY_AND_DISK
     )
-    warm_truth = train_truth.join(warm_users, "user_id", "inner").persist(StorageLevel.DISK_ONLY)
+    warm_truth = train_truth.join(warm_users, "user_id", "inner").persist(StorageLevel.MEMORY_AND_DISK)
     cohorts = {
         "all_official_train_users": (all_users, train_truth),
         "warm_users_and_all_truth_items": (warm_users, warm_truth),
@@ -514,7 +514,7 @@ def evaluate_prior_only_hybrid(
                 trend_products,
                 lambda_weight=lambda_weight,
                 top_k=max(ks),
-            ).persist(StorageLevel.DISK_ONLY)
+            ).persist(StorageLevel.MEMORY_AND_DISK)
             try:
                 for cohort_name, (cohort_users, cohort_truth) in cohorts.items():
                     result["cohorts"][cohort_name]["metrics"][method_name] = evaluate_at_k(
@@ -530,7 +530,7 @@ def evaluate_prior_only_hybrid(
         hybrid_cfg = HybridRankingConfig.from_pipeline_config()
         three_way_sources = [("hybrid_3way_als", als_recommendations)]
         if unified_recommendations is not None:
-            three_way_sources.append(("hybrid_3way_unified_gbt", unified_recommendations))
+            three_way_sources.append(("hybrid_3way_unified_ranker", unified_recommendations))
         for method_name, source_frame in three_way_sources:
             predictions = offline_three_way_hybrid_recommendations(
                 source_frame,
@@ -541,7 +541,7 @@ def evaluate_prior_only_hybrid(
                 beta=hybrid_cfg.beta,
                 gamma=hybrid_cfg.gamma,
                 top_k=max(ks),
-            ).persist(StorageLevel.DISK_ONLY)
+            ).persist(StorageLevel.MEMORY_AND_DISK)
             try:
                 for cohort_name, (cohort_users, cohort_truth) in cohorts.items():
                     result["cohorts"][cohort_name]["metrics"][method_name] = evaluate_at_k(

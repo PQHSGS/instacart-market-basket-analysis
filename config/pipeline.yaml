@@ -17,7 +17,7 @@ synthesis:
 analytics:
   min_support: 100                 # Minimum prior purchases for Top Reordered leaderboard (full data)
 
-# 1c. Named Execution Profiles (Derived from Dataset & Hardware Constraints)
+# 1c. Canonical Unified Execution Profile (Full 206,209-User Dataset)
 profiles:
   full:
     scatter_weeks: 4
@@ -26,29 +26,16 @@ profiles:
     pilot_users: 5000
     graph_top_products: null       # Full 49,688-product catalog
     graph_min_edge_weight: 2
-    shuffle_partitions: 16
-    als_blocks: 8
+    shuffle_partitions: 24
+    als_blocks: 16
+    executor_memory: "1792m"
+    executor_cores: 2
+    total_cores: 4
     streaming_window_short: "30 minutes"
     streaming_window_long: "120 minutes"
     streaming_slide: "5 minutes"
     streaming_watermark: "10 minutes"
     trigger_interval: "10 seconds"
-  live_calibrated:
-    # Derived: max_train_users (15,000) / full warm ratio (131,209 / 206,209 = 0.6363) = 23,574 users
-    # Covers 3.73M prior rows & 85.6% (42,523/49,688) catalog while publishing all 49,688 graph nodes.
-    scatter_weeks: 1
-    limit_users: 23574
-    min_support: 15                # Proportional to 100 * (23,574 / 206,209)
-    pilot_users: 3180              # Proportional pilot cohort (~13.5% of slice)
-    graph_top_products: null       # Full 49,688-product catalog (zero tail exclusion)
-    graph_min_edge_weight: 2
-    shuffle_partitions: 16
-    als_blocks: 8
-    streaming_window_short: "30 seconds"
-    streaming_window_long: "120 seconds"
-    streaming_slide: "10 seconds"
-    streaming_watermark: "30 seconds"
-    trigger_interval: "5 seconds"
 
 # 2. Recommendation Models Hyperparameters
 models:
@@ -59,16 +46,15 @@ models:
     alpha: 10.0
     strength_col: "strength_log"   # strength_raw or strength_log
     recommendation_k: 20
-    als_blocks: 8
-    shuffle_partitions: 16
+    als_blocks: 16
+    shuffle_partitions: 24
     pilot_users: 5000
     max_trials: 1                  # 1 for explicit params above; >1 for grid search
   reorder:
     half_life_orders: 5
   ranker:
-    max_iter: 12
-    max_depth: 4
-    step_size: 0.1
+    max_iter: 20
+    reg_param: 0.05
     max_train_users: 15000
     history_candidate_k: 35
     als_candidate_k: 20
@@ -103,6 +89,12 @@ streaming:
   spark_executor_cores: 1
   spark_executor_memory: "768m"
   state_store_provider: "rocksdb"
+  live:
+    window_short: "30 seconds"
+    window_long: "120 seconds"
+    slide: "10 seconds"
+    watermark: "30 seconds"
+    trigger_interval: "5 seconds"
 
 # 4. Operational Deadlines & Timeouts
 timeouts:

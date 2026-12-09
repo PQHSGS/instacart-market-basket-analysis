@@ -66,7 +66,7 @@ def experiment(monkeypatch, tmp_path):
         monkeypatch.setitem(
             sys.modules,
             "pyspark",
-            SimpleNamespace(StorageLevel=SimpleNamespace(DISK_ONLY="DISK_ONLY")),
+            SimpleNamespace(StorageLevel=SimpleNamespace(MEMORY_AND_DISK="MEMORY_AND_DISK")),
         )
     cleanup = []
 
@@ -173,8 +173,12 @@ def test_tuning_selects_full_holdout_winner_and_preserves_evidence_and_cleanup(e
     experiment.builds.assert_called_once_with(experiment.split["training"])
     experiment.sampling.assert_called_once_with(experiment.truth, 2, 7)
     assert experiment.fit.call_args_list == [
-        call(experiment.pilot_training, params, 7, 8, validate_interactions=False) for params in experiment.params
-    ] + [call(experiment.training, experiment.params[index], 7, 8, validate_interactions=False) for index in (2, 1, 3)]
+        call(experiment.pilot_training, params, 7, experiment.config.als_blocks, validate_interactions=False)
+        for params in experiment.params
+    ] + [
+        call(experiment.training, experiment.params[index], 7, experiment.config.als_blocks, validate_interactions=False)
+        for index in (2, 1, 3)
+    ]
     context = experiment.pilot_training.sparkSession.sparkContext
     assert [args.args[0] for args in context.setJobGroup.call_args_list] == [
         "module4.als.pilot_baseline", *[f"module4.als.pilot.{i}" for i in range(1, 5)],

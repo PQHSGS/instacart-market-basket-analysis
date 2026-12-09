@@ -36,7 +36,7 @@ def metrics(tables: dict[str, DataFrame]) -> tuple[DataFrame, DataFrame, DataFra
     """
     from pyspark import StorageLevel
 
-    enriched = history(tables).persist(StorageLevel.DISK_ONLY)
+    enriched = history(tables).persist(StorageLevel.MEMORY_AND_DISK)
     product = enriched.groupBy("product_id").agg(
         F.count("*").alias("purchase_count"),
         F.countDistinct("user_id").alias("unique_users"),

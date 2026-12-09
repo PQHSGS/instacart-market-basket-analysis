@@ -18,7 +18,7 @@ from src.module4.tuning import _trial_grid
 
 @pytest.mark.parametrize(
     "config,expected_parts",
-    [(BatchConfig(), 8), (StreamConfig(), 8), (ModelConfig(), 16)],
+    [(BatchConfig(), 8), (StreamConfig(), 8), (ModelConfig(), 24)],
 )
 def test_module_defaults_remain_immutable_and_preserve_storage_contract(config, expected_parts):
     assert config.root == "hdfs://namenode:8020/instacart"

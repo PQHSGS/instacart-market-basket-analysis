@@ -172,7 +172,7 @@
     const m4Tag = m4Spark.run_dir ? `${m4Spark.run_dir}: ` : "";
     $("kpi-stability").textContent = totalTasks ? `${failedTasks} Fails` : "Pending";
     $("kpi-stability-sub").textContent = totalTasks
-      ? `${m4Tag}${fmtNum(totalTasks)} tasks · ${fmtBytes(totalInput)} read · ${fmtBytes(totalShuffle)} shuffle (DISK_ONLY)`
+      ? `${m4Tag}${fmtNum(totalTasks)} tasks · ${fmtBytes(totalInput)} read · ${fmtBytes(totalShuffle)} shuffle (HDFS Parquet + Mem/Disk)`
       : "No batch stage metrics mounted";
 
     if (bench.run_dir) $("m2-run-tag").textContent = `Catalyst: ${bench.run_dir}`;
@@ -197,10 +197,10 @@
           : "BroadcastHashJoin + PartitionPruning",
       },
       {
-        title: "4. Co-Buy Graph & Spill",
+        title: "4. Co-Buy Graph & Staging",
         meta: m4Graph.pair_expansion_count
-          ? `${(m4Graph.pair_expansion_count / 1e6).toFixed(2)}M pairs · ${fmtNum(m4Graph.edge_count)} edges · 1 GiB spill-safe`
-          : "1g executors + DISK_ONLY",
+          ? `${(m4Graph.pair_expansion_count / 1e6).toFixed(2)}M pairs · ${fmtNum(m4Graph.edge_count)} edges · HDFS Parquet stage`
+          : "1.25 GiB executors + HDFS staging",
       },
     ];
     $("pipeline-flow-box").innerHTML = steps
@@ -222,14 +222,14 @@
 
     $("catalyst-table-wrap").innerHTML = rows.length
       ? `<table>
-          <thead><tr><th>Spark Strategy</th><th>Median Wall</th><th>Bytes Read</th><th>Shuffle Read</th><th>Tasks</th></tr></thead>
+          <thead><tr><th>Spark Strategy</th><th>Bytes Read</th><th>Shuffle Read</th><th>Tasks</th><th>Median Wall</th></tr></thead>
           <tbody>${rows.map((r) => `
             <tr>
               <td>${esc(r[0])}</td>
-              <td><strong>${Number(r[1]).toFixed(3)}s</strong></td>
               <td>${r[3] != null ? fmtBytes(r[3]) : "—"}</td>
               <td>${r[2] != null ? fmtBytes(r[2]) : "—"}</td>
               <td>${r[4] != null ? fmtNum(r[4]) : "—"}</td>
+              <td><strong>${Number(r[1]).toFixed(3)}s</strong></td>
             </tr>`).join("")}
           </tbody>
         </table>`
@@ -240,10 +240,10 @@
       const nodesLbl = m4Graph.vertex_count ? ` (${fmtNum(m4Graph.vertex_count)} Nodes)` : "";
       const stageCatalog = [
         ["module4.input_validation", "HDFS Parquet Scan & Split Validation"],
-        ["module4.als.final", "Distributed Matrix Factorization (8 Blocks)"],
-        ["module4.ranker", "Distributed Feature Join & Candidate Materialization"],
+        ["module4.als.final", "Distributed Matrix Factorization (16 Blocks)"],
+        ["module4.ranker", "Two-Stage Vectorized Feature Engineering & Scoring"],
         ["module4.graph.raw_edges", "Basket Co-Occurrence Pair Expansion"],
-        ["module4.graph.final_metrics", `GraphFrames Iterative PageRank${nodesLbl}`],
+        ["module4.graph.final_metrics", `GraphFrames PageRank (Unweighted Topology)${nodesLbl}`],
         ["module4.mongo.recommendations", "Atomic Staging-Swap Export (Batch Views)"],
         ["module4.mongo.graph", "Atomic Staging-Swap Export (Graph Nodes)"],
       ];
@@ -252,7 +252,7 @@
         .map(([k, label]) => [label, m4Spark[k]]);
       const head = $("spark-stages-heading");
       if (head && m4Spark.run_dir) {
-        head.textContent = `Distributed Spark Job Execution Telemetry (Run: ${m4Spark.run_dir} · 1 GiB Executors)`;
+        head.textContent = `Distributed Spark Job Execution Telemetry (Run: ${m4Spark.run_dir} · 1.25 GiB × 2 Executors)`;
       }
       stageWrap.innerHTML = stageRows.length
         ? `<table>
@@ -285,16 +285,22 @@
     }
 
     if (pd.status === "idle" && sp.status === "idle") {
-      box.innerHTML = `<p class="muted">Ready to race <strong>Single-Node Pandas (${lim} MiB RLIMIT_DATA)</strong> vs. <strong>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×768m Executors)</strong> live on all <strong>32.43M prior + 3.42M orders</strong> Parquet files — click <strong>▶ Run Live Parallel Benchmark</strong> above.</p>`;
+      box.innerHTML = `<p class="muted">Ready to race <strong>Single-Node Pandas (${lim} MiB RLIMIT_DATA)</strong> vs. <strong>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×640m Executors)</strong> live on all <strong>32.43M prior + 3.42M orders</strong> Parquet files (measuring full Driver + Worker container RSS) — click <strong>▶ Run Live Parallel Benchmark</strong> above.</p>`;
       return;
     }
 
     const pdPct = Math.min(100, (Number(pd.peak_rss_mib || 0) / lim) * 100);
-    const spPct = sp.status === "completed" ? 100 : (sp.status === "running" ? Math.min(95, (Number(sp.peak_rss_mib || 0) / 512) * 100) : 0);
+    const spPct = Math.min(100, (Number(sp.peak_rss_mib || 0) / lim) * 100);
+    const sparkBreakdown = (eng) => {
+      if (eng.driver_rss_mib != null && eng.executor_rss_mib != null) {
+        return ` · ${fmtNum(eng.peak_rss_mib, 0)} MiB (${fmtNum(eng.driver_rss_mib, 0)} drv + ${fmtNum(eng.executor_rss_mib, 0)} exec)`;
+      }
+      return eng.peak_rss_mib ? ` · Peak ${fmtNum(eng.peak_rss_mib, 0)} MiB Cluster RSS` : "";
+    };
     const statusBadge = (eng, isSpark) => {
       if (eng.status === "crashed") return `<strong style="color:var(--danger)">CRASHED (exit ${eng.exit_code}) @ ${eng.elapsed_seconds.toFixed(2)}s · Peak ${fmtNum(eng.peak_rss_mib, 0)} MiB RSS</strong>`;
-      if (eng.status === "completed") return `<strong style="color:var(--ok)">COMPLETED @ ${eng.elapsed_seconds.toFixed(2)}s${isSpark ? " (512m Driver + 2×768m Executors)" : ""}</strong>`;
-      if (eng.status === "running") return `<strong style="color:var(--accent)">RUNNING ${eng.elapsed_seconds.toFixed(1)}s · ${fmtNum(eng.current_rss_mib, 0)} MiB ${isSpark ? "Driver (+ 2×768m Cluster)" : "RSS"}</strong>`;
+      if (eng.status === "completed") return `<strong style="color:var(--ok)">COMPLETED @ ${eng.elapsed_seconds.toFixed(2)}s${isSpark ? sparkBreakdown(eng) : ""}</strong>`;
+      if (eng.status === "running") return `<strong style="color:var(--accent)">RUNNING ${eng.elapsed_seconds.toFixed(1)}s · ${fmtNum(eng.current_rss_mib, 0)} MiB ${isSpark ? "Cluster RSS (Driver + Workers)" : "RSS"}</strong>`;
       return `<span class="muted">${esc(eng.status)}</span>`;
     };
 
@@ -306,7 +312,7 @@
           <div id="bench-pd-stage" class="replay-stage"></div>
         </div>
         <div class="replay-track">
-          <div class="replay-head"><span>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×768m Executors)</span><span id="bench-sp-badge"></span></div>
+          <div class="replay-head"><span>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×640m Executors, ${lim} MiB Budget)</span><span id="bench-sp-badge"></span></div>
           <div class="replay-bar"><div id="bench-sp-fill" class="replay-fill spark"></div></div>
           <div id="bench-sp-stage" class="replay-stage"></div>
         </div>
@@ -575,9 +581,10 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ scenario, count: Number(count) || 600 }),
       });
+      const poisonNote = data.poison_events ? ` · ${data.poison_events} poison` : "";
       state.lastDispatchedText = `${fmtNum(data.events_sent)} sent`;
-      state.lastDispatchedSub = `${data.beyond_watermark_events} past-WM · ${data.within_watermark_events} late-OK · ${data.duplicate_events} dups`;
-      log.textContent = `Dispatched ${fmtNum(data.events_sent)} events (${data.beyond_watermark_events} past-watermark, ${data.within_watermark_events} in-watermark, ${data.duplicate_events} duplicates) to ${data.topic} at ${new Date(data.dispatched_at).toLocaleTimeString()}.`;
+      state.lastDispatchedSub = `${data.beyond_watermark_events} past-WM · ${data.within_watermark_events} late-OK · ${data.duplicate_events} dups${poisonNote}`;
+      log.textContent = `Dispatched ${fmtNum(data.events_sent)} events (${data.beyond_watermark_events} past-watermark, ${data.within_watermark_events} in-watermark, ${data.duplicate_events} duplicates${poisonNote}) to ${data.topic} at ${new Date(data.dispatched_at).toLocaleTimeString()}.`;
       [2500, 6000, 10000, 15000].forEach((ms) => setTimeout(() => {
         refreshStreaming();
         refreshClusterStatus();
@@ -601,7 +608,7 @@
       parts.push(`<strong>PageRank Spark Compute:</strong> ${fmtBytes(pStage.input_bytes)} read / ${fmtBytes(pStage.shuffle_read_bytes)} shuffle · ${fmtNum(pStage.tasks)} tasks · ${pStage.failed_task_attempts || 0} fails`);
     }
     if (trials.length) {
-      parts.push(`Threshold sweep: ${trials.map((t) => `w≥${t.min_edge_weight}: ${fmtNum(t.edge_count)} edges in ${(t.runtime_ms / 1000).toFixed(1)}s`).join(" · ")}`);
+      parts.push(`Threshold sensitivity: ${trials.map((t) => `w≥${t.min_edge_weight}: ${fmtNum(t.edge_count)} edges${t.runtime_ms != null ? ` (${(t.runtime_ms / 1000).toFixed(1)}s)` : ""}`).join(" · ")}`);
     }
     $("graph-scale-banner").innerHTML = parts.join("<br/>") || "GraphFrames metrics loaded.";
   }

@@ -576,56 +576,115 @@ def create_app(
         late_within = 0
         late_beyond = 0
         dup_count = 0
+        poison_count = 0
         events: list[dict[str, Any]] = []
         batch_tag = uuid.uuid4().hex[:8]
-        for idx in range(count):
-            if focus_tuple is not None and scenario == "peak_hour_rush" and idx % 5 != 0:
-                pid, aisle_id, dept_id = focus_tuple
-            elif scenario == "peak_hour_rush" and catalog and idx % 4 != 0:
-                pid, aisle_id, dept_id = catalog[idx % min(8, len(catalog))]
-            elif catalog:
-                pid, aisle_id, dept_id = rng.choices(catalog, weights=weights, k=1)[0]
-            else:
-                pid, aisle_id, dept_id = focus_tuple
-            if scenario == "out_of_order_late":
-                if idx % 5 == 0:
-                    # Strictly behind Spark's active watermark even across idle pauses (never future-dated).
-                    beyond_anchor = (
-                        min(now_utc - timedelta(seconds=75), active_wm - timedelta(seconds=15))
-                        if active_wm is not None
-                        else (now_utc - timedelta(seconds=150))
-                    )
+        if scenario == "feed_replay":
+            feed_path = (settings.application_root or Path("/workspace")) / "data" / "synthesized" / "latest" / "events.parquet"
+            if not feed_path.is_file():
+                return _error(
+                    request,
+                    503,
+                    "feed_replay_unavailable",
+                    "Synthesized full event feed (events.parquet) is not mounted in this environment.",
+                )
+            import pyarrow.parquet as pq
+
+            pf = pq.ParquetFile(feed_path)
+            rg_idx = rng.randrange(max(1, pf.num_row_groups))
+            table = pf.read_row_group(
+                rg_idx,
+                columns=["user_id", "order_id", "product_id", "add_to_cart_order", "reordered", "aisle_id", "department_id"],
+            )
+            feed_rows = table.slice(0, min(count, table.num_rows)).to_pylist()
+            beyond_anchor = (
+                min(now_utc - timedelta(seconds=75), active_wm - timedelta(seconds=15))
+                if active_wm is not None
+                else (now_utc - timedelta(seconds=150))
+            )
+            for idx, src_row in enumerate(feed_rows):
+                slot = idx % 40
+                if slot == 1:
                     ev_dt = beyond_anchor - timedelta(seconds=(idx % 15))
                     late_beyond += 1
-                elif idx % 5 == 1:
-                    # Late but within the 30s watermark (now - 18s).
+                elif slot == 2:
                     ev_dt = now_utc - timedelta(seconds=18)
                     late_within += 1
+                elif idx < int(len(feed_rows) * 0.75):
+                    ev_dt = now_utc - timedelta(seconds=31 + (idx % 14))
                 else:
-                    ev_dt = now_utc - timedelta(seconds=idx % 5)
-            elif idx < int(count * 0.75):
-                ev_dt = now_utc - timedelta(seconds=31 + (idx % 14))
-            else:
-                ev_dt = now_utc - timedelta(seconds=idx % 3)
-            ev = {
-                "event_id": f"cr-{batch_tag}-{idx}",
-                "order_id": 9_000_000 + (idx // 4),
-                "user_id": cohort_users[idx % len(cohort_users)],
-                "product_id": pid,
-                "add_to_cart_order": (idx % 6) + 1,
-                "reordered": idx % 2 == 0,
-                "aisle_id": aisle_id,
-                "department_id": dept_id,
-                "order_dow": ev_dt.weekday(),
-                "order_hour_of_day": ev_dt.hour,
-                "event_time_epoch_ms": int(ev_dt.timestamp() * 1000),
-                "event_time_iso": ev_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
-                "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
-            }
-            events.append(ev)
-            if scenario == "out_of_order_late" and idx % 10 == 2:
-                events.append(dict(ev))
-                dup_count += 1
+                    ev_dt = now_utc - timedelta(seconds=idx % 3)
+                ev: dict[str, Any] = {
+                    "event_id": f"fr-{batch_tag}-{idx}",
+                    "order_id": int(src_row["order_id"]),
+                    "user_id": int(src_row["user_id"]),
+                    "product_id": int(src_row["product_id"]),
+                    "add_to_cart_order": max(1, int(src_row["add_to_cart_order"])),
+                    "reordered": bool(src_row["reordered"]),
+                    "aisle_id": max(1, int(src_row["aisle_id"])),
+                    "department_id": max(1, int(src_row["department_id"])),
+                    "order_dow": ev_dt.weekday(),
+                    "order_hour_of_day": ev_dt.hour,
+                    "event_time_epoch_ms": int(ev_dt.timestamp() * 1000),
+                    "event_time_iso": ev_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+                    "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
+                }
+                if idx % 100 == 17:
+                    ev["product_id"] = "MALFORMED"
+                    poison_count += 1
+                events.append(ev)
+                if idx % 20 == 3:
+                    events.append(dict(ev))
+                    dup_count += 1
+        else:
+            for idx in range(count):
+                if focus_tuple is not None and scenario == "peak_hour_rush" and idx % 5 != 0:
+                    pid, aisle_id, dept_id = focus_tuple
+                elif scenario == "peak_hour_rush" and catalog and idx % 4 != 0:
+                    pid, aisle_id, dept_id = catalog[idx % min(8, len(catalog))]
+                elif catalog:
+                    pid, aisle_id, dept_id = rng.choices(catalog, weights=weights, k=1)[0]
+                else:
+                    pid, aisle_id, dept_id = focus_tuple
+                if scenario == "out_of_order_late":
+                    if idx % 5 == 0:
+                        # Strictly behind Spark's active watermark even across idle pauses (never future-dated).
+                        beyond_anchor = (
+                            min(now_utc - timedelta(seconds=75), active_wm - timedelta(seconds=15))
+                            if active_wm is not None
+                            else (now_utc - timedelta(seconds=150))
+                        )
+                        ev_dt = beyond_anchor - timedelta(seconds=(idx % 15))
+                        late_beyond += 1
+                    elif idx % 5 == 1:
+                        # Late but within the 30s watermark (now - 18s).
+                        ev_dt = now_utc - timedelta(seconds=18)
+                        late_within += 1
+                    else:
+                        ev_dt = now_utc - timedelta(seconds=idx % 5)
+                elif idx < int(count * 0.75):
+                    ev_dt = now_utc - timedelta(seconds=31 + (idx % 14))
+                else:
+                    ev_dt = now_utc - timedelta(seconds=idx % 3)
+                ev = {
+                    "event_id": f"cr-{batch_tag}-{idx}",
+                    "order_id": 9_000_000 + (idx // 4),
+                    "user_id": cohort_users[idx % len(cohort_users)],
+                    "product_id": pid,
+                    "add_to_cart_order": (idx % 6) + 1,
+                    "reordered": idx % 2 == 0,
+                    "aisle_id": aisle_id,
+                    "department_id": dept_id,
+                    "order_dow": ev_dt.weekday(),
+                    "order_hour_of_day": ev_dt.hour,
+                    "event_time_epoch_ms": int(ev_dt.timestamp() * 1000),
+                    "event_time_iso": ev_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+                    "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
+                }
+                events.append(ev)
+                if scenario == "out_of_order_late" and idx % 10 == 2:
+                    events.append(dict(ev))
+                    dup_count += 1
 
         try:
             producer = KafkaProducer(
@@ -651,11 +710,12 @@ def create_app(
             "scenario": scenario,
             "topic": settings.kafka_topic,
             "events_sent": len(events),
-            "base_events": count,
+            "base_events": len(events) - dup_count,
             "late_events": late_within + late_beyond,
             "within_watermark_events": late_within,
             "beyond_watermark_events": late_beyond,
             "duplicate_events": dup_count,
+            "poison_events": poison_count,
             "dispatched_at": now_utc,
         }
 

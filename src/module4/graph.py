@@ -84,6 +84,7 @@ def pagerank(
     max_iter: int = 10,
     *,
     deduplicate_edges: bool = True,
+    edge_partitions: int | None = None,
 ):
     """Run topology-only GraphFrames PageRank."""
     if not 0.0 < reset_probability < 1.0:
@@ -92,6 +93,8 @@ def pagerank(
         raise ValueError("max_iter must be positive")
     vertex_frame = vertices.select("id").distinct()
     edge_frame = edges.select("src", "dst").distinct() if deduplicate_edges else edges.select("src", "dst")
+    if edge_partitions is not None and edge_partitions > 0:
+        edge_frame = edge_frame.repartition(edge_partitions, "src")
     from graphframes import GraphFrame
 
     graph = GraphFrame(vertex_frame, edge_frame)
@@ -100,7 +103,14 @@ def pagerank(
     )
 
 
-def build_metrics(vertices, edges, reset_probability=0.15, max_iter=10):
+def build_metrics(
+    vertices,
+    edges,
+    reset_probability=0.15,
+    max_iter=10,
+    *,
+    edge_partitions: int | None = None,
+):
     """Join graph topology metrics with PageRank for every graph vertex."""
     topology = weighted_degree(edges, vertices)
     ranks = pagerank(
@@ -109,6 +119,7 @@ def build_metrics(vertices, edges, reset_probability=0.15, max_iter=10):
         reset_probability,
         max_iter,
         deduplicate_edges=False,
+        edge_partitions=edge_partitions,
     ).withColumnRenamed("id", "product_id")
     return topology.join(ranks, "product_id", "left")
 

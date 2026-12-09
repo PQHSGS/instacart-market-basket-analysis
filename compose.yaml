@@ -108,7 +108,7 @@ services:
       target: spark
     image: instacart-spark:3.5.5
     hostname: spark-worker
-    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1536m", "spark://spark-master:7077"]
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "2048m", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
       - stream_checkpoint_data:/run/checkpoints
@@ -128,7 +128,7 @@ services:
       target: spark
     image: instacart-spark:3.5.5
     hostname: spark-worker-2
-    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "1536m", "spark://spark-master:7077"]
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "2048m", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
       - stream_checkpoint_data:/run/checkpoints

@@ -196,7 +196,7 @@ def tune_als(
     trial_params = _trial_grid(max_trials)
     from pyspark import StorageLevel
     started = time.perf_counter()
-    full_training = build_prior_interactions(split["training"]).persist(StorageLevel.DISK_ONLY)
+    full_training = build_prior_interactions(split["training"]).persist(StorageLevel.MEMORY_AND_DISK)
     full_training_rows = full_training.count()
     full_truth = split["validation_truth"].cache()
     full_truth.count()
@@ -241,7 +241,7 @@ def tune_als(
         spark_context.setJobGroup("module4.als.pilot_baseline", "Module 4 pilot baselines", True)
         pilot_fallback = None
         try:
-            pilot_fallback = popularity_products(pilot_training, 20).persist(StorageLevel.DISK_ONLY)
+            pilot_fallback = popularity_products(pilot_training, 20).persist(StorageLevel.MEMORY_AND_DISK)
             pilot_top10 = pilot_fallback.where("als_rank <= 10")
             baseline_frames = {
                 "global_popularity": global_popularity(pilot_training, users, 10, pilot_top10),
@@ -286,7 +286,7 @@ def tune_als(
         spark_context.setJobGroup("module4.als.full_baseline", "Module 4 full internal baselines", True)
         full_fallback = None
         try:
-            full_fallback = popularity_products(full_training, 20).persist(StorageLevel.DISK_ONLY)
+            full_fallback = popularity_products(full_training, 20).persist(StorageLevel.MEMORY_AND_DISK)
             full_top10 = full_fallback.where("als_rank <= 10")
             full_baselines = {
                 "global_popularity": global_popularity(full_training, full_users, 10, full_top10),

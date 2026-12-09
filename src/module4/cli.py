@@ -28,7 +28,7 @@ from ..common.runtime import (
     save_redacted_json,
     validate_run_id,
 )
-from ..common.spark import clear_job_group, materialize_disk, spark_conf_summary, stop_spark_safely
+from ..common.spark import clear_job_group, spark_conf_summary, stage_parquet, stop_spark_safely
 from .als_pipeline import run_als
 from .config import Config, session
 from .data import enrich_prior, read_inputs, read_user_features, validate_inputs, validate_source_receipts
@@ -301,7 +301,9 @@ def main(argv=None):
     try:
         spark = session(config, output / "eventlog")
         checkpoint_path = config.root.rstrip("/") + "/checkpoints/module4/" + run_id
+        staging_path = config.root.rstrip("/") + "/staging/" + run_id
         spark.sparkContext.setCheckpointDir(checkpoint_path)
+        spark.conf.set("spark.it4931.staging_dir", staging_path)
         report["checkpoint"] = {"path": checkpoint_path, "ownership": run_id, "retention": "retained for audit"}
         report["environment"].update(_runtime_metadata(spark))
         report["preflight"] = (
@@ -347,7 +349,7 @@ def main(argv=None):
                 pair_readiness={"ready": False, "status": "not_requested"},
             )
         else:
-            prior = materialize_disk(enrich_prior(tables))
+            prior = stage_parquet(enrich_prior(tables), "enriched_prior")
             if args.command in {"graph", "all"}:
                 current_stage = "graph_build_and_metrics"
                 stage_started = time.perf_counter()

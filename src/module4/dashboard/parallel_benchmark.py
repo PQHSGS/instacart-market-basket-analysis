@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+import http.client
+import json
 import os
 from pathlib import Path
 import socket
@@ -17,6 +19,8 @@ MEMORY_LIMIT_MIB = 2048
 _PANDAS_LIMIT_BYTES = MEMORY_LIMIT_MIB * 1024 * 1024
 _PANDAS_TIMEOUT_S = 60.0
 _SPARK_TIMEOUT_S = 180.0
+_WORKER_SERVICES = ("spark-worker", "spark-worker-2")
+_DOCKER_SOCKET = "/var/run/docker.sock"
 
 _PANDAS_SCRIPT = """
 import os, sys, time
@@ -49,7 +53,7 @@ from pyspark.sql import SparkSession, functions as F
 
 prior_path, orders_path, master = sys.argv[1], sys.argv[2], sys.argv[3]
 t0 = time.monotonic()
-print(f"[{time.monotonic()-t0:.2f}s] Starting Spark ({master}, driver=512m + 2x768m cluster executors -> 2.0 GiB total)...", flush=True)
+print(f"[{time.monotonic()-t0:.2f}s] Starting Spark ({master}, 512m Driver + 2x640m Executors within 2.0 GiB ceiling)...", flush=True)
 builder = (
     SparkSession.builder.master(master)
     .appName("live-parallel-benchmark")
@@ -61,7 +65,7 @@ builder = (
 )
 if master.startswith("spark://"):
     builder = (
-        builder.config("spark.executor.memory", "768m")
+        builder.config("spark.executor.memory", "640m")
         .config("spark.cores.max", "2")
         .config("spark.executor.cores", "1")
         .config("spark.driver.host", socket.gethostname())
@@ -123,6 +127,69 @@ def _proc_tree_rss_mib(root_pid: int) -> float | None:
     return round(total, 1)
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """Stdlib Unix-socket HTTP client for reading live Spark Worker container RSS deltas."""
+
+    def __init__(self, socket_path: str, timeout: float = 2.0) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def _docker_api(path: str) -> Any | None:
+    if not (hasattr(socket, "AF_UNIX") and Path(_DOCKER_SOCKET).exists()):
+        return None
+    conn = _UnixHTTPConnection(_DOCKER_SOCKET, timeout=2.0)
+    try:
+        conn.request("GET", path)
+        resp = conn.getresponse()
+        if resp.status != 200:
+            return None
+        raw = resp.read()
+        return json.loads(raw.decode("utf-8")) if raw else None
+    except Exception:
+        return None
+    finally:
+        conn.close()
+
+
+def _worker_container_ids() -> list[str]:
+    items = _docker_api("/containers/json")
+    if not isinstance(items, list):
+        return []
+    ids: list[str] = []
+    for item in items:
+        labels = item.get("Labels") or {}
+        if labels.get("com.docker.compose.service") in _WORKER_SERVICES:
+            ids.append(str(item["Id"]))
+    return ids
+
+
+def _worker_anon_rss_mib(container_ids: list[str]) -> float:
+    total_bytes = 0
+    for cid in container_ids:
+        payload = _docker_api(f"/containers/{cid}/stats?stream=false&one-shot=true")
+        if not isinstance(payload, dict):
+            continue
+        mem = payload.get("memory_stats") or {}
+        stats = mem.get("stats") or {}
+        anon = stats.get("anon")
+        if anon is None:
+            anon = stats.get("rss")
+        if anon is not None:
+            total_bytes += int(anon)
+        else:
+            usage = int(mem.get("usage") or 0)
+            cache = int(stats.get("inactive_file") or stats.get("cache") or 0)
+            total_bytes += max(0, usage - cache)
+    return round(total_bytes / (1024.0 * 1024.0), 1)
+
+
 @dataclass
 class _EngineState:
     status: str = "idle"
@@ -130,6 +197,8 @@ class _EngineState:
     elapsed_seconds: float = 0.0
     current_rss_mib: float = 0.0
     peak_rss_mib: float = 0.0
+    driver_rss_mib: float | None = None
+    executor_rss_mib: float | None = None
     exit_code: int | None = None
     summary: str | None = None
     rss_samples: list[dict[str, float]] = field(default_factory=list)
@@ -158,6 +227,8 @@ class ParallelBenchmarkRunner:
             "elapsed_seconds": round(eng.elapsed_seconds, 2),
             "current_rss_mib": round(eng.current_rss_mib, 1),
             "peak_rss_mib": round(eng.peak_rss_mib, 1),
+            "driver_rss_mib": round(eng.driver_rss_mib, 1) if eng.driver_rss_mib is not None else None,
+            "executor_rss_mib": round(eng.executor_rss_mib, 1) if eng.executor_rss_mib is not None else None,
             "exit_code": eng.exit_code,
             "summary": eng.summary,
             "rss_samples": list(eng.rss_samples),
@@ -188,14 +259,18 @@ class ParallelBenchmarkRunner:
             raise FileNotFoundError(
                 f"Full cleaned Parquet files not found under {self._app_root / 'data' / 'clean'}."
             )
+        worker_ids = _worker_container_ids() if str(self._spark_master).startswith("spark://") else []
+        worker_baseline_mib = _worker_anon_rss_mib(worker_ids) if worker_ids else 0.0
         with self._lock:
             if self._pandas.status == "running" or self._spark.status == "running":
                 return self._snapshot_locked()
             now = time.monotonic()
             self._pandas = _EngineState(status="running", started_at=now)
             self._pandas.logs.append(f"[0.00s] Launching single-node Pandas (cap {MEMORY_LIMIT_MIB} MiB)...")
-            self._spark = _EngineState(status="running", started_at=now)
-            self._spark.logs.append(f"[0.00s] Launching Spark ({self._spark_master}, cap {MEMORY_LIMIT_MIB} MiB)...")
+            self._spark = _EngineState(status="running", started_at=now, driver_rss_mib=0.0, executor_rss_mib=0.0)
+            self._spark.logs.append(
+                f"[0.00s] Launching Spark ({self._spark_master}, cap {MEMORY_LIMIT_MIB} MiB; {len(worker_ids)} worker containers tracked)..."
+            )
 
             pd_env = {
                 **os.environ,
@@ -223,15 +298,15 @@ class ParallelBenchmarkRunner:
             self._spark.process = p_sp
             snap = self._snapshot_locked()
 
-        for engine_name, proc, enforce_rss, timeout_s in (
-            ("pandas", p_pd, True, _PANDAS_TIMEOUT_S),
-            ("spark", p_sp, False, _SPARK_TIMEOUT_S),
+        for engine_name, proc, enforce_rss, timeout_s, w_ids, w_base in (
+            ("pandas", p_pd, True, _PANDAS_TIMEOUT_S, [], 0.0),
+            ("spark", p_sp, False, _SPARK_TIMEOUT_S, worker_ids, worker_baseline_mib),
         ):
             reader = threading.Thread(target=self._read_output, args=(engine_name, proc), daemon=True)
             reader.start()
             threading.Thread(
                 target=self._monitor_proc,
-                args=(engine_name, proc, reader, enforce_rss, timeout_s),
+                args=(engine_name, proc, reader, enforce_rss, timeout_s, w_ids, w_base),
                 daemon=True,
             ).start()
         return snap
@@ -256,21 +331,28 @@ class ParallelBenchmarkRunner:
         reader: threading.Thread,
         enforce_rss_kill: bool,
         timeout_s: float,
+        worker_ids: list[str],
+        worker_baseline_mib: float,
     ) -> None:
         while proc.poll() is None:
             now = time.monotonic()
-            rss = _proc_tree_rss_mib(proc.pid)
+            proc_rss = _proc_tree_rss_mib(proc.pid)
+            exec_rss_delta = max(0.0, _worker_anon_rss_mib(worker_ids) - worker_baseline_mib) if worker_ids else 0.0
             with self._lock:
                 st = self._state_for(name)
                 elapsed = max(0.0, now - (st.started_at or now))
                 st.elapsed_seconds = elapsed
-                if rss is not None:
-                    st.current_rss_mib = rss
-                    st.peak_rss_mib = max(st.peak_rss_mib, rss)
-                    st.rss_samples.append({"t": round(elapsed, 2), "rss_mib": rss})
-                    if enforce_rss_kill and rss > MEMORY_LIMIT_MIB:
+                if proc_rss is not None:
+                    total_rss = round(proc_rss + exec_rss_delta, 1)
+                    st.current_rss_mib = total_rss
+                    st.peak_rss_mib = max(st.peak_rss_mib, total_rss)
+                    if name == "spark":
+                        st.driver_rss_mib = round(proc_rss, 1)
+                        st.executor_rss_mib = round(exec_rss_delta, 1)
+                    st.rss_samples.append({"t": round(elapsed, 2), "rss_mib": total_rss})
+                    if enforce_rss_kill and total_rss > MEMORY_LIMIT_MIB:
                         st.logs.append(
-                            f"[{elapsed:.2f}s] Process RSS {rss:.0f} MiB exceeded {MEMORY_LIMIT_MIB} MiB limit -> SIGKILL (137)"
+                            f"[{elapsed:.2f}s] Process RSS {total_rss:.0f} MiB exceeded {MEMORY_LIMIT_MIB} MiB limit -> SIGKILL (137)"
                         )
                         proc.kill()
                         break
@@ -278,7 +360,7 @@ class ParallelBenchmarkRunner:
                     st.logs.append(f"[{elapsed:.2f}s] Timed out after {timeout_s:.0f}s -> SIGKILL")
                     proc.kill()
                     break
-            time.sleep(0.25)
+            time.sleep(0.35 if worker_ids else 0.25)
 
         exit_code = proc.wait()
         reader.join(timeout=1.5)

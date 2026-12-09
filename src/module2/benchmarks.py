@@ -249,5 +249,5 @@ def benchmark_cache(spark, tables, config):
         "warmups": warmups,
         "materializations": materializations,
         "outputs_equal": True,
-        "scope": "persist reused intermediate fact-dimension join; build cost reported separately",
+        "scope": "persist reused intermediate fact-dimension join (MEMORY_AND_DISK); containers cannot purge OS page cache, so evaluate Input Bytes & InMemoryTableScan alongside wall time",
     }

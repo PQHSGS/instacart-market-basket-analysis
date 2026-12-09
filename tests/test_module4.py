@@ -138,6 +138,7 @@ def test_recommend_top_k_resolves_score_ties_before_cutting_membership(spark):
             )
             return users.select("user_id").join(recs, "user_id")
 
+    spark.catalog.clearCache()
     cache_before = spark.sparkContext._jsc.getPersistentRDDs().size()
     result = recommend_top_k(EqualScoreModel(), spark.createDataFrame([(1,)], "user_id int"), 2)
     assert [row.product_id for row in result.orderBy("als_rank").collect()] == [1, 2]

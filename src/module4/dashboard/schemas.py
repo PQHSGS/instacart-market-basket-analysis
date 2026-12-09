@@ -348,7 +348,7 @@ class HybridServeResponse(StrictResponse):
 
 
 class StreamTriggerRequest(StrictResponse):
-    scenario: Literal["normal", "peak_hour_rush", "out_of_order_late"] = "peak_hour_rush"
+    scenario: Literal["normal", "peak_hour_rush", "out_of_order_late", "feed_replay"] = "peak_hour_rush"
     count: StrictInt = Field(default=600, ge=50, le=3000)
     focus_product_id: StrictInt | None = Field(default=None, gt=0)
 
@@ -363,6 +363,7 @@ class StreamTriggerResponse(StrictResponse):
     within_watermark_events: StrictInt = Field(ge=0)
     beyond_watermark_events: StrictInt = Field(ge=0)
     duplicate_events: StrictInt = Field(ge=0)
+    poison_events: StrictInt = Field(default=0, ge=0)
     dispatched_at: datetime
 
 
@@ -388,6 +389,8 @@ class BenchmarkEngineStatus(StrictResponse):
     elapsed_seconds: FiniteFloat = Field(ge=0)
     current_rss_mib: FiniteFloat = Field(ge=0)
     peak_rss_mib: FiniteFloat = Field(ge=0)
+    driver_rss_mib: FiniteFloat | None = None
+    executor_rss_mib: FiniteFloat | None = None
     exit_code: StrictInt | None
     summary: StrictStr | None
     rss_samples: list[PandasRssSample]
