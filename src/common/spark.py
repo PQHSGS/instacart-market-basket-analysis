@@ -221,13 +221,25 @@ def hdfs_write_json(spark: Any, path: str, value: Mapping[str, Any], *, overwrit
 
 
 def read_iceberg_snapshots(spark: Any, table_fqn: str, *, limit: int = 5) -> list[dict[str, Any]]:
-    """Query committed Iceberg snapshot metadata ordered newest-first."""
-    rows = (
-        spark.table(f"{table_fqn}.snapshots")
-        .orderBy("committed_at", ascending=False)
-        .limit(int(limit))
-        .collect()
+    """Query Iceberg snapshots ordered with the active ``main`` branch snapshot first."""
+    refs = (
+        spark.table(f"{table_fqn}.refs")
+        .where("name = 'main' AND type = 'BRANCH'")
+        .select("snapshot_id")
+        .take(1)
     )
+    active_snapshot_id = int(refs[0]["snapshot_id"]) if refs else None
+    snapshots_table = spark.table(f"{table_fqn}.snapshots")
+    if int(limit) == 1 and active_snapshot_id is not None:
+        rows = snapshots_table.where(f"snapshot_id = {active_snapshot_id}").take(1)
+    else:
+        rows = list(snapshots_table.orderBy("committed_at", ascending=False).limit(int(limit)).collect())
+        if active_snapshot_id is not None and not any(int(r["snapshot_id"]) == active_snapshot_id for r in rows):
+            active_rows = snapshots_table.where(f"snapshot_id = {active_snapshot_id}").take(1)
+            if active_rows:
+                rows = [*active_rows, *rows[: max(0, int(limit) - len(active_rows))]]
+        elif active_snapshot_id is not None:
+            rows.sort(key=lambda r: (0 if int(r["snapshot_id"]) == active_snapshot_id else 1))
     snapshots: list[dict[str, Any]] = []
     for row in rows:
         committed = row["committed_at"]
