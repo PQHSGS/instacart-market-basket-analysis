@@ -43,21 +43,6 @@ def ensure_graph_indexes(collection) -> None:
 def snapshot_validation(collection, version_field, version, expected_count, run_id):
     query = {version_field: version, "run_id": run_id}
     count = int(collection.count_documents(query))
-    logical_keys = (
-        {"user_id": "$user_id", "product_id": "$product_id"}
-        if version_field == "model_version"
-        else {"product_id": "$product_id"}
-    )
-    duplicate = list(
-        collection.aggregate(
-            [
-                {"$match": query},
-                {"$group": {"_id": logical_keys, "n": {"$sum": 1}}},
-                {"$match": {"n": {"$gt": 1}}},
-                {"$limit": 1},
-            ]
-        )
-    )
     indexes = collection.index_information()
     specs = RECOMMENDATION_INDEX_SPECS if version_field == "model_version" else GRAPH_INDEX_SPECS
     expected_indexes = {opts["name"]: (keys, bool(opts.get("unique", False))) for keys, opts in specs}
@@ -68,14 +53,35 @@ def snapshot_validation(collection, version_field, version, expected_count, run_
         if name in indexes
         and (list(indexes[name]["key"]) != keys or bool(indexes[name].get("unique", False)) != unique)
     )
+    # Unique indexes enforced on temp/active collections guarantee zero key duplicates;
+    # fall back to $group only if expected unique indexes are missing or invalid.
+    duplicate_keys = 0
+    if missing_indexes or invalid_indexes:
+        logical_keys = (
+            {"user_id": "$user_id", "product_id": "$product_id"}
+            if version_field == "model_version"
+            else {"product_id": "$product_id"}
+        )
+        duplicate_keys = len(
+            list(
+                collection.aggregate(
+                    [
+                        {"$match": query},
+                        {"$group": {"_id": logical_keys, "n": {"$sum": 1}}},
+                        {"$match": {"n": {"$gt": 1}}},
+                        {"$limit": 1},
+                    ]
+                )
+            )
+        )
     return {
         "documents": count,
         "expected_documents": int(expected_count),
-        "duplicate_keys": len(duplicate),
+        "duplicate_keys": duplicate_keys,
         "indexes": sorted(indexes),
         "missing_indexes": missing_indexes,
         "invalid_indexes": invalid_indexes,
-        "valid": count == int(expected_count) and not duplicate and not missing_indexes and not invalid_indexes,
+        "valid": count == int(expected_count) and not duplicate_keys and not missing_indexes and not invalid_indexes,
     }
 
 
@@ -186,13 +192,16 @@ def _check_graph_metrics(frame, min_edge_weight):
         raise ValueError("min_edge_weight must be positive")
 
 
+BULK_PUBLICATION_TIMEOUT_MS = 600_000
+
+
 @contextmanager
 def publication_lock(config, run_id, lease_minutes=180):
     """Enforce a single writer across both Module 4 collection promotions."""
     from pymongo import ReturnDocument
     from pymongo.errors import DuplicateKeyError
 
-    with mongo_client(config.mongodb_uri) as client:
+    with mongo_client(config.mongodb_uri, timeout_ms=BULK_PUBLICATION_TIMEOUT_MS) as client:
         locks = client[config.mongo_database]["module4_publication_lock"]
         now = datetime.now(timezone.utc)
         try:
@@ -299,7 +308,11 @@ def publish_recommendations(
     documents = _iter_documents(
         frame, "model_version", model_version, run_id, "generated_at", now, recommendation_identity
     )
-    with (mongo_client(config.mongodb_uri) if client is None else nullcontext(client)) as active_client:
+    with (
+        mongo_client(config.mongodb_uri, timeout_ms=BULK_PUBLICATION_TIMEOUT_MS)
+        if client is None
+        else nullcontext(client)
+    ) as active_client:
         result = _write_snapshot(
             active_client[config.mongo_database],
             config.mongo_recommendation_collection,
@@ -346,7 +359,11 @@ def publish_graph_metrics(
         graph_identity,
         {"min_edge_weight": min_edge_weight},
     )
-    with (mongo_client(config.mongodb_uri) if client is None else nullcontext(client)) as active_client:
+    with (
+        mongo_client(config.mongodb_uri, timeout_ms=BULK_PUBLICATION_TIMEOUT_MS)
+        if client is None
+        else nullcontext(client)
+    ) as active_client:
         result = _write_snapshot(
             active_client[config.mongo_database],
             config.mongo_graph_collection,

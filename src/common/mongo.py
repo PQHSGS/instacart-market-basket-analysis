@@ -8,11 +8,19 @@ from typing import Any
 
 
 @contextmanager
-def mongo_client(uri: str, *, timeout_ms: int = 10_000) -> Iterator[Any]:
+def mongo_client(
+    uri: str,
+    *,
+    timeout_ms: int | None = 10_000,
+    server_selection_timeout_ms: int = 10_000,
+) -> Iterator[Any]:
     """Open a bounded-timeout MongoClient and close it cleanly on exit."""
     import pymongo
 
-    client = pymongo.MongoClient(uri, timeoutMS=timeout_ms, serverSelectionTimeoutMS=timeout_ms)
+    kwargs: dict[str, Any] = {"serverSelectionTimeoutMS": server_selection_timeout_ms}
+    if timeout_ms is not None:
+        kwargs["timeoutMS"] = timeout_ms
+    client = pymongo.MongoClient(uri, **kwargs)
     try:
         yield client
     finally:

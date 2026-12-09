@@ -113,3 +113,39 @@ def test_snapshot_rerun_converges_and_insert_failure_keeps_active_collection():
     with pytest.raises(RuntimeError, match="inserted 0 documents"):
         _write_snapshot(db, "graph", [], ensure_graph_indexes, "graph_version", "g2", "r2", 1)
     assert db["graph"].documents == original
+
+
+def test_publication_lock_uses_bulk_operation_timeout_without_slowing_server_selection(monkeypatch):
+    import pymongo
+    from src.module4 import sink_mongo
+
+    captured = {}
+
+    class _FakeLockCollection:
+        def find_one_and_update(self, *_args, **_kwargs):
+            return {"_id": "module4-active-publication", "run_id": "r1"}
+
+        def delete_one(self, *_args, **_kwargs):
+            return type("Result", (), {"deleted_count": 1})()
+
+    class _FakeClient:
+        def __getitem__(self, _db):
+            return {"module4_publication_lock": _FakeLockCollection()}
+
+        def close(self):
+            captured["closed"] = True
+
+    def fake_mongo_client(uri, **kwargs):
+        captured["uri"] = uri
+        captured["kwargs"] = kwargs
+        return _FakeClient()
+
+    monkeypatch.setattr(pymongo, "MongoClient", fake_mongo_client)
+    with sink_mongo.publication_lock(Config(mongodb_uri="mongodb://mongo:27017/instacart"), "r1"):
+        pass
+
+    assert captured["kwargs"] == {
+        "timeoutMS": sink_mongo.BULK_PUBLICATION_TIMEOUT_MS,
+        "serverSelectionTimeoutMS": 10_000,
+    }
+    assert captured["closed"] is True
