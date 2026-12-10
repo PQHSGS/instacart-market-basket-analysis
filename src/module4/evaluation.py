@@ -292,7 +292,7 @@ def offline_three_way_hybrid_recommendations(
         candidates = candidates.withColumn("_normalized_pr", F.lit(0.0))
 
     has_model_users = model_recommendations.select("user_id").distinct().withColumn("_has_model", F.lit(True))
-    candidates = candidates.join(has_model_users, "user_id", "left")
+    candidates = candidates.join(F.broadcast(has_model_users), "user_id", "left")
     if float(gamma) == 0.0:
         candidates = candidates.where(~F.coalesce(F.col("_has_model"), F.lit(False)) | F.col("_in_model"))
     scored = candidates.withColumn(

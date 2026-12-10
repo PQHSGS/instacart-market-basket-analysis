@@ -76,21 +76,27 @@ def _compute_user_history_features(history_prior, users, half_life_orders: int):
     from pyspark.sql import functions as F
 
     requested = users.select("user_id").distinct()
-    scoped = history_prior.join(requested, "user_id", "inner")
+    scoped = stage_parquet(
+        history_prior.select("user_id", "product_id", "order_id", "order_number")
+        .join(F.broadcast(requested), "user_id", "inner")
+        .groupBy("user_id", "product_id", "order_id")
+        .agg(F.max("order_number").cast("double").alias("order_number")),
+        "ranker_hist_scoped",
+    )
     user_totals = scoped.groupBy("user_id").agg(
-        F.max("order_number").cast("double").alias("_u_max_order"),
+        F.max("order_number").alias("_u_max_order"),
         F.countDistinct("order_id").cast("double").alias("_u_total_orders"),
     )
-    with_totals = scoped.join(user_totals, "user_id", "inner").withColumn(
-        "_basket_age", F.col("_u_max_order") - F.col("order_number").cast("double")
+    with_totals = scoped.join(F.broadcast(user_totals), "user_id", "inner").withColumn(
+        "_basket_age", F.col("_u_max_order") - F.col("order_number")
     )
     pair_agg = with_totals.groupBy("user_id", "product_id").agg(
         F.first("_u_max_order").alias("_u_max_order"),
         F.first("_u_total_orders").alias("_u_total_orders"),
-        F.countDistinct("order_id").cast("double").alias("_item_purchases"),
-        F.max("order_number").cast("double").alias("_last_order"),
-        F.min("order_number").cast("double").alias("_first_order"),
-        F.countDistinct(F.when(F.col("_basket_age") <= 2.0, F.col("order_id"))).cast("double").alias("_recent_hits"),
+        F.count(F.lit(1)).cast("double").alias("_item_purchases"),
+        F.max("order_number").alias("_last_order"),
+        F.min("order_number").alias("_first_order"),
+        F.sum(F.when(F.col("_basket_age") <= 2.0, 1.0).otherwise(0.0)).alias("_recent_hits"),
         F.sum(F.pow(F.lit(0.5), F.col("_basket_age") / F.lit(float(half_life_orders)))).alias("_reorder_raw"),
     )
     user_window = Window.partitionBy("user_id")
@@ -160,7 +166,7 @@ def _compute_graph_candidates(history_features, edges, cfg: RankerConfig):
         .select("src", "dst", "weight")
     )
     raw = (
-        anchors.join(top_directed, "src", "inner")
+        anchors.join(F.broadcast(top_directed), "src", "inner")
         .groupBy("user_id", F.col("dst").alias("product_id"))
         .agg(F.sum(F.col("f_reorder_recency") * F.log1p(F.col("weight").cast("double"))).alias("_raw_aff"))
     )
@@ -292,7 +298,7 @@ def _assemble_stage1_features(
             .join(als_feats, ["user_id", "product_id"], "left")
             .join(graph_feats, ["user_id", "product_id"], "left")
             .join(F.broadcast(item_priors), "product_id", "left")
-            .join(user_priors, "user_id", "left")
+            .join(F.broadcast(user_priors), "user_id", "left")
         )
         if pr_feats is not None:
             featured = featured.join(F.broadcast(pr_feats), "product_id", "left")
@@ -377,6 +383,9 @@ def fit_and_score_unified_ranker(
     owned_caches = []
     final_scored = None
     retain_final = False
+    prev_shuffle_partitions = spark.conf.get("spark.sql.shuffle.partitions", str(config.shuffle_partitions))
+    if int(prev_shuffle_partitions) >= 4:
+        spark.conf.set("spark.sql.shuffle.partitions", str(max(int(prev_shuffle_partitions), 96)))
     spark.sparkContext.setJobGroup("module4.ranker", "Module 4 vectorized two-stage MLlib ranker", True)
     try:
         # Step 1: Fit holdout ALS + fast Co-purchase Edges strictly on sampled prior holdout
@@ -572,6 +581,7 @@ def fit_and_score_unified_ranker(
             },
         }
     finally:
+        spark.conf.set("spark.sql.shuffle.partitions", prev_shuffle_partitions)
         clear_job_group(spark.sparkContext)
         for frame in reversed(owned_caches):
             frame.unpersist(blocking=False)

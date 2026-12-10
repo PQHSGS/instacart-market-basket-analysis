@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from ..common.spark import clear_job_group, stage_parquet
+from ..common.spark import clear_job_group, hdfs_exists, hdfs_read_json, hdfs_write_json, stage_parquet
 from .config import Config
 from .graph import (
     build_edges,
@@ -84,6 +84,41 @@ def run_graph(
         catalog_count = tables["products"].count()
         full_prior_count = prior.count()
         graph_scope = "full_catalog_vertices_and_prior_baskets"
+        graph_root = config.root.rstrip("/") + "/models/graph/" + graph_version
+        meta_path = graph_root + ".module4.json"
+        edges_path = graph_root + "/edges"
+        metrics_path = graph_root + "/metrics"
+        expected_graph_meta = {
+            "graph_version": graph_version,
+            "min_edge_weight": int(config.graph_min_edge_weight),
+            "reset_probability": float(config.graph_reset_probability),
+            "max_iter": int(config.graph_max_iter),
+            "catalog_products": int(catalog_count),
+            "prior_facts_total": int(full_prior_count),
+        }
+        if hdfs_exists(spark, graph_root) and hdfs_exists(spark, meta_path):
+            existing_meta = hdfs_read_json(spark, meta_path)
+            if all(existing_meta.get(k) == v for k, v in expected_graph_meta.items()):
+                metrics = spark.read.parquet(metrics_path).persist(StorageLevel.MEMORY_AND_DISK)
+                retain_metrics = True
+                edges = (
+                    spark.read.parquet(edges_path).persist(StorageLevel.MEMORY_AND_DISK)
+                    if retain_edges
+                    else None
+                )
+                graph_runtime = round((time.perf_counter() - graph_started) * 1000, 3)
+                print(f"[MODULE 4][GRAPH] Reused existing verified graph from HDFS: {graph_root}", flush=True)
+                return {
+                    "trials": existing_meta["trials"],
+                    "validation": existing_meta["validation"],
+                    "top20": existing_meta["top20"],
+                    "graph_version": graph_version,
+                    "mongo": {"published": False, "skipped": True},
+                    "metrics": metrics,
+                    **({"edges": edges} if retain_edges else {}),
+                    "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                    "graph_runtime_ms": graph_runtime,
+                }
 
         vertices = build_vertices(prior, tables["products"]).persist(StorageLevel.MEMORY_AND_DISK)
         cached.append(vertices)
@@ -235,6 +270,14 @@ def run_graph(
             for metric in ("pagerank", "weighted_degree", "neighbor_count")
         }
         graph_runtime = round((time.perf_counter() - graph_started) * 1000, 3)
+        final_edges.write.mode("overwrite").parquet(edges_path)
+        metrics.write.mode("overwrite").parquet(metrics_path)
+        hdfs_write_json(
+            spark,
+            meta_path,
+            {**expected_graph_meta, "trials": trials, "validation": validation, "top20": top20},
+            overwrite=True,
+        )
         retain_metrics = True
         if retain_edges:
             cached.remove(final_edges)

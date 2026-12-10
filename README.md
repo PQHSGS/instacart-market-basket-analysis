@@ -30,7 +30,7 @@ FastAPI + 3-Tab Control Room (:18000) ◀─────────────
 All Control Room views run on **`http://127.0.0.1:18000/`**:
 
 ### Full Live Stack (HDFS + Iceberg + Kafka + Spark Streaming + ML/Graph + Web UI)
-Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose (`4` Spark cores across `2` workers `× 3584m`; batch `2 × 2c × 2560m`, streaming `2 × 1c × 768m`):
+Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose (`4` Spark cores across `2` workers `× 3584m`; batch `2 × 2c × 2304m`, streaming `2 × 1c × 768m`):
 
 ```bash
 python scripts/dashboard/demo.py live-up
@@ -50,7 +50,7 @@ python scripts/dashboard/demo.py down RUN_ID
 ## Single Source of Truth (`config/pipeline.yaml`)
 
 All dataset, resource, model, streaming, and hybrid ablation knobs live in [`config/pipeline.yaml`](config/pipeline.yaml):
-- `profiles.full`: `executor_memory="2816m"`, `driver_memory="2048m"`, `total_cores=4`, `shuffle_partitions=24`, `als_blocks=16`
+- `profiles.full`: `executor_memory="2304m"`, `driver_memory="1536m"`, `total_cores=4`, `shuffle_partitions=24`, `als_blocks=16`
 - `models.als` & `models.ranker`: `rank=32`, `alpha=10.0`, `strength_col="strength_log"`, `max_iter=20`, `reg_param=0.05`, `max_train_users=15000`
 - `models.hybrid`: default `(alpha=0.5, beta=0.2, gamma=0.3)`, `output_top_k=20`, and 5-arm `ablation_weights` Pareto sweep
 - `streaming` & `streaming.live`: `30s/120s` live windows (`10s` slide, `30s` watermark, `5s` trigger), `instacart.events.dlq`, `spark_total_cores=2`, `spark_executor_memory="768m"`
