@@ -27,6 +27,7 @@ class _FailoverState:
     cores_current: int = 0
     container_name: str | None = None
     logs: deque[str] = field(default_factory=lambda: deque(maxlen=40))
+    evidence: dict[str, Any] = field(default_factory=dict)
 
 
 class WorkerRecoveryRunner:
@@ -65,6 +66,27 @@ class WorkerRecoveryRunner:
             return len(alive), sum(int(w.get("cores") or 0) for w in alive)
         return 0, 0
 
+    def _query_executor_placement(self) -> dict[str, Any]:
+        payload = query_spark_master_json(self._spark_master_ui_url) or {}
+        apps = []
+        for app in list(payload.get("activeapps") or []) + list(payload.get("completedapps") or []):
+            executors = []
+            for ex in app.get("executors") or []:
+                executors.append({
+                    "id": ex.get("id"),
+                    "host": ex.get("hostPort") or ex.get("host") or ex.get("worker"),
+                    "state": ex.get("state"),
+                    "cores": ex.get("cores"),
+                })
+            apps.append({
+                "id": app.get("id"),
+                "name": app.get("name"),
+                "state": app.get("state"),
+                "cores": app.get("cores"),
+                "executors": executors,
+            })
+        return {"workers_alive": len([w for w in (payload.get("workers") or []) if w.get("state") == "ALIVE"]), "apps": apps}
+
     def _snapshot_locked(self) -> dict[str, Any]:
         avail = self.is_available()
         st = self._state
@@ -81,6 +103,7 @@ class WorkerRecoveryRunner:
             "cores_before": st.cores_before,
             "cores_current": st.cores_current,
             "logs": list(st.logs),
+            "evidence": dict(st.evidence),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -108,9 +131,10 @@ class WorkerRecoveryRunner:
                 cores_before=c_before,
                 cores_current=c_before,
                 container_name=cname,
+                evidence={"placement_before": self._query_executor_placement(), "target_service": cname},
             )
             self._state.logs.append(f"[0.00s] Baseline: {w_before} ALIVE workers ({c_before} cores) on Spark Master.")
-            self._state.logs.append(f"[0.00s] Sending SIGKILL to {cname} ({cid[:12]})...")
+            self._state.logs.append(f"[0.00s] Recovery drill: sending SIGKILL to {cname} ({cid[:12]}) (controlled failure injection)...")
             snap = self._snapshot_locked()
 
         threading.Thread(target=self._run_failover, args=(cid, cname, w_before, now), daemon=True).start()
@@ -146,9 +170,12 @@ class WorkerRecoveryRunner:
                 w_cur, c_cur = self._query_spark_workers()
                 if w_cur < w_before:
                     detected_loss = True
+                    with self._lock:
+                        self._state.evidence["placement_after_loss"] = self._query_executor_placement()
+                        self._state.evidence["worker_loss_detected"] = True
                     self._append_log(
                         t0,
-                        f"Spark Master detected DEAD worker: {w_cur}/{w_before} workers ALIVE ({c_cur} cores). Streaming executor remains active on survivor.",
+                        f"Spark Master detected DEAD worker: {w_cur}/{w_before} workers ALIVE ({c_cur} cores). Executor relaunch/placement evidence captured.",
                         phase="respawning",
                         pct=55,
                         w=w_cur,
@@ -172,9 +199,13 @@ class WorkerRecoveryRunner:
             while time.monotonic() < reg_deadline:
                 w_cur, c_cur = self._query_spark_workers()
                 if w_cur >= w_before:
+                    with self._lock:
+                        self._state.evidence["placement_after_recovery"] = self._query_executor_placement()
+                        self._state.evidence["recovery_verified"] = True
+                        self._state.evidence["note"] = "Standalone may relaunch executors on survivors; it does not auto-rebalance healthy executors onto a returned worker."
                     self._append_log(
                         t0,
-                        f"Recovery complete: {w_cur}/{w_before} workers ALIVE ({c_cur} cores restored).",
+                        f"Recovery complete: {w_cur}/{w_before} workers ALIVE ({c_cur} cores restored). Placement evidence captured.",
                         phase="completed",
                         pct=100,
                         w=w_cur,
@@ -198,4 +229,5 @@ class WorkerRecoveryRunner:
                 st.phase = "failed"
                 st.running = False
                 st.elapsed_seconds = round(time.monotonic() - t0, 2)
+                st.evidence["error"] = str(exc)
                 st.logs.append(f"[{st.elapsed_seconds:.2f}s] Failover error: {exc}")

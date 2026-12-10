@@ -1,4 +1,4 @@
-# 1. Dataset Synthesis & Ingestion Knobs
+﻿# 1. Dataset Synthesis & Ingestion Knobs
 synthesis:
   scenario: "deterministic"        # default, mobile-fast, desktop-browse, uniform, deterministic
   scatter_weeks: 4                 # 1, 4, 13, 26, 52
@@ -129,3 +129,25 @@ resources:
 # 6. Checkpoint & Resume Policy
 execution:
   resume_policy: "enabled"         # enabled or disabled
+
+# 7. Demo / Control Room (truthful shared-cluster contract)
+dashboard:
+  demo_control_plane:
+    profile: "single_vm_standalone"
+    note: "Single 4-core Spark Standalone cluster is shared. Streaming and ad-hoc Spark jobs contend for workers; exclusive actions are serialized."
+    total_cluster_cores: 4
+    streaming_reserved_cores: 2
+    adhoc_job_cores: 2
+    actions:
+      stream_trigger:
+        label: "Kafka scenario trigger (producer)"
+        class: "read_only"
+      benchmark_parallel:
+        label: "Engine comparison rerun (Spark + Pandas)"
+        class: "cluster_exclusive"
+      worker_failover:
+        label: "Worker failure recovery drill"
+        class: "cluster_exclusive"
+      lakehouse_maintain:
+        label: "Iceberg sync/compaction"
+        class: "cluster_exclusive"

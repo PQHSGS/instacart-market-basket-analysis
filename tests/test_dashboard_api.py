@@ -340,7 +340,7 @@ def test_openapi_routes_and_no_wildcard_cors():
         health = client.get("/health")
         index = client.get("/")
     assert index.status_code == 200
-    assert "Instacart Big-Data Systems Control Room" in index.text
+    assert "Instacart Big-Data Demo Console" in index.text
     assert set(schema["paths"]) == {
         "/health",
         "/api/v1/recommendations/{user_id}",
@@ -356,6 +356,7 @@ def test_openapi_routes_and_no_wildcard_cors():
         "/api/v1/control-room/benchmarks",
         "/api/v1/graph/neighbors/{product_id}",
         "/api/v1/hybrid/serve/{user_id}",
+        "/api/v1/control-plane",
         "/api/v1/cluster/status",
         "/api/v1/cluster/worker-failover",
         "/api/v1/stream/trigger",
@@ -436,12 +437,20 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
 
         cluster = client.get("/api/v1/cluster/status")
         assert cluster.status_code == 200
-        assert "mongo" in cluster.json()
+        cbody = cluster.json()
+        assert "mongo" in cbody
+        assert "control_plane" in cbody
+        assert cbody["control_plane"]["resource_budget"]["total_cluster_cores"] == 4
+
+        cp = client.get("/api/v1/control-plane")
+        assert cp.status_code == 200
+        assert cp.json()["actions"]["stream_trigger"]["class"] == "read_only"
 
         failover_get = client.get("/api/v1/cluster/worker-failover")
         assert failover_get.status_code == 200
         assert failover_get.json()["available"] is False
         assert failover_get.json()["phase"] == "unavailable"
+        assert "evidence" in failover_get.json()
 
         failover_post = client.post("/api/v1/cluster/worker-failover")
         assert failover_post.status_code == 503
@@ -944,6 +953,8 @@ def test_cold_user_hybrid_fallback_and_cluster_mutex():
         try:
             conflict = client.post("/api/v1/benchmark/parallel")
             assert conflict.status_code == 409
-            assert conflict.json()["error"]["code"] == "cluster_busy"
+            body = conflict.json()["error"]
+            assert body["code"] == "cluster_exclusive_conflict"
+            assert "shared Spark cluster" in body["message"]
         finally:
             client.app.state.worker_recovery_runner._state.running = False

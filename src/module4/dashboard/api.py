@@ -1,4 +1,4 @@
-"""Read-only FastAPI surface for verified Module 4C recommendations and trends."""
+﻿"""Read-only FastAPI surface for verified Module 4C recommendations and trends."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from src.module4.hybrid.trend_reader import (
 )
 
 from .config import ApiConfig
+from .control_plane import build_control_plane_snapshot, evaluate_action, load_control_plane_config
 from .batch_readers import (
     BatchDatabaseFailure,
     BatchIndexUnavailable,
@@ -123,6 +124,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.api_config = config or ApiConfig.from_environment()
+        app.state.control_plane_config = load_control_plane_config(str(app.state.api_config.application_root))
+        app.state.last_stream_trigger = None
         app.state.parallel_benchmark_runner = ParallelBenchmarkRunner(
             app.state.api_config.application_root,
             spark_master=app.state.api_config.spark_master,
@@ -454,6 +457,7 @@ def create_app(
                 "streaming_trigger_disabled",
                 "Kafka live scenario trigger is disabled in this isolated read-only deployment.",
             )
+        # Producer-only action: does not consume Spark cluster cores.
         from kafka import KafkaProducer
 
         now_utc = datetime.now(timezone.utc)
@@ -745,7 +749,7 @@ def create_app(
                 "streaming_trigger_unavailable",
                 "Kafka broker is temporarily unavailable for live scenario dispatch.",
             )
-        return {
+        result = {
             "status": "dispatched",
             "scenario": scenario,
             "topic": settings.kafka_topic,
@@ -758,10 +762,22 @@ def create_app(
             "poison_events": poison_count,
             "dispatched_at": now_utc,
         }
+        request.app.state.last_stream_trigger = dict(result)
+        return result
+
+    @app.get(
+        "/api/v1/control-plane",
+        tags=["control-room"],
+    )
+    def control_plane(request: Request) -> dict[str, Any]:
+        snapshot = _control_plane_snapshot(request)
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
 
     @app.get(
         "/api/v1/cluster/status",
         response_model=ClusterStatusResponse,
+        responses={503: {"model": ErrorEnvelope}},
         tags=["control-room"],
     )
     def cluster_status(request: Request) -> dict[str, Any]:
@@ -774,6 +790,7 @@ def create_app(
             source_namespace=settings.trend_source_namespaces[0],
             max_time_ms=settings.max_time_ms,
         )
+        result["control_plane"] = _control_plane_snapshot(request)
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
@@ -813,17 +830,39 @@ def create_app(
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
-    def _cluster_conflict(request: Request, action: str, exclude: str) -> JSONResponse | None:
-        active = []
-        if exclude != "benchmark" and request.app.state.parallel_benchmark_runner.snapshot().get("running"):
-            active.append("Spark vs Pandas benchmark")
-        if exclude != "failover" and request.app.state.worker_recovery_runner.snapshot().get("running"):
-            active.append("worker failover recovery")
-        if exclude != "lakehouse" and request.app.state.lakehouse_maintain_runner.snapshot().get("running"):
-            active.append("Iceberg Lakehouse sync/compaction")
-        if active:
-            return _error(request, 409, "cluster_busy", f"Cannot launch {action} while {', '.join(active)} is running.")
+    def _active_exclusive_action(request: Request) -> str | None:
+        state = request.app.state
+        if state.parallel_benchmark_runner.snapshot().get("running"):
+            return "benchmark_parallel"
+        if state.worker_recovery_runner.snapshot().get("running"):
+            return "worker_failover"
+        if state.lakehouse_maintain_runner.snapshot().get("running"):
+            return "lakehouse_maintain"
         return None
+
+    def _control_plane_snapshot(request: Request) -> dict[str, Any]:
+        settings: ApiConfig = request.app.state.api_config
+        return build_control_plane_snapshot(
+            request.app.state.control_plane_config,
+            active_owner=_active_exclusive_action(request),
+            available_actions={
+                "stream_trigger": bool(settings.kafka_bootstrap_servers),
+                "benchmark_parallel": True,
+                "worker_failover": request.app.state.worker_recovery_runner.is_available(),
+                "lakehouse_maintain": bool(settings.kafka_bootstrap_servers),
+            },
+        )
+
+    def _admission_error(request: Request, action_key: str, *, available: bool = True) -> JSONResponse | None:
+        decision = evaluate_action(
+            request.app.state.control_plane_config,
+            action_key,
+            active_owner=_active_exclusive_action(request),
+            available=available,
+        )
+        if decision.get("allowed"):
+            return None
+        return _error(request, int(decision["status_code"]), str(decision["error_code"]), str(decision["reason"]))
 
     @app.get(
         "/api/v1/stream/dlq",
@@ -924,14 +963,16 @@ def create_app(
         tags=["control-room"],
     )
     def trigger_lakehouse_maintain(request: Request) -> dict[str, Any] | JSONResponse:
-        conflict = _cluster_conflict(request, "Iceberg Lakehouse sync/compaction", exclude="lakehouse")
-        if conflict is not None:
-            return conflict
+        settings: ApiConfig = request.app.state.api_config
+        blocked = _admission_error(request, "lakehouse_maintain", available=bool(settings.kafka_bootstrap_servers))
+        if blocked is not None:
+            return blocked
         try:
             snapshot = request.app.state.lakehouse_maintain_runner.start()
         except RuntimeError as exc:
             return _error(request, 503, "lakehouse_maintain_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
+        snapshot["control_plane"] = _control_plane_snapshot(request)
         return snapshot
 
     @app.get(
@@ -951,9 +992,9 @@ def create_app(
         tags=["control-room"],
     )
     def start_parallel_benchmark(request: Request) -> dict[str, Any] | JSONResponse:
-        conflict = _cluster_conflict(request, "Spark vs Pandas benchmark", exclude="benchmark")
-        if conflict is not None:
-            return conflict
+        blocked = _admission_error(request, "benchmark_parallel")
+        if blocked is not None:
+            return blocked
         try:
             snapshot = request.app.state.parallel_benchmark_runner.start()
         except FileNotFoundError:
@@ -966,6 +1007,7 @@ def create_app(
         except RuntimeError as exc:
             return _error(request, 503, "cluster_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
+        snapshot["control_plane"] = _control_plane_snapshot(request)
         return snapshot
 
     @app.get(
@@ -985,17 +1027,20 @@ def create_app(
         tags=["control-room"],
     )
     def trigger_worker_failover(request: Request) -> dict[str, Any] | JSONResponse:
-        conflict = _cluster_conflict(request, "worker failover recovery", exclude="failover")
-        if conflict is not None:
-            return conflict
+        blocked = _admission_error(request, "worker_failover", available=request.app.state.worker_recovery_runner.is_available())
+        if blocked is not None:
+            return blocked
         try:
             snapshot = request.app.state.worker_recovery_runner.start()
         except RuntimeError as exc:
             return _error(request, 503, "worker_failover_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
+        snapshot["control_plane"] = _control_plane_snapshot(request)
         return snapshot
 
     return app
 
 
 app = create_app()
+
+

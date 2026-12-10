@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Instacart Big-Data Systems Control Room</title>
+  <title>Instacart Big-Data Demo Console</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
   <div class="shell">
     <header class="topbar">
       <div>
-        <p class="eyebrow">HDFS · Zstd/Snappy Parquet · Spark 3.5.5 · GraphFrames · Kafka Structured Streaming · RocksDB · MongoDB</p>
-        <h1>Instacart Big-Data Systems Control Room</h1>
+        <p class="eyebrow">Single shared 4-core Spark Standalone cluster · HDFS/Parquet · Kafka + Structured Streaming (RocksDB) · GraphFrames · MongoDB · FastAPI</p>
+        <h1>Instacart Big-Data Demo Console</h1>
       </div>
       <div class="status-cluster">
         <span id="health-pill" class="pill pill-muted">API Connecting</span>
@@ -22,17 +22,31 @@
 
     <nav class="tabbar" role="tablist" aria-label="Control Room Workspaces">
       <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="batch">
-        1. Batch Storage &amp; Engine Race
+        Scenario A — Batch &amp; Lakehouse Evidence
       </button>
       <button type="button" class="tab" role="tab" aria-selected="false" data-tab="streaming">
-        2. Streaming Peak Stress &amp; Live Cluster
+        Scenario B — Streaming Correctness &amp; Recovery Drill
       </button>
       <button type="button" class="tab" role="tab" aria-selected="false" data-tab="serving">
-        3. Lambda Serving &amp; Distributed Graph
+        Scenario C — Serving Inspector
       </button>
     </nav>
 
     <div id="global-banner" class="banner hidden" role="status"></div>
+
+    <section class="panel ops-panel" aria-label="Shared cluster control plane">
+      <div class="panel-head">
+        <div>
+          <h2>Ops / Shared Cluster Control Plane</h2>
+          <p class="muted">Truthful resource boundary: one 4-core Spark Standalone cluster (2 workers). Streaming reserves 2 cores; ad-hoc Spark jobs are cluster-exclusive and admission-controlled.</p>
+        </div>
+        <div class="controls-inline">
+          <span id="ops-mode-pill" class="badge-tag">Mode: —</span>
+          <button type="button" id="btn-control-refresh" class="btn btn-secondary btn-sm">Refresh Control Plane</button>
+        </div>
+      </div>
+      <div id="control-plane-box" class="proof-box">Loading shared-cluster status…</div>
+    </section>
 
     <!-- WORKSPACE 1: BATCH STORAGE, CATALYST & ENGINE RACE -->
     <section id="tab-batch" class="tab-panel active" role="tabpanel">
@@ -92,12 +106,12 @@
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Live Parallel Benchmark: Pandas vs. Spark (2.0 GiB Limit)</h2>
-              <p class="muted">Launches BOTH engines concurrently on full 32.43M prior + 3.42M orders Parquet files (uses free worker cores alongside live streaming).</p>
+              <h2>Engine Comparison (Controlled Rerun): Pandas vs. Spark (2.0 GiB cap)</h2>
+              <p class="muted">Precomputed evidence is shown by default. A controlled rerun launches both engines on the same 32.43M+3.42M join/groupby workload; on this shared 4-core cluster it is a cluster-exclusive action (admission-controlled).</p>
             </div>
             <div class="controls-inline">
               <a id="spark-ui-link" class="btn btn-secondary btn-sm hidden" href="#" target="_blank" rel="noopener">Spark Master UI ↗</a>
-              <button type="button" id="btn-live-bench" class="btn btn-warn btn-sm">▶ Run Live Parallel Benchmark</button>
+              <button type="button" id="btn-live-bench" class="btn btn-warn btn-sm">Run Engine Comparison (Controlled Rerun)</button>
             </div>
           </div>
           <div id="pandas-vs-spark-box" class="proof-box">Loading benchmark status…</div>
@@ -110,8 +124,8 @@
       <article class="panel theater-controls">
         <div class="panel-head">
           <div>
-            <h2>Kafka → Spark Structured Streaming Peak-Stress &amp; Cluster Console</h2>
-            <p class="muted">Wall-clock event-time micro-batches across 4 Kafka partitions, 2 Spark workers (RocksDB state), watermark eviction, and SHA-256 bundles.</p>
+            <h2>Kafka + Spark Structured Streaming Correctness Lab</h2>
+            <p class="muted">Producer triggers inject known scenarios (parallel-safe). The streaming job runs on the shared Spark cluster (2 reserved cores). Reconciliation shows sent vs observed effects; recovery drill captures worker-loss evidence.</p>
           </div>
           <div class="controls-inline">
             <label class="toggle-label">
@@ -186,10 +200,10 @@
           <div id="trend-bars" class="bars-container"></div>
           <hr class="sep" />
           <div class="panel-head" style="margin-bottom:0.45rem">
-            <h3 class="subhead" style="margin:0">Live Worker Crash &amp; Auto-Recovery</h3>
-            <button type="button" id="btn-worker-failover" class="btn btn-warn btn-sm">Kill &amp; Respawn Worker-2</button>
+            <h3 class="subhead" style="margin:0">Worker Failure Recovery Drill (Shared Cluster)</h3>
+            <button type="button" id="btn-worker-failover" class="btn btn-warn btn-sm">Simulate Worker Loss (spark-worker-2)</button>
           </div>
-          <div id="failover-box" class="proof-box">Checking live worker failover status…</div>
+          <div id="failover-box" class="proof-box">Checking worker recovery drill status…</div>
         </article>
       </div>
 
@@ -247,8 +261,8 @@
       <article class="panel">
         <div class="panel-head">
           <div>
-            <h2>Lambda Architecture Serving Layer &amp; Full-Catalog GraphFrames</h2>
-            <p class="muted">Compare sub-10ms O(1) indexed MongoDB Batch + Graph + Speed view reads against multi-minute Spark batch recompute, or click <strong>Stream +200 &rarr; Kafka</strong> on any item to push live wall-clock surge events through Spark Streaming into the Lambda read view.</p>
+            <h2>Serving Inspector (Batch + Graph + Streaming Merge)</h2>
+            <p class="muted">Inspects real Mongo-backed serving responses. Shows path/mode, latency, model/graph versions, and score decomposition. “Live merge/read” means the API reads current Mongo/stream state; it does not rerun Spark model training.</p>
           </div>
           <div class="controls-inline">
             <label><span id="shopper-cohort-label">Partition Key</span>
@@ -261,8 +275,8 @@
             <button type="button" id="btn-random-user" class="btn btn-primary btn-sm">Random</button>
             <label>Lambda Mode
               <select id="serve-mode">
-                <option value="hybrid">Full Lambda (Batch View + Graph View + Kafka Speed)</option>
-                <option value="batch_only">Batch + Graph Views Only (Speed Layer Off)</option>
+                <option value="hybrid">Hybrid merge (batch + graph + trend)</option>
+                <option value="batch_only">Batch + graph only (trend off)</option>
               </select>
             </label>
             <label>Weights (α / β / γ)

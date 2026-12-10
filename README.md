@@ -27,6 +27,8 @@ FastAPI + 3-Tab Control Room (:18000) ◀─────────────
 
 ## Quick Start
 
+> Demo truth boundary: this project runs on one shared 4-core Spark Standalone cluster (single VM/Codespace). Streaming and ad-hoc Spark jobs contend for resources; the dashboard exposes admission/ownership state instead of implying isolated parallel Spark execution. See `docs/module4_demo_runbook.md`.
+
 All Control Room views run on **`http://127.0.0.1:18000/`**:
 
 ### Full Live Stack (HDFS + Iceberg + Kafka + Spark Streaming + ML/Graph + Web UI)

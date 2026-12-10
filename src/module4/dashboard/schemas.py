@@ -328,10 +328,30 @@ class StreamTriggerResponse(StrictResponse):
     dispatched_at: datetime
 
 
+class ControlPlaneActionStatus(StrictResponse):
+    key: StrictStr
+    label: StrictStr
+    class_: StrictStr = Field(alias='class')
+    state: StrictStr
+    reason: StrictStr | None = None
+
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False, populate_by_name=True)
+
+
+class ControlPlaneResponse(StrictResponse):
+    profile: StrictStr | None = None
+    note: StrictStr | None = None
+    resource_budget: dict[str, Any]
+    active_exclusive_action: StrictStr | None = None
+    actions: dict[str, dict[str, Any]]
+    observed_at: datetime
+
+
 class ClusterStatusResponse(StrictResponse):
     spark: dict[str, Any]
     kafka: dict[str, Any]
     mongo: dict[str, Any]
+    control_plane: dict[str, Any] | None = None
     observed_at: datetime
 
 
@@ -360,6 +380,7 @@ class ParallelBenchmarkResponse(StrictResponse):
     workload: StrictStr
     pandas: BenchmarkEngineStatus
     spark: BenchmarkEngineStatus
+    control_plane: dict[str, Any] | None = None
     observed_at: datetime
 
 
@@ -375,6 +396,8 @@ class WorkerFailoverResponse(StrictResponse):
     cores_before: StrictInt = Field(ge=0)
     cores_current: StrictInt = Field(ge=0)
     logs: list[StrictStr]
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    control_plane: dict[str, Any] | None = None
     observed_at: datetime
 
 
@@ -419,4 +442,5 @@ class LakehouseMaintainResponse(StrictResponse):
     last_sync: dict[str, Any] | None = None
     last_compact: dict[str, Any] | None = None
     logs: list[StrictStr]
+    control_plane: dict[str, Any] | None = None
     observed_at: datetime

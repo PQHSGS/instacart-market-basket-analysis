@@ -564,31 +564,44 @@
     if (!box || !data) return;
     if (btn) {
       btn.disabled = Boolean(data.running) || !data.available;
-      btn.textContent = data.running ? "⏳ Failover Running…" : "Kill & Respawn Worker-2";
+      btn.textContent = data.running ? "Recovery drill running…" : "Simulate Worker Loss (spark-worker-2)";
     }
     if (!data.available && data.phase === "unavailable") {
       box.innerHTML = `<span class="muted">Live container crash control disabled (mount <code>/var/run/docker.sock</code> via <code>demo.py live-up</code>).</span>`;
       return;
     }
     if (data.phase === "idle") {
-      box.innerHTML = `<span class="muted">Ready: click <strong>Kill &amp; Respawn Worker-2</strong> to SIGKILL <code>${esc(data.target_service)}</code>, watch Spark Master drop it (2 &rarr; 1 workers) while streaming survives on Worker-1, then verify replacement re-registration.</span>`;
+      box.innerHTML = `<span class="muted">Ready: simulate loss of <code>${esc(data.target_service)}</code>. Evidence captured: worker count drop, executor placement before/after, recovery completion. <strong>Note:</strong> Spark Standalone does not auto-rebalance healthy executors to a returned worker.</span>`;
       return;
     }
     const phaseColor = data.phase === "completed" ? "var(--ok)" : (data.phase === "failed" ? "var(--danger)" : "var(--accent)");
     const workersLine = data.workers_before
-      ? `Workers ${data.workers_current}/${data.workers_before} · Cores ${data.cores_current}/${data.cores_before}`
+      ? `Workers ${data.workers_current}/${data.workers_before} A� Cores ${data.cores_current}/${data.cores_before}`
       : "";
+    const ev = data.evidence || {};
+    const place = (label, snap) => {
+      if (!snap) return '';
+      const apps = (snap.apps || []).map(a => `${esc(a.name || a.id)}: ${(a.executors||[]).map(e=>`${esc(e.host||'?')}(${esc(e.state||'?')})`).join(', ') || 'no executors reported'}`).join('<br/>');
+      return `<div><strong>${esc(label)}</strong><div class="small-note">${apps || '<span class="muted">no app/executor data</span>'}</div></div>`;
+    };
     box.innerHTML = `
       <div class="replay-head">
-        <span>Target: <code>${esc(data.target_service)}</code> · <strong style="color:${phaseColor}">${esc(data.phase.toUpperCase())}</strong> (${data.elapsed_seconds.toFixed(1)}s)</span>
+        <span>Target: <code>${esc(data.target_service)}</code> A� <strong style="color:${phaseColor}">${esc(String(data.phase||'').toUpperCase())}</strong> (${Number(data.elapsed_seconds||0).toFixed(1)}s)</span>
         <span>${esc(workersLine)}</span>
       </div>
-      <div class="replay-bar"><div class="replay-fill spark" style="width:${data.progress_pct}%"></div></div>
+      <div class="replay-bar"><div class="replay-fill spark" style="width:${Number(data.progress_pct||0)}%"></div></div>
+      <div class="proof-box" style="margin-top:.5rem;">
+        <div class="small-note"><strong>Evidence:</strong> loss detected=${esc(String(!!ev.worker_loss_detected))}, recovered=${esc(String(!!ev.recovery_verified))}</div>
+        ${place('Executor placement (before)', ev.placement_before)}
+        ${place('Executor placement (after loss)', ev.placement_after_loss)}
+        ${place('Executor placement (after recovery)', ev.placement_after_recovery)}
+        <div class="small-note muted">${esc(ev.note || 'No rebalance claim: Standalone keeps healthy executors where they are.')}</div>
+      </div>
       <div class="crash-log" style="height:105px;margin-top:0.45rem">${esc((data.logs || []).join("\n"))}</div>
     `;
   }
 
-  async function refreshWorkerFailover() {
+  async function refreshWorkerFailover() {  async function refreshWorkerFailover() {
     try {
       const data = await apiGet("/api/v1/cluster/worker-failover");
       renderWorkerFailover(data);
@@ -618,8 +631,10 @@
       const data = await apiRequest("/api/v1/cluster/worker-failover", { method: "POST" });
       renderWorkerFailover(data);
       refreshWorkerFailover();
+      refreshClusterStatus();
     } catch (err) {
-      if ($("failover-box")) $("failover-box").innerHTML = `<span class="muted">Failover trigger failed: ${esc(err.message)}</span>`;
+      if ($("failover-box")) $("failover-box").innerHTML = `<span class="muted">Recovery drill blocked/failed: ${esc(err.message)}</span>`;
+      refreshClusterStatus();
     }
   }
 
@@ -995,6 +1010,39 @@
       : "Workers: Offline";
   }
 
+  function renderControlPlane(cl) {
+    const cp = cl?.control_plane || null;
+    if (!cp) {
+      if ($('control-plane-box')) $('control-plane-box').innerHTML = '<span class="muted">Control plane unavailable.</span>';
+      return;
+    }
+    const budget = cp.resource_budget || {};
+    const active = cp.active_exclusive_action;
+    const activeLabel = active && cp.actions?.[active] ? cp.actions[active].label : 'none';
+    if ($('ops-mode-pill')) $('ops-mode-pill').textContent = `Exclusive owner: ${activeLabel}`;
+    const rows = Object.values(cp.actions || {}).map((a) => {
+      const stateCls = a.state === 'ready' ? 'pill-ok' : (a.state === 'blocked' ? 'pill-bad' : 'pill-muted');
+      const why = a.reason || (a.class === 'read_only' ? 'Parallel-safe (no Spark cluster cores consumed).' : 'Can run when no other exclusive action owns the shared cluster.');
+      return `<tr><td>${esc(a.label)}</td><td><code>${esc(a.class)}</code></td><td><span class="pill ${stateCls}">${esc(a.state)}</span></td><td class="muted">${esc(why)}</td></tr>`;
+    }).join('');
+    const sp = cl?.spark || {};
+    const workers = (sp.workers || []).map((w) => `<li><code>${esc(w.host || w.id || '?')}</code> — ${fmtNum(w.cores_used || 0)}/${fmtNum(w.cores || 0)} cores used</li>`).join('');
+    const apps = (sp.active_apps || []).map((a) => `${esc(a.name || a.id)} [${esc(a.state || '?')}, ${fmtNum(a.cores || 0)} cores]`).join('<br/>') || '<span class="muted">No active Spark apps reported.</span>';
+    if ($('control-plane-box')) $('control-plane-box').innerHTML = `
+      <div class="proof-kv">
+        <div><strong>Profile</strong><span>${esc(cp.profile || 'single_vm_standalone')}</span></div>
+        <div><strong>Core budget</strong><span>${fmtNum(budget.total_cluster_cores || 4)} total / ${fmtNum(budget.streaming_reserved_cores || 2)} streaming reserved / ${fmtNum(budget.adhoc_job_cores || 2)} ad-hoc exclusive</span></div>
+        <div><strong>Active exclusive owner</strong><span>${esc(activeLabel)}</span></div>
+        <div><strong>Spark workers</strong><span>${fmtNum(sp.alive_workers || 0)} alive, ${fmtNum(sp.cores_used || 0)}/${fmtNum(sp.cores_total || 0)} cores used</span></div>
+      </div>
+      <p class="muted small-note" style="margin-top:.6rem;">${esc(cp.note || '')}</p>
+      <div class="table-wrap"><table><thead><tr><th>Action</th><th>Class</th><th>Admission</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <div class="two-col" style="margin-top:.75rem;">
+        <div><div class="subhead">Active Spark apps</div><div class="small-note">${apps}</div></div>
+        <div><div class="subhead">Workers / executor placement capacity</div><ul class="small-note" style="margin:.2rem 0 0 1rem;">${workers || '<li class="muted">No workers reported.</li>'}</ul></div>
+      </div>`;
+  }
+
   async function refreshClusterStatus() {
     if (state.clusterInFlight) return;
     state.clusterInFlight = true;
@@ -1006,6 +1054,7 @@
       ]);
       state.cluster = cl;
       updateClusterBadge(cl);
+      renderControlPlane(cl);
       const sp = cl.spark || {};
       const kf = cl.kafka || {};
       const mg = cl.mongo || {};
@@ -1133,6 +1182,7 @@
     $("btn-batch-catalog")?.addEventListener("click", loadBatchCatalogPreview);
     $("btn-worker-failover")?.addEventListener("click", triggerWorkerFailover);
     $("btn-stream-refresh").addEventListener("click", refreshStreaming);
+    $("btn-control-refresh")?.addEventListener("click", refreshClusterStatus);
     $("btn-random-user")?.addEventListener("click", pickRandomShopper);
     $("btn-lookup-user")?.addEventListener("click", () => {
       const raw = Number($("shopper-id-input")?.value);
