@@ -208,7 +208,6 @@ class LakehouseMaintainRunner:
             "--run-id", run_id,
             "--output", str(out_base),
             "--master", self._spark_master,
-            "--root", self._hdfs_root,
             "--topic", self._kafka_topic,
         ]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
