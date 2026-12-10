@@ -601,7 +601,7 @@
     `;
   }
 
-  async function refreshWorkerFailover() {  async function refreshWorkerFailover() {
+  async function refreshWorkerFailover() {
     try {
       const data = await apiGet("/api/v1/cluster/worker-failover");
       renderWorkerFailover(data);
