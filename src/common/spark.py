@@ -6,7 +6,6 @@ from collections.abc import Mapping
 import json
 import os
 from pathlib import Path
-import tempfile
 from typing import Any
 import uuid
 
@@ -74,9 +73,9 @@ def build_session(
     *,
     app_name: str,
     extra_config: dict[str, str] | None = None,
-    total_cores: int | None = None,
-    executor_memory: str | None = None,
-    executor_cores: int | None = None,
+    total_cores: int = 2,
+    executor_memory: str = "1g",
+    executor_cores: int = 2,
     driver_memory: str | None = None,
     controlled_benchmarks: bool = False,
 ):
@@ -111,13 +110,9 @@ def build_session(
         builder = builder.config(key, value)
     builder = builder.config("spark.sql.shuffle.partitions", str(config.shuffle_partitions))
     if not str(config.master).startswith("local"):
-        builder = builder.config("spark.cores.max", str(total_cores if total_cores is not None else 2))
-        builder = builder.config(
-            "spark.executor.cores", str(executor_cores if executor_cores is not None else 2)
-        )
-    builder = builder.config(
-        "spark.executor.memory", executor_memory if executor_memory is not None else "1g"
-    )
+        builder = builder.config("spark.cores.max", str(total_cores))
+        builder = builder.config("spark.executor.cores", str(executor_cores))
+    builder = builder.config("spark.executor.memory", executor_memory)
     if driver_memory is not None:
         builder = builder.config("spark.driver.memory", driver_memory)
     driver_host = os.environ.get("SPARK_DRIVER_HOST", "").strip()
@@ -137,6 +132,10 @@ def build_session(
             .config("spark.eventLog.rolling.enabled", "false")
             .config("spark.eventLog.dir", event_dir.resolve().as_uri())
         )
+    builder = builder.config(
+        "spark.it4931.staging_dir",
+        f"{str(config.root).rstrip('/')}/staging/{app_name}-{uuid.uuid4().hex[:8]}",
+    )
     for key, value in extra.items():
         builder = builder.config(key, value)
     for key, value in INVARIANT_SPARK_CONFIG.items():
@@ -257,23 +256,12 @@ def read_iceberg_snapshots(spark: Any, table_fqn: str, *, limit: int = 5) -> lis
     return snapshots
 
 
-def _resolve_staging_root(spark: Any, staging_root: str | None = None) -> str:
-    root = (staging_root or "").strip() or spark.conf.get("spark.it4931.staging_dir", "").strip()
-    if not root:
-        ckpt = spark.sparkContext.getCheckpointDir()
-        root = (
-            str(ckpt).strip()
-            if ckpt
-            else Path(tempfile.gettempdir(), f"it4931-stage-{spark.sparkContext.applicationId}").as_uri()
-        )
-        spark.conf.set("spark.it4931.staging_dir", root)
-    return root
-
-
 def stage_parquet(df: Any, name: str = "stage", *, staging_root: str | None = None):
     """Persist a DataFrame as Snappy Parquet on HDFS/staging and reload it to break Catalyst lineage."""
     spark = df.sparkSession
-    root = _resolve_staging_root(spark, staging_root)
+    root = (staging_root if staging_root is not None else spark.conf.get("spark.it4931.staging_dir", "")).strip()
+    if not root:
+        raise ValueError("spark.it4931.staging_dir is not configured")
     safe_name = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in (name or "stage"))
     path = root.rstrip("/") + f"/{safe_name}_{uuid.uuid4().hex[:8]}"
     df.write.mode("overwrite").parquet(path)
@@ -282,7 +270,7 @@ def stage_parquet(df: Any, name: str = "stage", *, staging_root: str | None = No
 
 def cleanup_staging(spark: Any, staging_root: str | None = None) -> None:
     """Remove run-scoped Parquet staging directories when stopping or finishing a pipeline."""
-    root = (staging_root or "").strip() or spark.conf.get("spark.it4931.staging_dir", "").strip()
+    root = (staging_root if staging_root is not None else spark.conf.get("spark.it4931.staging_dir", "")).strip()
     if not root:
         return
     location = spark._jvm.org.apache.hadoop.fs.Path(root)

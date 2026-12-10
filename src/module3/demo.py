@@ -15,12 +15,8 @@ from .kafka_utils import create_topic, produce_json_events, safe_topic_name, top
 from .stream import run_stream
 
 
-def _epoch_ms(value: datetime) -> int:
-    return int(value.timestamp() * 1000)
-
-
 def build_event(event_id: str, product_id: int, event_time: datetime, *, user_id: int = 900001) -> dict:
-    epoch_ms = _epoch_ms(event_time)
+    epoch_ms = int(event_time.timestamp() * 1000)
     return {
         "event_id": event_id,
         "order_id": epoch_ms + product_id,
@@ -40,10 +36,6 @@ def build_event(event_id: str, product_id: int, event_time: datetime, *, user_id
 
 def _batch_id(progress: dict | None) -> int:
     return int((progress or {}).get("batchId", -1))
-
-
-def _latest_batch(query) -> int:
-    return max((_batch_id(item) for item in query.recentProgress), default=-1)
 
 
 def _watermark(progress: dict) -> datetime | None:
@@ -72,24 +64,25 @@ def _invalid(progress: dict) -> int:
     return int(quality.get("invalid_records") or 0)
 
 
-def _wait_for(query, predicate, description: str, after_batch: int = -1, timeout: float = 90) -> dict:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        for progress in reversed(list(query.recentProgress)):
-            if _batch_id(progress) > after_batch and predicate(progress):
-                return progress
-        if not query.isActive:
-            raise RuntimeError(f"Stream stopped while waiting for {description}")
-        time.sleep(0.25)
-    raise TimeoutError(f"Timed out waiting for {description}; lastProgress={query.lastProgress}")
-
-
-def _wait_for_batches(query, predicate, description: str, after_batch: int = -1, timeout: float = 90) -> dict:
+def _wait_for(
+    query,
+    predicate,
+    description: str,
+    after_batch: int = -1,
+    timeout: float = 90,
+    *,
+    all_batches: bool = False,
+) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         batches = [p for p in list(query.recentProgress) if _batch_id(p) > after_batch]
-        if batches and predicate(batches):
-            return batches[-1]
+        if all_batches:
+            if batches and predicate(batches):
+                return batches[-1]
+        else:
+            for progress in reversed(batches):
+                if predicate(progress):
+                    return progress
         if not query.isActive:
             raise RuntimeError(f"Stream stopped while waiting for {description}")
         time.sleep(0.25)
@@ -161,13 +154,13 @@ def run_late_data_demo(
     def orchestrate(query):
         evidence = {}
 
-        previous = _latest_batch(query)
+        previous = max((_batch_id(item) for item in query.recentProgress), default=-1)
         produce_json_events(
             config.bootstrap_servers,
             topic,
             [events["on_time"], events["duplicate"], events["poison"]],
         )
-        progress = _wait_for_batches(
+        progress = _wait_for(
             query,
             lambda items: (
                 sum(int(item.get("numInputRows") or 0) for item in items) >= 3
@@ -176,6 +169,7 @@ def run_late_data_demo(
             ),
             "on-time, duplicate, and poison event batch",
             after_batch=previous,
+            all_batches=True,
         )
         evidence["on_time"] = _progress_evidence(progress)
 

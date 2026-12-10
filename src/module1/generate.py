@@ -40,12 +40,6 @@ def load_clean(clean_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFram
     )
 
 
-def _namespace_seed(seed: int, namespace: str) -> np.uint64:
-    """Return a stable 64-bit namespace seed (never use Python's salted hash)."""
-    digest = hashlib.blake2b(f"{seed}:{namespace}".encode(), digest_size=8).digest()
-    return np.uint64(int.from_bytes(digest, "little"))
-
-
 def stable_uniform(
     seed: int,
     namespace: str,
@@ -57,7 +51,8 @@ def stable_uniform(
     Values depend only on the configured seed, a fixed namespace, and entity
     identifiers. They are therefore invariant to input order and user batching.
     """
-    values = np.asarray(primary_ids, dtype="uint64") ^ _namespace_seed(seed, namespace)
+    ns_seed = np.uint64(int.from_bytes(hashlib.blake2b(f"{seed}:{namespace}".encode(), digest_size=8).digest(), "little"))
+    values = np.asarray(primary_ids, dtype="uint64") ^ ns_seed
     if secondary_ids is not None:
         secondary = np.asarray(secondary_ids, dtype="uint64")
         with np.errstate(over="ignore"):
