@@ -1,6 +1,6 @@
 # Instacart Market Basket Recommendation System
 
-A distributed **Lambda + Apache Iceberg Lakehouse** big-data pipeline combining Spark batch analytics, Apache Iceberg `1.12.0` ACID tables on HDFS, Kafka + Spark Structured Streaming (`RocksDB`), ALS collaborative filtering, full-catalog GraphFrames PageRank, and a two-stage Spark MLlib LogisticRegression ranker (`unified_logreg`) — served through FastAPI and an air-gapped 3-tab Web Control Room.
+A distributed **Lambda + Apache Iceberg Lakehouse** big-data pipeline combining Spark batch analytics, Apache Iceberg `1.12.0` ACID tables on HDFS, Kafka + Spark Structured Streaming (`RocksDB`), ALS collaborative filtering, full-catalog GraphFrames PageRank, and a two-stage Spark MLlib LogisticRegression ranker (`unified_logreg`) — served through FastAPI and an air-gapped 3-scenario Web Demo Console.
 
 For operational guides and schemas, see [docs/README.md](docs/README.md).
 
@@ -15,7 +15,7 @@ Six Instacart CSVs ─▶ Module 1 (Clean Parquet + 33.8M Events)
                                  ├──▶ Module 3: RocksDB Signed Windows (+/-1) ──────────▶ MongoDB
                                  └──▶ Iceberg live_events (Append → MERGE Delete → Compact)
                                                                                          │
-FastAPI + 3-Tab Control Room (:18000) ◀──────────────────────────────────────────────────┘
+FastAPI + 3-Scenario Demo Console (:18000) ◀──────────────────────────────────────────────────┘
 ```
 
 | Layer / Module | Scope & Key Design |
@@ -29,7 +29,7 @@ FastAPI + 3-Tab Control Room (:18000) ◀─────────────
 
 > Demo truth boundary: this project runs on one shared 4-core Spark Standalone cluster (single VM/Codespace). Streaming and ad-hoc Spark jobs contend for resources; the dashboard exposes admission/ownership state instead of implying isolated parallel Spark execution. See `docs/module4_demo_runbook.md`.
 
-All Control Room views run on **`http://127.0.0.1:18000/`**:
+All demo scenarios run on **`http://127.0.0.1:18000/`** (see `docs/module4_demo_runbook.md` for the claims/proof flow):
 
 ### Full Live Stack (HDFS + Iceberg + Kafka + Spark Streaming + ML/Graph + Web UI)
 Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose (`4` Spark cores across `2` workers `× 3584m`; batch `2 × 2c × 2304m`, streaming `2 × 1c × 768m`):

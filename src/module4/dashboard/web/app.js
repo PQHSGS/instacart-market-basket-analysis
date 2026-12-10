@@ -110,7 +110,7 @@
     });
   }
 
-  /* ---------------- TAB 1: BATCH SCALE & SPARK ENGINE ---------------- */
+  /* ---------------- SCENARIO A: BATCH EVIDENCE & ENGINE COMPARISON ---------------- */
 
   function renderTab1() {
     const arts = state.benchmarks?.artifacts || {};
@@ -415,11 +415,11 @@
     const sp = data.spark || {};
     if (btn) {
       btn.disabled = Boolean(data.running) || !data.dataset_available;
-      btn.textContent = data.running ? "⏳ Running Parallel Race…" : "▶ Run Live Parallel Benchmark";
+      btn.textContent = data.running ? "Running controlled rerun…" : "Run Engine Comparison (Controlled Rerun)";
     }
 
     if (pd.status === "idle" && sp.status === "idle") {
-      box.innerHTML = `<p class="muted">Ready to race <strong>Single-Node Pandas (${lim} MiB RLIMIT_DATA)</strong> vs. <strong>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×640m Executors)</strong> live on all <strong>32.43M prior + 3.42M orders</strong> Parquet files (measuring full Driver + Worker container RSS) — click <strong>▶ Run Live Parallel Benchmark</strong> above.</p>`;
+      box.innerHTML = `<p class="muted">Controlled comparison: <strong>Single-Node Pandas (${lim} MiB RLIMIT_DATA)</strong> vs. <strong>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×640m Executors)</strong> on all <strong>32.43M prior + 3.42M orders</strong> Parquet files (measuring full Driver + Worker container RSS) — click <strong>Run Engine Comparison (Controlled Rerun)</strong> above.</p>`;
       return;
     }
 
@@ -508,7 +508,7 @@
     }
   }
 
-  /* ---------------- TAB 2: LIVE KAFKA STREAMING ---------------- */
+  /* ---------------- SCENARIO B: STREAMING CORRECTNESS ---------------- */
 
   function renderStreamSparkline(batches) {
     const container = $("stream-sparkline");
@@ -825,7 +825,7 @@
     }
   }
 
-  /* ---------------- TAB 3: GRAPHFRAMES & O(1) SERVING ---------------- */
+  /* ---------------- SCENARIO C: SERVING INSPECTOR ---------------- */
 
   function renderGraphScaleBanner() {
     const m4g = state.benchmarks?.artifacts?.live_module4_graph_validation;
@@ -1131,7 +1131,7 @@
       const stm = sm?.metrics || {};
 
       $("cluster-spark-box").innerHTML = sp.available
-        ? `<p><strong>Workers (${sp.workers.length}):</strong> ${sp.cores_used}/${sp.cores_total} cores allocated (${sp.cores_total - sp.cores_used} free headroom for Batch Race)</p>
+        ? `<p><strong>Workers (${sp.workers.length}):</strong> ${sp.cores_used}/${sp.cores_total} cores allocated (${sp.cores_total - sp.cores_used} free cores for one ad-hoc Spark job)</p>
            <table>
              <thead><tr><th>Worker</th><th>Cores</th><th>Memory</th></tr></thead>
              <tbody>${sp.workers.map((w) => `<tr><td>${esc(w.host)}</td><td>${w.cores_used}/${w.cores}</td><td>${w.memory_used_mib}/${w.memory_mib} MiB</td></tr>`).join("")}</tbody>
@@ -1353,7 +1353,7 @@
       await refreshLakehouseStatus();
       if (cat.sample_user_ids.length) serveHybridUser();
     } catch (err) {
-      $("global-banner").textContent = `Control Room initialization warning: ${err.message}`;
+      $("global-banner").textContent = `Demo console initialization warning: ${err.message}`;
       $("global-banner").classList.remove("hidden");
     }
   }
