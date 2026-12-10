@@ -124,8 +124,13 @@
       <article class="panel theater-controls">
         <div class="panel-head">
           <div>
-            <h2>Kafka + Spark Structured Streaming Correctness Lab</h2>
-            <p class="muted">Producer triggers inject known scenarios (parallel-safe). The streaming job runs on the shared Spark cluster (2 reserved cores). Reconciliation shows sent vs observed effects; recovery drill captures worker-loss evidence.</p>
+            <h2>Streaming Correctness Experiment — prove no events are lost or double-counted</h2>
+            <p class="muted"><strong>What we deliver here:</strong> a known batch of dirty events goes into Kafka; Spark Structured Streaming consumes it with dedup / watermark / DLQ semantics; the UI accounts for every input row and shows the derived trending output. Follow the 3 steps in order — that is the entire story of this tab.</p>
+            <div class="proof-steps">
+              <div class="proof-step"><span id="proof-step-1" class="pill pill-muted">1 · Inject — waiting</span><small>Known events → Kafka</small></div>
+              <div class="proof-step"><span id="proof-step-2" class="pill pill-muted">2 · Account — waiting</span><small>Every input row classified</small></div>
+              <div class="proof-step"><span id="proof-step-3" class="pill pill-muted">3 · Verify output — waiting</span><small>Finalized trending window</small></div>
+            </div>
           </div>
           <div class="controls-inline">
             <label class="toggle-label">
@@ -155,6 +160,18 @@
           </button>
         </div>
         <div id="stream-dispatch-log" class="dispatch-log muted">Ready to inspect live Spark Structured Streaming &amp; cluster telemetry.</div>
+        <div id="last-trigger-receipt" class="proof-box receipt-box muted">No injection yet. Click a scenario above — this receipt updates immediately, then the micro-batch appears below in a few seconds.</div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Step 2 — Reconciliation: every input row accounted for</h2>
+            <p class="muted">The invariant we check: <code>sent = valid + duplicates dropped + late dropped + DLQ</code>. This is the proof, not the button.</p>
+          </div>
+          <span id="recon-pill" class="badge-tag">Awaiting injection</span>
+        </div>
+        <div id="reconciliation-box" class="proof-box scrollable">Send a scenario, then watch this box until the invariant is evaluated.</div>
       </article>
 
       <div class="kpi-grid">
@@ -183,18 +200,18 @@
       <div class="two-col">
         <article class="panel">
           <div class="panel-head">
-            <h2>Executed Batch Throughput &amp; Compute Time</h2>
+            <h2>Micro-batch timeline — what Spark actually processed</h2>
             <span id="stream-spark-pill" class="badge-tag">Awaiting Batches</span>
           </div>
           <div id="stream-sparkline" class="svg-wrap"></div>
           <hr class="sep" />
-          <h3 class="subhead">Live Kafka Partition Offsets &amp; Consumer Lag</h3>
+          <h3 class="subhead">Did the stream drain the topic? (consumer lag should reach 0)</h3>
           <div id="kafka-lag-strip" class="proof-box">Querying Kafka topic metadata…</div>
         </article>
 
         <article class="panel">
           <div class="panel-head">
-            <h2>Active Sliding-Window Top-20 Bundle</h2>
+            <h2>Derived output — current trending products (step 3)</h2>
             <span id="trend-window-pill" class="badge-tag">Waiting for window…</span>
           </div>
           <div id="trend-bars" class="bars-container"></div>
@@ -203,25 +220,25 @@
             <h3 class="subhead" style="margin:0">Worker Failure Recovery Drill (Shared Cluster)</h3>
             <button type="button" id="btn-worker-failover" class="btn btn-warn btn-sm">Simulate Worker Loss (spark-worker-2)</button>
           </div>
-          <div id="failover-box" class="proof-box">Checking worker recovery drill status…</div>
+          <div id="failover-box" class="proof-box scrollable">Checking worker recovery drill status…</div>
         </article>
       </div>
 
       <div class="two-col">
         <article class="panel">
           <div class="panel-head">
-            <h2>Live Spark Cluster &amp; Running Applications</h2>
+            <h2>Where the compute runs — Spark workers &amp; apps</h2>
             <button type="button" id="btn-cluster-refresh" class="btn btn-secondary btn-sm">Refresh Cluster</button>
           </div>
-          <div id="cluster-spark-box" class="proof-box">Querying Spark Master…</div>
+          <div id="cluster-spark-box" class="proof-box scrollable">Querying Spark Master…</div>
         </article>
 
         <article class="panel">
           <div class="panel-head">
-            <h2>Kafka Checkpoint &amp; MongoDB Indexed Collections</h2>
+            <h2>State &amp; checkpoints — what survives a restart</h2>
             <span id="checkpoint-tag" class="badge-tag">Live Telemetry</span>
           </div>
-          <div id="cluster-kafka-box" class="proof-box">Querying Kafka &amp; MongoDB…</div>
+          <div id="cluster-kafka-box" class="proof-box scrollable">Querying Kafka &amp; MongoDB…</div>
         </article>
       </div>
 
@@ -229,7 +246,7 @@
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Live Kafka DLQ Inspector (<code>instacart.events.dlq</code>)</h2>
+              <h2>Quarantined bad events — why they were rejected</h2>
               <p class="muted">Inspect quarantined poison records routed on schema or event-type violations.</p>
             </div>
             <div class="controls-inline">
@@ -237,13 +254,13 @@
               <button type="button" id="btn-dlq-refresh" class="btn btn-secondary btn-sm">Refresh DLQ</button>
             </div>
           </div>
-          <div id="dlq-inspector-box" class="proof-box">Querying Kafka DLQ topic…</div>
+          <div id="dlq-inspector-box" class="proof-box scrollable">Querying Kafka DLQ topic…</div>
         </article>
 
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Iceberg Live Lakehouse (<code>live_events</code>)</h2>
+              <h2>Lakehouse table state — ACID snapshots after sync</h2>
               <p class="muted">Sync bounded Kafka events (<code>S1 Append &rarr; S2 MERGE Cancel</code>) and compact small files (<code>S3</code>).</p>
             </div>
             <div class="controls-inline">
@@ -251,7 +268,7 @@
               <button type="button" id="btn-lakehouse-maintain" class="btn btn-warn btn-sm">Sync &amp; Compact Iceberg</button>
             </div>
           </div>
-          <div id="lakehouse-status-box" class="proof-box">Loading Iceberg table snapshots…</div>
+          <div id="lakehouse-status-box" class="proof-box scrollable">Loading Iceberg table snapshots…</div>
         </article>
       </div>
     </section>

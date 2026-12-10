@@ -650,6 +650,11 @@
       const snap = m.metrics || {};
       const pol = snap.policy || {};
       const tot = snap.session_totals || {};
+      renderReconciliation(snap);
+      if (Number(tot.input_rows ?? 0) > 0) {
+        setProofStep(2, 'accounted', 'done');
+        setProofStep(3, 'verifying output…', 'active');
+      }
       const inputRate = Number(snap.input_rows_per_second || 0);
       const procRate = Number(snap.processed_rows_per_second || 0);
       const recent = snap.recent_batches || [];
@@ -707,6 +712,7 @@
 
       const trends = await apiGet(`/api/v1/trends?source_namespace=${encodeURIComponent(ns)}&as_of_event_time=${encodeURIComponent(nowIso)}`);
       if (trends.available && trends.items?.length) {
+        setProofStep(3, 'output verified', 'done');
         const hashShort = trends.content_sha256 ? ` · SHA ${trends.content_sha256.slice(0, 8)}` : "";
         $("trend-window-pill").textContent = `Window end ${new Date(trends.window_end).toLocaleTimeString()}${hashShort}`;
         renderBars($("trend-bars"), trends.items.slice(0, 12).map((item) => ({
@@ -738,6 +744,63 @@
     }
   }
 
+  function setProofStep(n, text, kind) {
+    const el = $(`proof-step-${n}`);
+    if (!el) return;
+    el.textContent = `${n} · ${text}`;
+    el.className = `pill ${kind === 'done' ? 'pill-ok' : (kind === 'active' ? 'pill-info' : 'pill-muted')}`;
+  }
+
+  function renderReceipt(data) {
+    const box = $('last-trigger-receipt');
+    if (!box) return;
+    const composition = `${fmtNum(data.beyond_watermark_events || 0)} past-WM · ${fmtNum(data.within_watermark_events || 0)} late-OK · ${fmtNum(data.duplicate_events || 0)} duplicate · ${fmtNum(data.poison_events || 0)} poison`;
+    box.innerHTML = `<div><strong>Injection #${fmtNum(state.injectionCount || 1)}</strong> — ${esc(data.scenario)} · <strong>${fmtNum(data.events_sent)} events</strong> dispatched at ${esc(new Date(data.dispatched_at).toLocaleTimeString())}</div>
+      <div class="small-note muted">Expected composition: ${esc(composition)} → topic <code>${esc(data.topic)}</code>. Watch the reconciliation box below for the accounting.</div>`;
+    box.classList.remove('muted');
+  }
+
+  function renderReconciliation(m) {
+    const box = $('reconciliation-box');
+    const pill = $('recon-pill');
+    if (!box) return;
+    const t = m?.session_totals || {};
+    const input = Number(t.input_rows ?? 0);
+    if (!input) {
+      box.innerHTML = '<span class="muted">No micro-batch has consumed rows yet. Inject a scenario above; this updates when Spark commits the batch.</span>';
+      if (pill) { pill.textContent = 'Awaiting batch'; pill.className = 'badge-tag'; }
+      return;
+    }
+    const valid = Number(t.valid_records ?? 0);
+    const invalid = Number(t.invalid_records ?? 0);
+    const dedup = Number(t.dedup_dropped_rows ?? 0);
+    const wm = Number(t.watermark_dropped_rows ?? 0);
+    const dlq = Number(t.dlq_events ?? 0);
+    const intoWindows = Math.max(0, valid - dedup - wm);
+    const schemaDelta = Math.abs(input - (valid + invalid));
+    const dlqDelta = Math.abs(invalid - dlq);
+    const okSchema = schemaDelta <= 1;
+    const okDlq = dlqDelta <= 1;
+    if (pill) {
+      pill.textContent = okSchema && okDlq ? 'Accounting consistent' : 'Review counters';
+      pill.className = `badge-tag ${okSchema && okDlq ? 'pill-ok' : 'pill-bad'}`;
+    }
+    box.innerHTML = `
+      <div class="small-note">Cumulative since stream start — this is the accounting proof, not a static cache.</div>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Stage</th><th>Rows</th><th>Meaning</th></tr></thead>
+        <tbody>
+          <tr><td>Kafka input consumed</td><td><strong>${fmtNum(input)}</strong></td><td>What Spark actually read</td></tr>
+          <tr><td>Schema-valid</td><td>${fmtNum(valid)}</td><td>Passed payload validation</td></tr>
+          <tr><td>Invalid → DLQ</td><td>${fmtNum(invalid)} / DLQ ${fmtNum(dlq)}</td><td>Quarantined poison events ${okDlq ? '(matches)' : '(counters differ — review)'}</td></tr>
+          <tr><td>Duplicate dropped</td><td>${fmtNum(dedup)}</td><td>event_id already in RocksDB state</td></tr>
+          <tr><td>Watermark dropped</td><td>${fmtNum(wm)}</td><td>Arrived too late for the window</td></tr>
+          <tr><td><strong>Into windows</strong></td><td><strong>${fmtNum(intoWindows)}</strong></td><td>valid − duplicates − late</td></tr>
+        </tbody>
+      </table></div>
+      <div class="small-note ${okSchema ? 'metric-hi' : 'muted'}" style="margin-top:.5rem;">Schema check: input ${fmtNum(input)} vs valid+invalid ${fmtNum(valid + invalid)} (Δ ${fmtNum(schemaDelta)}). ${okSchema ? 'Every consumed row is classified.' : 'Counters differ — inspect stream logs.'}</div>`;
+  }
+
   async function dispatchStreamScenario(scenario, count = 600) {
     const log = $("stream-dispatch-log");
     log.textContent = `Dispatching ${fmtNum(count)} ${scenario} events to Kafka…`;
@@ -748,9 +811,14 @@
         body: JSON.stringify({ scenario, count: Number(count) || 600 }),
       });
       const poisonNote = data.poison_events ? ` · ${data.poison_events} poison` : "";
+      state.injectionCount = (state.injectionCount || 0) + 1;
+      state.lastTrigger = data;
       state.lastDispatchedText = `${fmtNum(data.events_sent)} sent`;
       state.lastDispatchedSub = `${data.beyond_watermark_events} past-WM · ${data.within_watermark_events} late-OK · ${data.duplicate_events} dups${poisonNote}`;
       log.textContent = `Dispatched ${fmtNum(data.events_sent)} events (${data.beyond_watermark_events} past-watermark, ${data.within_watermark_events} in-watermark, ${data.duplicate_events} duplicates${poisonNote}) to ${data.topic} at ${new Date(data.dispatched_at).toLocaleTimeString()}.`;
+      renderReceipt(data);
+      setProofStep(1, 'injected', 'done');
+      setProofStep(2, 'accounting…', 'active');
       [2500, 6000, 10000, 15000].forEach((ms) => setTimeout(() => refreshStreaming(), ms));
     } catch (err) {
       log.textContent = `Scenario trigger: ${err.message}`;

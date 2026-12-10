@@ -139,6 +139,16 @@ h2 {
 }
 .ops-details[open] > summary { margin-bottom: 0.4rem; }
 
+.proof-steps { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.65rem 0; }
+.proof-step {
+  display: flex; flex-direction: column; gap: 0.2rem;
+  background: var(--surface-alt); border: 1px solid var(--border);
+  border-radius: 7px; padding: 0.4rem 0.6rem;
+}
+.proof-step small { color: var(--muted); font-size: 0.74rem; }
+.receipt-box { margin-top: 0.6rem; }
+.proof-box.scrollable { max-height: 320px; overflow-y: auto; }
+
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
