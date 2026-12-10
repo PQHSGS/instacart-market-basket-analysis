@@ -1029,18 +1029,20 @@
     const workers = (sp.workers || []).map((w) => `<li><code>${esc(w.host || w.id || '?')}</code> — ${fmtNum(w.cores_used || 0)}/${fmtNum(w.cores || 0)} cores used</li>`).join('');
     const apps = (sp.active_apps || []).map((a) => `${esc(a.name || a.id)} [${esc(a.state || '?')}, ${fmtNum(a.cores || 0)} cores]`).join('<br/>') || '<span class="muted">No active Spark apps reported.</span>';
     if ($('control-plane-box')) $('control-plane-box').innerHTML = `
-      <div class="proof-kv">
-        <div><strong>Profile</strong><span>${esc(cp.profile || 'single_vm_standalone')}</span></div>
-        <div><strong>Core budget</strong><span>${fmtNum(budget.total_cluster_cores || 4)} total / ${fmtNum(budget.streaming_reserved_cores || 2)} streaming reserved / ${fmtNum(budget.adhoc_job_cores || 2)} ad-hoc exclusive</span></div>
-        <div><strong>Active exclusive owner</strong><span>${esc(activeLabel)}</span></div>
-        <div><strong>Spark workers</strong><span>${fmtNum(sp.alive_workers || 0)} alive, ${fmtNum(sp.cores_used || 0)}/${fmtNum(sp.cores_total || 0)} cores used</span></div>
+      <div class="ops-summary">
+        <span><strong>Cluster:</strong> ${fmtNum(budget.total_cluster_cores || 4)} cores (${fmtNum(budget.streaming_reserved_cores || 2)} streaming / ${fmtNum(budget.adhoc_job_cores || 2)} ad-hoc)</span>
+        <span><strong>Workers:</strong> ${fmtNum(sp.alive_workers || 0)} alive · ${fmtNum(sp.cores_used || 0)}/${fmtNum(sp.cores_total || 0)} cores used</span>
+        <span><strong>Exclusive owner:</strong> ${esc(activeLabel)}</span>
       </div>
-      <p class="muted small-note" style="margin-top:.6rem;">${esc(cp.note || '')}</p>
-      <div class="table-wrap"><table><thead><tr><th>Action</th><th>Class</th><th>Admission</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div>
-      <div class="two-col" style="margin-top:.75rem;">
-        <div><div class="subhead">Active Spark apps</div><div class="small-note">${apps}</div></div>
-        <div><div class="subhead">Workers / executor placement capacity</div><ul class="small-note" style="margin:.2rem 0 0 1rem;">${workers || '<li class="muted">No workers reported.</li>'}</ul></div>
-      </div>`;
+      <details class="ops-details">
+        <summary>Admission rules &amp; executor placement (expand)</summary>
+        <p class="muted small-note" style="margin-top:.5rem;">${esc(cp.note || '')}</p>
+        <div class="table-wrap"><table><thead><tr><th>Action</th><th>Class</th><th>Admission</th><th>Why</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="two-col" style="margin-top:.75rem;">
+          <div><div class="subhead">Active Spark apps</div><div class="small-note">${apps}</div></div>
+          <div><div class="subhead">Workers / executor placement capacity</div><ul class="small-note" style="margin:.2rem 0 0 1rem;">${workers || '<li class="muted">No workers reported.</li>'}</ul></div>
+        </div>
+      </details>`;
   }
 
   async function refreshClusterStatus() {

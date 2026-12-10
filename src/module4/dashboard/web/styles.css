@@ -122,6 +122,23 @@ h2 {
 }
 .hidden { display: none; }
 
+.ops-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 1.2rem;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.ops-summary strong { color: var(--text); }
+.ops-details { margin-top: 0.6rem; }
+.ops-details > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  color: var(--accent);
+  width: fit-content;
+}
+.ops-details[open] > summary { margin-bottom: 0.4rem; }
+
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
