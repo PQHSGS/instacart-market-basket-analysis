@@ -35,9 +35,6 @@ def run() -> dict[str, Any]:
     assert health == {"status": "ok"}
     catalog = _json_get(f"{API_URL.rstrip('/')}/api/v1/control-room/catalog")
     assert catalog["sample_user_ids"], "browser fixture did not publish any indexed users"
-    batch_tab = "Scenario A — Batch & Lakehouse Evidence"
-    streaming_tab = "Scenario B — Streaming Correctness & Recovery Drill"
-    serving_tab = "Scenario C — Serving Inspector"
 
     page_errors: list[str] = []
     with sync_playwright() as playwright:
@@ -48,7 +45,7 @@ def run() -> dict[str, Any]:
         page.goto(UI_URL, wait_until="networkidle", timeout=30_000)
 
         expect(page.get_by_role("heading", name="Instacart Big-Data Demo Console")).to_be_visible()
-        expect(page.get_by_role("tab", name=batch_tab)).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_role("tab", name="Scenario A — Batch & Lakehouse Evidence")).to_have_attribute("aria-selected", "true")
         expect(page.locator("#health-pill")).to_have_text("API Online", timeout=15_000)
         expect(page.locator("#pipeline-flow-box .pipe-step").first).to_be_visible(timeout=15_000)
         expect(page.locator("#catalyst-table-wrap table")).to_be_visible(timeout=15_000)
@@ -56,8 +53,8 @@ def run() -> dict[str, Any]:
         expect(page.locator("#pandas-vs-spark-box")).to_contain_text("Pandas", timeout=10_000)
         expect(page.locator("#btn-live-bench")).to_be_visible(timeout=10_000)
 
-        page.get_by_role("tab", name=streaming_tab).click()
-        expect(page.get_by_role("heading", name="Streaming Correctness Experiment")).to_be_visible()
+        page.get_by_role("tab", name="Scenario B — Streaming Correctness & Recovery Drill").click()
+        expect(page.get_by_role("heading", name="Streaming Correctness & Recovery Experiment")).to_be_visible()
         page.locator("#btn-stream-refresh").click()
         page.wait_for_timeout(500)
         expect(page.locator("#kafka-lag-strip")).to_be_visible(timeout=10_000)
@@ -65,9 +62,9 @@ def run() -> dict[str, Any]:
         expect(page.locator("#failover-box")).to_be_visible(timeout=10_000)
         expect(page.get_by_role("heading", name="Where the compute runs — Spark workers & apps")).to_be_visible()
 
-        page.get_by_role("tab", name=serving_tab).click()
+        page.get_by_role("tab", name="Scenario C — Serving Inspector").click()
         expect(page.get_by_role("heading", name="Serving Inspector (Batch + Graph + Streaming Merge)")).to_be_visible()
-        expect(page.locator("#serving-speed-strip")).to_contain_text("Live MongoDB IXSCAN", timeout=15_000)
+        expect(page.locator("#serving-speed-strip")).to_contain_text("Source reads + ranking", timeout=15_000)
         expect(page.locator("#shopper-id-input")).to_be_visible(timeout=10_000)
         expect(page.locator("#hybrid-recs-list .rec-item").first).to_be_visible(timeout=15_000)
         expect(page.locator("#hybrid-recs-list .rec-item .btn-buy").first).to_be_visible(timeout=15_000)
@@ -86,7 +83,11 @@ def run() -> dict[str, Any]:
         "playwright_python_version": package_version("playwright"),
         "chromium_version": chromium_version,
         "url": UI_URL,
-        "tabs_verified": [batch_tab, streaming_tab, serving_tab],
+        "tabs_verified": [
+            "Scenario A — Batch & Lakehouse Evidence",
+            "Scenario B — Streaming Correctness & Recovery Drill",
+            "Scenario C — Serving Inspector",
+        ],
         "sample_users_found": len(catalog["sample_user_ids"]),
         "total_indexed_users": catalog.get("total_indexed_users", 0),
         "total_graph_products": catalog.get("total_graph_products", 0),

@@ -49,7 +49,7 @@ event-time cutoff.
 Module 3 watermarking and deduplication precede stateful aggregation. Normalize
 and rank finalized batches before Top-K selection. The
 [streaming contracts](module3-contracts.md) and
-[Module 4 specification](module4-plan.md#module4c-spec) own these details.
+[demo runbook](module4_demo_runbook.md) own these details.
 
 ## Errors, tests and reproducibility
 
@@ -63,7 +63,7 @@ conditions. A shared function can need several distinct tests. Service-backed
 tests must declare their prerequisites and preserve their intended fail/skip
 contract. Keep the repository fixture, UI, isolated MongoDB and Kubernetes
 selections independently runnable; see [validation commands](docker.md#validation-commands)
-and the [offline selection](acceptance.md#phase-1).
+and the [Kubernetes acceptance matrix](kubernetes.md#acceptance-matrix-and-validation-scope).
 
 Run Ruff, relevant pytest selections, Python compilation and `git diff --check`
 for code changes; validate Compose when its configuration changes. Use the

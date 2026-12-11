@@ -1,4 +1,4 @@
-﻿# 1. Dataset Synthesis & Ingestion Knobs
+# 1. Dataset Synthesis & Ingestion Knobs
 synthesis:
   scenario: "deterministic"        # default, mobile-fast, desktop-browse, uniform, deterministic
   scatter_weeks: 4                 # 1, 4, 13, 26, 52
@@ -6,6 +6,9 @@ synthesis:
   time_mode: "hash"                # uniform or hash
   limit_users: null                # null for full 206,209-user run, integer for calibrated slice
   limit_events: 5000
+  batch_users: 2000                # bound the expanded event batch
+  read_batch_rows: 65536           # bound source fact reads during synthesis
+  max_open_fact_writers: 32        # bound temporary partition writers
   delta_sampler:
     kind: "exponential"            # exponential or uniform
     mean_s: 30.0
@@ -132,6 +135,16 @@ execution:
 
 # 7. Demo / Control Room (truthful shared-cluster contract)
 dashboard:
+  engine_benchmark:
+    memory_limit_mib: 2048
+    timeout_seconds: 180
+    sample_interval_seconds: 0.25
+    stream_pause_timeout_seconds: 30
+    spark_driver_memory: "512m"
+    spark_executor_memory: "640m"
+    spark_executor_cores: 1
+    spark_total_cores: 2
+    shuffle_partitions: 24
   demo_control_plane:
     profile: "single_vm_standalone"
     note: "Single 4-core Spark Standalone cluster is shared. Streaming and ad-hoc Spark jobs contend for workers; exclusive actions are serialized."
@@ -142,7 +155,7 @@ dashboard:
       stream_trigger:
         label: "Kafka scenario trigger (producer)"
         class: "read_only"
-      benchmark_parallel:
+      benchmark_engines:
         label: "Engine comparison rerun (Spark + Pandas)"
         class: "cluster_exclusive"
       worker_failover:

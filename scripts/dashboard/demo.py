@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -197,30 +199,19 @@ def _load_live_profile() -> tuple[dict[str, object], dict[str, object], dict[str
     )
 
 
-def _ensure_full_dataset_prepared(scatter_weeks: int) -> None:
+def _ensure_full_dataset_prepared(scatter_weeks: int) -> str:
     """Verify full cleaned Parquet & synthesized event feed exist and are readable."""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    import pyarrow.parquet as pq
-    from src.module1.stage_hdfs import validate_clean_parquets
+    from src.module1.stage_hdfs import LANDING_FILES, validate_clean_parquets, validate_events_parquet
 
     clean_dir = ROOT / "data" / "clean"
     try:
         validate_clean_parquets(clean_dir)
     except (FileNotFoundError, ValueError) as exc:
         raise DemoError(str(exc)) from exc
-
     feed_file = ROOT / "data" / "synthesized" / "latest" / "events.parquet"
-    need_generate = not feed_file.is_file()
-    if not need_generate:
-        try:
-            need_generate = pq.ParquetFile(feed_file).metadata.num_rows <= 0
-        except Exception:
-            need_generate = True
-        if need_generate:
-            print(f"[warn] Regenerating incomplete or unreadable event feed: {feed_file}", flush=True)
-            feed_file.unlink(missing_ok=True)
-    if need_generate:
+    if not feed_file.is_file():
         run(
             [
                 sys.executable, "-m", "src.module1.generate",
@@ -230,12 +221,41 @@ def _ensure_full_dataset_prepared(scatter_weeks: int) -> None:
                 "--sort-by-event-time",
             ]
         )
+    try:
+        validate_events_parquet(feed_file)
+    except (FileNotFoundError, ValueError) as exc:
+        raise DemoError(str(exc)) from exc
+    digest = hashlib.sha256()
+    for path in [*(clean_dir / filename for _, filename in LANDING_FILES), feed_file]:
+        digest.update(path.name.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(str(path.stat().st_size).encode("ascii"))
+        digest.update(b"\0")
+        with path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+    return digest.hexdigest()
 
 
-def _active_run_is_ready(expected_run_id: str) -> bool:
+def _active_run_is_ready(expected_run_id: str, input_fingerprint: str) -> bool:
+    from src.module4.config import source_digest
+
     if not (
         (ROOT / "results" / "module2" / expected_run_id / "summary.json").is_file()
         and (ROOT / "results" / "module4" / expected_run_id / "performance.json").is_file()
+    ):
+        return False
+    try:
+        m2 = json.loads((ROOT / "results/module2" / expected_run_id / "summary.json").read_text())
+        m4 = json.loads((ROOT / "results/module4" / expected_run_id / "summary.json").read_text())
+        m1 = json.loads((ROOT / "results/module1" / expected_run_id / "iceberg_commit.json").read_text())
+    except (OSError, ValueError):
+        return False
+    if (
+        m2.get("status") != "passed"
+        or m4.get("status") != "passed"
+        or m4.get("environment", {}).get("source_code_sha256") != source_digest()
+        or m1.get("input_fingerprint") != input_fingerprint
     ):
         return False
     check = subprocess.run(
@@ -272,15 +292,17 @@ def start_live_demo(*, rebuild: bool = False) -> None:
     run_id = "live"
     port = 18000
 
+    input_fingerprint = _ensure_full_dataset_prepared(scatter_weeks)
     stop_live_demo(down_compose=False)
     try:
         run(["docker", "compose", "build", "spark-master"])
         run(["docker", "build", "--target", "api", "-t", LIVE_API_IMAGE, "."])
         run(["docker", "compose", "up", "-d", "--wait", "kafka", "namenode", "datanode", "spark-master", "spark-worker", "spark-worker-2", "mongodb"])
+        compose = json.loads(run(["docker", "compose", "config", "--format", "json"], capture=True).stdout)
+        network = compose["networks"]["default"]["name"]
 
-        need_batch = rebuild or not _active_run_is_ready(run_id)
+        need_batch = rebuild or not _active_run_is_ready(run_id, input_fingerprint)
         if need_batch:
-            _ensure_full_dataset_prepared(scatter_weeks)
             run(["docker", "compose", "exec", "-T", "namenode", "hdfs", "dfsadmin", "-safemode", "wait"])
             run(
                 [
@@ -306,6 +328,9 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                     f"/instacart/checkpoints/module4/{run_id}",
                     f"/instacart/models/als/als-{run_id}",
                     f"/instacart/models/als/als-{run_id}.module4.json",
+                    f"/instacart/models/ranker/als-{run_id}",
+                    f"/instacart/models/graph/graph-{run_id}",
+                    f"/instacart/models/graph/graph-{run_id}.module4.json",
                 ]
             )
             run(
@@ -321,6 +346,10 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                     "--summary-out", f"results/module1/{run_id}/iceberg_commit.json",
                 ]
             )
+            commit_path = ROOT / "results/module1" / run_id / "iceberg_commit.json"
+            commit = json.loads(commit_path.read_text())
+            commit["input_fingerprint"] = input_fingerprint
+            commit_path.write_text(json.dumps(commit, indent=2))
             run(
                 [
                     "docker", "compose", "run", "--rm", "module2", "all",
@@ -385,7 +414,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
         run(
             [
                 "docker", "run", "-d", "--name", LIVE_WEB_CONTAINER, "--hostname", LIVE_WEB_CONTAINER,
-                "--network", "instacart_default",
+                "--network", network,
                 "-p", f"127.0.0.1:{port}:8000",
                 "-v", f"{ROOT}:/workspace",
                 "-v", "/var/run/docker.sock:/var/run/docker.sock",
@@ -397,7 +426,8 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 "-e", "MODULE4D_KAFKA_TOPIC=instacart-purchase-events",
                 "-e", "MODULE4D_KAFKA_DLQ_TOPIC=instacart.events.dlq",
                 "-e", "MODULE4D_SPARK_MASTER=spark://spark-master:7077",
-                "-e", "MODULE4D_SPARK_MASTER_UI=http://127.0.0.1:8080/",
+                "-e", f"MODULE4D_STREAM_CONTAINER={LIVE_STREAM_CONTAINER}",
+                "-e", "MODULE4D_SPARK_MASTER_UI=http://spark-master:8080/",
                 "-e", "MODULE4D_WEBHDFS_URL=http://namenode:9870",
                 LIVE_API_IMAGE, "uvicorn", "src.module4.dashboard.api:create_app", "--factory",
                 "--host", "0.0.0.0", "--port", "8000",

@@ -1,3 +1,4 @@
+from collections import Counter
 import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -10,7 +11,7 @@ import pytest
 from src.module1.config import SyntheticConfig
 from src.module1 import clean as raw_clean
 from src.module1.event_reader import SCHEMA_FIELDS, event_sort_key, iter_ordered_events
-from src.module1.generate import expand_events, finalize, main as generate_main, prepare_orders
+from src.module1.generate import expand_events, finalize, main as generate_main, prepare_orders, stage_fact_batches
 from src.module1.producer import main as producer_main, publish_rows
 from src.module1 import producer as replay
 
@@ -612,7 +613,8 @@ def test_sorted_input_limit_stops_source_iteration(tmp_path):
     assert stats["source_rows"] == stats["emitted_rows"] == 2
 
 
-def test_generate_sort_by_event_time_preserves_partition_columns(tmp_path):
+@pytest.mark.parametrize("batch_users", [1, 100])
+def test_generate_sort_by_event_time_preserves_partition_columns(tmp_path, monkeypatch, batch_users):
     orders, prior, products = _generation_fixture()
     clean_dir = tmp_path / "clean"
     out_dir = tmp_path / "out"
@@ -621,9 +623,16 @@ def test_generate_sort_by_event_time_preserves_partition_columns(tmp_path):
     prior.to_parquet(clean_dir / "order_products__prior.parquet", index=False)
     prior.iloc[0:0].to_parquet(clean_dir / "order_products__train.parquet", index=False)
     products.to_parquet(clean_dir / "products.parquet", index=False)
+    original_read = pd.read_parquet
+
+    def bounded_read(path, *args, **kwargs):
+        assert Path(path).name not in {"order_products__prior.parquet", "order_products__train.parquet"}
+        return original_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(pd, "read_parquet", bounded_read)
 
     assert generate_main(
-        ["--data-dir", str(clean_dir), "--output-dir", str(out_dir), "--sort-by-event-time"]
+        ["--data-dir", str(clean_dir), "--output-dir", str(out_dir), "--batch-users", str(batch_users), "--sort-by-event-time"]
     ) == 0
 
     table = pq.read_table(out_dir / "events.parquet")
@@ -846,3 +855,50 @@ def test_iterator_failure_returns_nonzero_without_success_receipt(tmp_path, monk
     output = capsys.readouterr().out
     assert "synthetic iterator failure" in output
     assert "[done ]" not in output
+
+
+def test_fact_staging_survives_writer_eviction_and_preserves_both_sources(tmp_path, monkeypatch):
+    clean = tmp_path / "clean"
+    staging = tmp_path / "staging"
+    clean.mkdir()
+    staging.mkdir()
+    prior = pd.DataFrame({"order_id": [1, 2, 1, 2], "product_id": [10, 20, 30, 40], "add_to_cart_order": [1, 1, 2, 2], "reordered": [False] * 4})
+    train = pd.DataFrame({"order_id": [3, 4], "product_id": [50, 60], "add_to_cart_order": [1, 1], "reordered": [True, True]})
+    prior.to_parquet(clean / "order_products__prior.parquet", index=False)
+    train.to_parquet(clean / "order_products__train.parquet", index=False)
+    original = pq.ParquetWriter
+    active = 0
+    peak = 0
+
+    class TrackedWriter:
+        def __init__(self, *args, **kwargs):
+            nonlocal active, peak
+            self.writer = original(*args, **kwargs)
+            active += 1
+            peak = max(peak, active)
+
+        def write_table(self, table):
+            assert table.num_rows <= 1
+            self.writer.write_table(table)
+
+        def close(self):
+            nonlocal active
+            self.writer.close()
+            active -= 1
+
+    monkeypatch.setattr(pq, "ParquetWriter", TrackedWriter)
+    paths = stage_fact_batches(clean, pd.Series({1: 0, 2: 1, 3: 0, 4: 1}), staging, 1, 1, allow_unselected=False)
+    actual = [tuple(row) for path in paths.values() for row in pd.read_parquet(path).itertuples(index=False, name=None)]
+    expected = list(prior.itertuples(index=False, name=None)) + list(train.itertuples(index=False, name=None))
+    assert Counter(actual) == Counter(expected)
+    assert peak == 1 and active == 0
+    assert len(list(staging.rglob("*.parquet"))) > len(paths)
+
+
+def test_full_synthesis_rejects_unmapped_facts(tmp_path):
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    facts = pd.DataFrame({"order_id": [999], "product_id": [10], "add_to_cart_order": [1], "reordered": [False]})
+    facts.to_parquet(clean / "order_products__prior.parquet", index=False)
+    with pytest.raises(ValueError, match="outside prior/train scope"):
+        stage_fact_batches(clean, pd.Series({1: 0}), tmp_path, 1, 1, allow_unselected=False)

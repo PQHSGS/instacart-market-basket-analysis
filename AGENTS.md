@@ -14,6 +14,7 @@
 - Target standard Linux containers and Kubernetes (`Dockerfile`, `compose.yaml`, `deploy/k8s/`); never branch production or orchestration logic on laptop OS/host quirks (e.g., WSL2 disk probing or `os.name != "nt"` workarounds). Use standard telemetry (`shutil.disk_usage`).
 
 ## 4. Big-Data Architecture, Spark Staging & Faithfulness
+- **Project Purpose**: Recommendation algorithms supply a realistic workload for demonstrating big-data engineering. Prioritize scale, processing efficiency, fault tolerance, recovery, and reproducible evidence; keep ML quality checks as workload correctness criteria.
 - **Data Engineering over ML Tuning**: Prioritize distributed ingestion, dirty/late/duplicate streaming watermarks, scalable feature engineering, and leakage-free chronological splits over offline ML hyperparameter optimization.
 - **Unified Full-Scale Pipeline**: Target the unified `206,209`-user / `33.8M`-row architecture without driver-side full-table `.collect()` bottlenecks or arbitrary micro-subsets.
 - **HDFS Parquet Staging Instead of `.rdd` `DISK_ONLY`**: Never persist wide Spark DataFrames with `.rdd` `DISK_ONLY`. Break long Catalyst lineages across stages with `stage_parquet()`, keep narrow shared intermediates bounded in `MEMORY_AND_DISK` with explicit `.unpersist()`, and repartition (`edge_partitions`) before GraphFrames PageRank.
@@ -21,6 +22,7 @@
 - **Clean-Slate State Hygiene**: Purge stale HDFS staging/checkpoints, local results, and leftover Docker volumes/containers whenever data schemas or pipeline logic change.
 
 ## 5. Live Control Room & Fair Benchmarks
+- **Systems Evidence First**: Organize the demo around distributed batch efficiency, streaming correctness and recovery, and serving freshness under load. Recommendation relevance and graph exploration support that story; every performance or robustness claim must identify its measured scope and limitations.
 - **Real Compute on Live State**: Tab 3 and streaming triggers must execute `rank_hybrid_recommendations` and live Spark Streaming micro-batches against live MongoDB/Kafka state—never static caches disguised as live compute.
 - **Comparable Engine Benchmarks**: Run Spark vs. Pandas benchmarks under equal memory limits and report total distributed footprint (`Driver + Executor` RSS) alongside single-process Pandas RSS.
 

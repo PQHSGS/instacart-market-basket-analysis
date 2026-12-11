@@ -213,7 +213,7 @@ def _as_of(value):
     return value.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _cli(database_info, *, user_id, namespace=NAMESPACE, as_of, lambda_weight=None):
+def _cli(database_info, *, user_id, namespace=NAMESPACE, as_of, model_weight=None):
     command = [
         sys.executable,
         "-m",
@@ -230,8 +230,8 @@ def _cli(database_info, *, user_id, namespace=NAMESPACE, as_of, lambda_weight=No
         "--mongo-database",
         database_info["name"],
     ]
-    if lambda_weight is not None:
-        command.extend(("--lambda-weight", str(lambda_weight)))
+    if model_weight is not None:
+        command.extend(("--alpha", str(model_weight), "--beta", "0.0", "--gamma", str(1.0 - model_weight)))
     return subprocess.run(
         command,
         cwd=os.getcwd(),
@@ -466,7 +466,7 @@ def test_cli_trend_change_uses_independent_ranking_oracle_and_keeps_old_version(
             live_database,
             user_id=8108,
             as_of=first_end,
-            lambda_weight=0.4,
+            model_weight=0.4,
         )
     )
     earlier_rows = _assert_rows_for_version(
@@ -477,7 +477,7 @@ def test_cli_trend_change_uses_independent_ranking_oracle_and_keeps_old_version(
             live_database,
             user_id=8108,
             as_of=second_end,
-            lambda_weight=0.4,
+            model_weight=0.4,
         )
     )
 
@@ -561,6 +561,6 @@ def test_cli_stale_asof_cannot_regress_newer_ready_pointer(live_database):
 
     assert older_attempt.returncode != 0
     assert older_attempt.stdout == ""
-    assert "stale as_of_event_time" in older_attempt.stderr
+    assert "HybridServingPublicationError" in older_attempt.stderr
     assert database[READINESS_COLLECTION].find_one({"_id": "hybrid:8110"}) == pointer_before
     assert pointer_before["serving_version"] == newer["serving_version"]

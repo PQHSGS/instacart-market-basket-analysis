@@ -104,12 +104,13 @@ def test_tuning_imports_independently_without_cli_or_spark():
 
 
 def test_source_digest_covers_relocated_tuning_implementation(tmp_path, monkeypatch):
+    from src.module4 import config
     for name in ("config/pipeline.yaml", "scripts/module4.py", "scripts/module4_smoke.py", "Dockerfile",
                  "compose.yaml", "requirements.txt", "requirements-dev.txt", "src/module4/tuning.py"):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((cli.REPOSITORY_ROOT / name).read_bytes())
-    monkeypatch.setattr(cli, "REPOSITORY_ROOT", tmp_path)
+    monkeypatch.setattr(config, "REPOSITORY_ROOT", tmp_path)
     original = cli.source_digest()
     source = tmp_path / "src/module4/tuning.py"
     content = source.read_bytes()

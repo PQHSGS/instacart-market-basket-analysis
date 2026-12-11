@@ -457,7 +457,7 @@ def test_live_reader_result_flows_into_existing_hybrid_ranker(live_database):
         trend.trend_snapshot,
         catalog,
         context,
-        HybridRankingConfig(lambda_weight=0.5),
+        HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
     )
 
     assert ranked.metadata.mode == "hybrid"

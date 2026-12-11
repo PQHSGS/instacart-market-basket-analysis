@@ -1,4 +1,4 @@
-﻿"""Read-only FastAPI surface for verified Module 4C recommendations and trends."""
+"""Read-only FastAPI surface for verified Module 4C recommendations and trends."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import random
+import threading
 from typing import Any, Callable, Literal
 import uuid
 
@@ -43,7 +44,7 @@ from .evidence import (
     read_orders_distribution,
 )
 from .lakehouse import LakehouseMaintainRunner, read_lakehouse_tables_status
-from .parallel_benchmark import ParallelBenchmarkRunner
+from .engine_benchmark import EngineBenchmarkRunner
 from .worker_recovery import WorkerRecoveryRunner
 from .readers import (
     DatabaseReadFailure,
@@ -77,7 +78,7 @@ from .schemas import (
     HybridServeResponse,
     LakehouseMaintainResponse,
     LakehouseTablesResponse,
-    ParallelBenchmarkResponse,
+    EngineBenchmarkResponse,
     StreamingMetricsResponse,
     StreamTriggerRequest,
     StreamTriggerResponse,
@@ -124,12 +125,14 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         app.state.api_config = config or ApiConfig.from_environment()
-        app.state.control_plane_config = load_control_plane_config(str(app.state.api_config.application_root))
+        app.state.control_plane_config = load_control_plane_config()
         app.state.last_stream_trigger = None
-        app.state.parallel_benchmark_runner = ParallelBenchmarkRunner(
+        app.state.exclusive_launch_lock = threading.Lock()
+        app.state.engine_benchmark_runner = EngineBenchmarkRunner(
             app.state.api_config.application_root,
             spark_master=app.state.api_config.spark_master,
             spark_master_ui_url=app.state.api_config.spark_master_ui_url,
+            stream_container=app.state.api_config.stream_container_name,
         )
         app.state.worker_recovery_runner = WorkerRecoveryRunner(
             spark_master_ui_url=app.state.api_config.spark_master_ui_url,
@@ -832,8 +835,8 @@ def create_app(
 
     def _active_exclusive_action(request: Request) -> str | None:
         state = request.app.state
-        if state.parallel_benchmark_runner.snapshot().get("running"):
-            return "benchmark_parallel"
+        if state.engine_benchmark_runner.snapshot().get("running"):
+            return "benchmark_engines"
         if state.worker_recovery_runner.snapshot().get("running"):
             return "worker_failover"
         if state.lakehouse_maintain_runner.snapshot().get("running"):
@@ -847,7 +850,7 @@ def create_app(
             active_owner=_active_exclusive_action(request),
             available_actions={
                 "stream_trigger": bool(settings.kafka_bootstrap_servers),
-                "benchmark_parallel": True,
+                "benchmark_engines": True,
                 "worker_failover": request.app.state.worker_recovery_runner.is_available(),
                 "lakehouse_maintain": bool(settings.kafka_bootstrap_servers),
             },
@@ -964,48 +967,50 @@ def create_app(
     )
     def trigger_lakehouse_maintain(request: Request) -> dict[str, Any] | JSONResponse:
         settings: ApiConfig = request.app.state.api_config
-        blocked = _admission_error(request, "lakehouse_maintain", available=bool(settings.kafka_bootstrap_servers))
-        if blocked is not None:
-            return blocked
-        try:
-            snapshot = request.app.state.lakehouse_maintain_runner.start()
-        except RuntimeError as exc:
-            return _error(request, 503, "lakehouse_maintain_unavailable", str(exc))
+        with request.app.state.exclusive_launch_lock:
+            blocked = _admission_error(request, "lakehouse_maintain", available=bool(settings.kafka_bootstrap_servers))
+            if blocked is not None:
+                return blocked
+            try:
+                snapshot = request.app.state.lakehouse_maintain_runner.start()
+            except RuntimeError as exc:
+                return _error(request, 503, "lakehouse_maintain_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
         snapshot["control_plane"] = _control_plane_snapshot(request)
         return snapshot
 
     @app.get(
-        "/api/v1/benchmark/parallel",
-        response_model=ParallelBenchmarkResponse,
+        "/api/v1/benchmark/engines",
+        response_model=EngineBenchmarkResponse,
         tags=["control-room"],
     )
-    def parallel_benchmark_status(request: Request) -> dict[str, Any]:
-        snapshot = request.app.state.parallel_benchmark_runner.snapshot()
+    def engine_benchmark_status(request: Request) -> dict[str, Any]:
+        snapshot = request.app.state.engine_benchmark_runner.snapshot()
         snapshot["observed_at"] = datetime.now(timezone.utc)
         return snapshot
 
     @app.post(
-        "/api/v1/benchmark/parallel",
-        response_model=ParallelBenchmarkResponse,
+        "/api/v1/benchmark/engines",
+        response_model=EngineBenchmarkResponse,
         responses={409: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["control-room"],
     )
-    def start_parallel_benchmark(request: Request) -> dict[str, Any] | JSONResponse:
-        blocked = _admission_error(request, "benchmark_parallel")
-        if blocked is not None:
-            return blocked
-        try:
-            snapshot = request.app.state.parallel_benchmark_runner.start()
-        except FileNotFoundError:
-            return _error(
-                request,
-                503,
-                "dataset_unavailable",
-                "Full cleaned Parquet dataset is not mounted in this environment.",
-            )
-        except RuntimeError as exc:
-            return _error(request, 503, "cluster_unavailable", str(exc))
+    def start_engine_benchmark(request: Request) -> dict[str, Any] | JSONResponse:
+        with request.app.state.exclusive_launch_lock:
+            blocked = _admission_error(request, "benchmark_engines")
+            if blocked is not None:
+                return blocked
+            try:
+                snapshot = request.app.state.engine_benchmark_runner.start()
+            except FileNotFoundError:
+                return _error(
+                    request,
+                    503,
+                    "dataset_unavailable",
+                    "Full cleaned Parquet dataset is not mounted in this environment.",
+                )
+            except RuntimeError as exc:
+                return _error(request, 503, "cluster_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
         snapshot["control_plane"] = _control_plane_snapshot(request)
         return snapshot
@@ -1027,13 +1032,14 @@ def create_app(
         tags=["control-room"],
     )
     def trigger_worker_failover(request: Request) -> dict[str, Any] | JSONResponse:
-        blocked = _admission_error(request, "worker_failover", available=request.app.state.worker_recovery_runner.is_available())
-        if blocked is not None:
-            return blocked
-        try:
-            snapshot = request.app.state.worker_recovery_runner.start()
-        except RuntimeError as exc:
-            return _error(request, 503, "worker_failover_unavailable", str(exc))
+        with request.app.state.exclusive_launch_lock:
+            blocked = _admission_error(request, "worker_failover", available=request.app.state.worker_recovery_runner.is_available())
+            if blocked is not None:
+                return blocked
+            try:
+                snapshot = request.app.state.worker_recovery_runner.start()
+            except RuntimeError as exc:
+                return _error(request, 503, "worker_failover_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
         snapshot["control_plane"] = _control_plane_snapshot(request)
         return snapshot

@@ -1,9 +1,10 @@
 """Module 1 - Atomic Apache Iceberg Lakehouse Ingestion.
 
 Reads landed Parquet datasets from HDFS ``/landing/``, derives Iceberg
-partition keys on distributed Spark workers, atomically commits ACID Iceberg
-tables under ``lakehouse.instacart.*``, records snapshot provenance, and cleans
-up transient landing files.
+partition keys on distributed Spark workers, commits each Iceberg table
+atomically, records snapshot provenance, and cleans transient landing files.
+The complete handoff is sequenced by orchestration; it is not a transaction
+across tables.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ..common.runtime import save_json
+from ..common.runtime import REPOSITORY_ROOT, config_section, read_yaml_mapping, save_json
 from ..common.spark import (
     ICEBERG_CATALOG,
     ICEBERG_NAMESPACE,
@@ -29,12 +30,12 @@ from .stage_hdfs import LANDING_FILES
 
 @dataclass(frozen=True)
 class IngestConfig:
+    shuffle_partitions: int
+    executor_memory: str
+    executor_cores: int
+    total_cores: int
     root: str = "hdfs://namenode:8020/instacart"
     master: str = "local[2]"
-    shuffle_partitions: int = 8
-    executor_memory: str = "1g"
-    executor_cores: int = 2
-    total_cores: int = 2
 
 
 def commit_landing_to_iceberg(
@@ -46,7 +47,7 @@ def commit_landing_to_iceberg(
     landing_subpath: str = "landing",
     cleanup_landing: bool = True,
 ) -> dict[str, Any]:
-    """Commit all landed Parquet files atomically into Iceberg ACID tables."""
+    """Commit landed Parquet files with per-table atomicity and return their snapshots."""
     from pyspark.sql import functions as F
 
     landing_root = f"{root.rstrip('/')}/{landing_subpath.strip('/')}"
@@ -100,20 +101,19 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=os.environ.get("MODULE2_ROOT", "hdfs://namenode:8020/instacart"))
     parser.add_argument("--master", default=os.environ.get("SPARK_MASTER", "local[2]"))
-    parser.add_argument("--shuffle-partitions", type=int, default=8)
-    parser.add_argument("--executor-memory", default="1g")
-    parser.add_argument("--executor-cores", type=int, default=2)
-    parser.add_argument("--total-cores", type=int, default=2)
+    parser.add_argument("--shuffle-partitions", type=int)
+    parser.add_argument("--executor-memory")
+    parser.add_argument("--executor-cores", type=int)
+    parser.add_argument("--total-cores", type=int)
     parser.add_argument("--summary-out", type=Path, default=None)
     args = parser.parse_args(argv)
+    profile = config_section(read_yaml_mapping(REPOSITORY_ROOT / "config/pipeline.yaml"), "profiles", "full")
 
     cfg = IngestConfig(
         root=args.root,
         master=args.master,
-        shuffle_partitions=args.shuffle_partitions,
-        executor_memory=args.executor_memory,
-        executor_cores=args.executor_cores,
-        total_cores=args.total_cores,
+        **{key: vars(args)[key] if vars(args)[key] is not None else profile[key]
+           for key in ("shuffle_partitions", "executor_memory", "executor_cores", "total_cores")},
     )
     spark = build_session(
         cfg,

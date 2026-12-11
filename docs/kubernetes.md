@@ -7,8 +7,8 @@ The implementation targets a bounded Lambda demonstration in one dedicated
 local Minikube profile. It owns its HDFS, Kafka, MongoDB, Spark, API, dashboard
 resources, and storage. Spark runs in local mode inside Kubernetes-managed
 Jobs. This is a single-node course demonstration, not a high-availability or
-production-capacity design. See [project status](progress.md) for the current
-verification summary.
+production-capacity design. The verification scope and remaining runtime checks
+are recorded below.
 
 The repository [Proposal](Proposal.md) is retained as the requirements baseline. Its
 §§3.1, 36.2, 39, 42, and 45 define the demonstration, acceptance, and
@@ -238,10 +238,8 @@ Profile-specific image loading follows the [Minikube image-loading guide](https:
 ## Verification and remaining runtime checks
 
 Offline fake-client, static, runner and local-rendering checks exercise source
-contracts. [Project status](progress.md) owns the current verification summary;
-the [acceptance appendix](acceptance.md#historical-development-record) records
-the older host-check scope and missing artifacts. Neither those checks nor
-cached package imports establish deployed Kubernetes behavior.
+contracts. These checks and cached package imports do not establish deployed
+Kubernetes behavior.
 
 Fresh Kubernetes acceptance still requires qualifying image builds and loading;
 Minikube scheduling and DNS; PVC/PV behavior; MongoDB initialization with
@@ -268,7 +266,7 @@ are in the [Kubernetes demo runbook](kubernetes.md).
 
 ## Operator procedure
 
-The commands below are owned by the coordinator in [`scripts/k8s/orchestrator.py`](../scripts/k8s/orchestrator.py). Runtime acceptance remains pending; consult [project status](progress.md) before planning a run.
+The commands below are owned by the coordinator in [`scripts/k8s/orchestrator.py`](../scripts/k8s/orchestrator.py). Deployed Kubernetes runtime acceptance remains pending.
 
 ## Prerequisites and capacity
 
@@ -373,8 +371,8 @@ input size, and task/shuffle metrics. This compares local thread pools; it does
 not claim distributed executor scaling.
 
 The coordinator does not automatically recover a failed run. Container-step
-receipt reuse is a separate `execution.resume_policy` behavior; see
-[configuration and recovery boundaries](progress.md#configuration-and-recovery-boundaries).
+receipt reuse is a separate `execution.resume_policy` behavior and does not
+establish streaming checkpoint recovery.
 After a failed run, inspect the cluster Pods/Jobs and persistent claims before teardown (`python3 -m scripts.k8s.orchestrator teardown --run-id <id> --execute`). Otherwise leave the failed resources in place for review and start a new run only after the old run is separately handled.
 
 Secrets are generated in memory and sent to the explicit context through
@@ -437,8 +435,8 @@ Static validation, offline fake-executor tests, CI, fixture-runtime acceptance,
 and full-data-runtime acceptance are distinct. A fixture runtime pass proves
 only the bounded synthetic fixture. A full-data pass requires the exact six
 input receipts and full-data B4 scope. Mock tests and historical CI are not
-runtime acceptance. The test matrix and evidence scope are recorded in
-[`implementation-ledger.md`](implementation-ledger.md).
+runtime acceptance. Keep the source revision, exact commands, resource configuration,
+and observed receipts with each runtime result.
 
 ## Known limitations
 

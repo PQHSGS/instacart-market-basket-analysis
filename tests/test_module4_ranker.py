@@ -22,7 +22,7 @@ def spark(tmp_path_factory):
     runtime.stop()
 
 
-def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributions(spark):
+def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributions(spark, monkeypatch, tmp_path):
     orders = []
     prior = []
     train = []
@@ -56,6 +56,22 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
         [(u, 3.0 + (u % 3), 0.65) for u in range(1, 9)],
         "user_id int, avg_basket_size double, reorder_rate double",
     )
+    from src.module4 import ranker
+
+    assemble = ranker._assemble_stage1_features
+    expected_edges = {tuple(row) for row in build_edges(split["training"], min_edge_weight=2).collect()}
+    feature_calls = []
+
+    def check_graph_scope(**kwargs):
+        if not feature_calls:
+            assert kwargs["graph_edges"] is not edges
+            assert {tuple(row) for row in kwargs["graph_edges"].collect()} == expected_edges
+        else:
+            assert kwargs["graph_edges"] is edges
+        feature_calls.append(True)
+        return assemble(**kwargs)
+
+    monkeypatch.setattr(ranker, "_assemble_stage1_features", check_graph_scope)
     try:
         out = fit_and_score_unified_ranker(
             spark=spark,
@@ -64,6 +80,7 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
             split=split,
             selected_als=params,
             final_als_model=als_model,
+            model_path=(tmp_path / "ranker").as_uri(),
             factor_users=users,
             graph_edges=edges,
             graph_metrics=gmetrics,
@@ -78,10 +95,13 @@ def test_unified_ranker_trains_logreg_on_prior_holdout_and_scores_with_attributi
         summary = out["summary"]
         try:
             assert summary["model_type"] == "unified_logreg"
+            assert summary["save_load_verified"] is True
             assert summary["holdout_positive_rows"] >= 2
             assert summary["holdout_roc_auc"] is not None
             assert summary["auc_evaluation_scope"] == "out_of_sample_user_fold"
             assert summary["feature_store_source"] == "iceberg:user_features"
+            assert summary["holdout_graph_scope"] == "internal_training_orders_only"
+            assert len(feature_calls) == 2
             assert summary["user_features_snapshot_id"] == 777
             assert set(summary["feature_importances"]) == {
                 "f_als_norm", "f_graph_affinity", "f_graph_pagerank",

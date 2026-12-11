@@ -32,8 +32,11 @@ class ApiConfig:
     spark_master: str = "local[2]"
     spark_master_ui_url: str | None = None
     webhdfs_url: str | None = None
+    stream_container_name: str | None = None
 
     def __post_init__(self) -> None:
+        if self.stream_container_name is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", self.stream_container_name):
+            raise ValueError("MODULE4D_STREAM_CONTAINER must be an explicit Docker container name")
         if not isinstance(self.mongodb_uri, str) or not self.mongodb_uri.strip():
             raise ValueError("MODULE4D_MONGODB_URI must be explicitly configured")
         if not isinstance(self.mongo_database, str) or not _DATABASE_PATTERN.fullmatch(
@@ -109,4 +112,5 @@ class ApiConfig:
             spark_master=spark_master,
             spark_master_ui_url=spark_master_ui,
             webhdfs_url=webhdfs_url,
+            stream_container_name=os.environ.get("MODULE4D_STREAM_CONTAINER"),
         )
