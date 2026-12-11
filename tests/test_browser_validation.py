@@ -44,7 +44,7 @@ def test_browser_e2e_rejects_credential_leaks_in_rendered_dom(browser_checks, mo
     monkeypatch.setattr(
         browser_checks,
         "_json_get",
-        lambda url: {"status": "ok"} if url.endswith("/health") else {"sample_user_ids": []},
+        lambda url: {"status": "ok"} if url.endswith("/health") else {"sample_user_ids": [601]},
     )
     page = Mock()
     page.locator.return_value.inner_text.return_value = "leaked mongodb://user:pass@host"
