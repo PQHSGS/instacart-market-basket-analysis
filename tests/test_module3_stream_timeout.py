@@ -2,6 +2,7 @@
 
 # ruff: noqa: E402 -- imports intentionally follow pytest.importorskip.
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -54,6 +55,7 @@ class FakeQuery:
 
 @pytest.fixture
 def runtime(monkeypatch, tmp_path):
+    config = Config()
     events = []
     query = FakeQuery(events)
     writer = Mock()
@@ -66,6 +68,10 @@ def runtime(monkeypatch, tmp_path):
     monkeypatch.setattr(stream, "from_kafka", Mock(return_value=object()))
     monkeypatch.setattr(stream, "build_window_counts", Mock(return_value=SimpleNamespace(writeStream=writer)))
     monkeypatch.setattr(stream, "ensure_checkpoint", Mock(return_value="file:///test/checkpoint"))
+    collection = Mock()
+    collection.index_information.return_value = {}
+    client = {config.mongo_database: {config.mongo_collection: collection}}
+    monkeypatch.setattr(stream, "mongo_client", Mock(return_value=nullcontext(client)))
 
     # Anchor the deadline at zero so exact millisecond boundaries are not lost
     # to subtraction of a large artificial clock origin.
@@ -90,7 +96,7 @@ def runtime(monkeypatch, tmp_path):
 
     def run(duration_seconds=10, **kwargs):
         return stream.run_stream(
-            object(), Config(), tmp_path, "timeout-test", duration_seconds=duration_seconds, **kwargs
+            object(), config, tmp_path, "timeout-test", duration_seconds=duration_seconds, **kwargs
         )
 
     yield SimpleNamespace(query=query, clock=clock, sleep=sleep, run=run)
