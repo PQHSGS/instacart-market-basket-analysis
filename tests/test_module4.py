@@ -141,11 +141,13 @@ def test_recommend_top_k_resolves_score_ties_before_cutting_membership(spark):
             return users.select("user_id").join(recs, "user_id")
 
     spark.catalog.clearCache()
-    cache_before = spark.sparkContext._jsc.getPersistentRDDs().size()
+    # Spark keeps weak references to persisted RDDs. Retain the baseline snapshot
+    # so model factors from earlier tests stay live while checking this call.
+    cache_before = spark.sparkContext._jsc.getPersistentRDDs()
     result = recommend_top_k(EqualScoreModel(), spark.createDataFrame([(1,)], "user_id int"), 2)
     assert [row.product_id for row in result.orderBy("als_rank").collect()] == [1, 2]
     result.unpersist(blocking=True)
-    assert spark.sparkContext._jsc.getPersistentRDDs().size() == cache_before
+    assert set(spark.sparkContext._jsc.getPersistentRDDs()) == set(cache_before)
 
 
 def test_graph_invariants_and_pagerank_include_isolated_vertex(spark, tables):
