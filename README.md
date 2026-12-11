@@ -2,7 +2,7 @@
 
 A distributed **Lambda + Apache Iceberg Lakehouse** big-data pipeline combining Spark batch analytics, Apache Iceberg `1.12.0` ACID tables on HDFS, Kafka + Spark Structured Streaming (`RocksDB`), ALS collaborative filtering, full-catalog GraphFrames PageRank, and a two-stage Spark MLlib LogisticRegression ranker (`unified_logreg`) — served through FastAPI and an air-gapped 3-scenario Web Demo Console.
 
-For operational guides and schemas, see [docs/README.md](docs/README.md).
+For experiment boundaries and operator steps, see [docs/module4_demo_runbook.md](docs/module4_demo_runbook.md); operational guides and schemas are indexed in [docs/README.md](docs/README.md).
 
 ## Architecture
 
@@ -23,7 +23,7 @@ FastAPI + 3-Scenario Demo Console (:18000) ◀───────────�
 | **Module 1 — Ingestion & Lakehouse** | Validates and cleans 6 source tables (`3.42M` orders, `32.43M` prior rows, `1.38M` train rows, `49,688` products), synthesizes sorted event-time replay data, and commits partitioned Apache Iceberg `1.12.0` tables (`HadoopCatalog`). |
 | **Module 2 — Batch Analytics & Feature Store** | Computes prior product, department, user, and hour-of-day analytics; publishes MongoDB KPIs and Iceberg `lakehouse.instacart.user_features`; benchmarks BroadcastHashJoin vs. SortMergeJoin, Iceberg partition pruning (`BatchScan`), and executor scaling. |
 | **Module 3 — Speed Layer & Live Lakehouse** | Deduplicates Kafka events by `event_id` in RocksDB watermarked state, supports signed `"purchase"` / `"cancel"` events (`+1` / `-1` floored at `0`), routes poison payloads to Kafka `instacart.events.dlq`, syncs/compacts Iceberg `live_events` (`Append → MERGE INTO DELETE → rewrite_data_files + expire_snapshots`), and writes SHA-256 `realtime_trending_windows` bundles. |
-| **Module 4A/B/C/D — ML, Graph & Control Room** | Fits implicit ALS (`rank=32`, `strength_log`) + GraphFrames PageRank; trains a 10-feature Spark MLlib LogisticRegression ranker (`unified_logreg`, consuming Iceberg `user_features` cleanly without holdout leakage); evaluates `reordered` vs. `new_to_user` discovery + 5-arm hybrid weight sensitivity; serves warm and `cold_user_trend_only` shoppers sub-10ms via MongoDB + FastAPI (`/`). |
+| **Module 4A/B/C/D — ML, Graph & Control Room** | Fits implicit ALS (`rank=32`, `strength_log`) + GraphFrames PageRank; trains a 10-feature Spark MLlib LogisticRegression ranker (`unified_logreg`, consuming Iceberg `user_features` cleanly without holdout leakage); evaluates `reordered` vs. `new_to_user` discovery + 5-arm hybrid weight sensitivity; serves warm and `cold_user_trend_only` shoppers through indexed MongoDB reads and FastAPI with per-request latency measurements (`/`). |
 
 ## Quick Start
 

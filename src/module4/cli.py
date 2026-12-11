@@ -28,7 +28,7 @@ from ..common.runtime import (
 )
 from ..common.spark import clear_job_group, spark_conf_summary, stage_parquet, stop_spark_safely
 from .als_pipeline import run_als
-from .config import Config, session
+from .config import Config, session, source_digest
 from .data import enrich_prior, read_inputs, read_user_features, validate_inputs, validate_source_receipts
 from .graph_pipeline import run_graph
 from .sink_mongo import (
@@ -38,29 +38,6 @@ from .sink_mongo import (
     update_pair_readiness,
 )
 from .tuning import _trial_grid, tune_als  # noqa: F401
-
-
-def source_digest() -> str:
-    """Hash code and pinned runtime declarations that can change this run."""
-    digest = hashlib.sha256()
-    paths = [
-        *REPOSITORY_ROOT.joinpath("src/module4").glob("*.py"),
-        *REPOSITORY_ROOT.joinpath("src/module4/hybrid").glob("*.py"),
-        *REPOSITORY_ROOT.joinpath("src/common").glob("*.py"),
-        REPOSITORY_ROOT / "config/pipeline.yaml",
-        REPOSITORY_ROOT / "scripts/module4.py",
-        REPOSITORY_ROOT / "scripts/module4_smoke.py",
-        REPOSITORY_ROOT / "Dockerfile",
-        REPOSITORY_ROOT / "compose.yaml",
-        REPOSITORY_ROOT / "requirements.txt",
-        REPOSITORY_ROOT / "requirements-dev.txt",
-    ]
-    for path in sorted(paths, key=lambda item: item.as_posix()):
-        digest.update(path.relative_to(REPOSITORY_ROOT).as_posix().encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(path.read_bytes())
-        digest.update(b"\0")
-    return digest.hexdigest()
 
 
 def _safe_config(config: Config) -> dict:
@@ -265,7 +242,10 @@ def main(argv=None):
                 current_stage = "graph_build_and_metrics"
                 stage_started = time.perf_counter()
                 graph_result = run_graph(
-                    spark, tables, prior, config, graph_version, retain_edges=(args.command == "all")
+                    spark, tables, prior, config, graph_version,
+                    source_receipt_sha256=source_receipt["receipt_sha256"],
+                    source_code_sha256=code_hash,
+                    retain_edges=(args.command == "all"),
                 )
                 report["graph"] = {k: v for k, v in graph_result.items() if k not in {"metrics", "edges"}}
                 report["stages"]["graph_compute"] = "passed"

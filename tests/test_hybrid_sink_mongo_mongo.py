@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import hashlib
 import math
@@ -17,7 +16,7 @@ from pymongo.synchronous.collection import Collection
 from pymongo.uri_parser import parse_uri
 
 from src.module3.trend_bundle import BUNDLE_COLLECTION_NAME, build_document
-from src.module4 import sink_mongo as module4_sink
+from src.module4.hybrid import sink_mongo as hybrid_sink
 from src.module4.config import Config as Module4Config
 from src.module4.hybrid import (
     ALSRecommendation,
@@ -63,14 +62,20 @@ FINAL_ROW_FIELDS = {
     "product_name",
     "als_score",
     "trend_score",
+    "pagerank_score",
     "normalized_als_score",
     "normalized_trend_score",
+    "normalized_pagerank_score",
     "final_score",
     "rank",
     "from_als",
     "from_trend",
-    "lambda_requested",
-    "lambda_effective",
+    "gamma_requested",
+    "gamma_effective",
+    "alpha_requested",
+    "beta_requested",
+    "alpha_effective",
+    "beta_effective",
     "mode",
     "reason",
     "source_run_id",
@@ -296,7 +301,7 @@ def _prepare(
     user_id=USER_ID,
     as_of=AS_OF,
     namespace=NAMESPACE,
-    lambda_weight=0.5,
+    trend_weight=0.5,
     run_id=RUN_ID,
     model_version=MODEL_VERSION,
     graph_version=GRAPH_VERSION,
@@ -333,7 +338,7 @@ def _prepare(
         graph_version=graph_version,
         als_rows=als_rows,
     )
-    config = HybridRankingConfig(lambda_weight=lambda_weight)
+    config = HybridRankingConfig(alpha=1.0 - trend_weight, beta=0.0, gamma=trend_weight)
     ranked = rank_hybrid_recommendations(
         user_id,
         captured.als_recommendations,
@@ -421,7 +426,7 @@ def test_live_success_publishes_exact_schema_indexes_and_preserves_active_readin
     assert [row["product_id"] for row in rows] == [row.product_id for row in ranked.recommendations]
     assert all(row["schema_version"] == 1 for row in rows)
     assert all(row["algorithm_version"] == config.algorithm_version for row in rows)
-    assert all(row["lambda_requested"] == config.lambda_weight for row in rows)
+    assert all(row["gamma_requested"] == config.gamma for row in rows)
     assert all(row["source_run_id"] == RUN_ID for row in rows)
     assert all(row["model_version"] == MODEL_VERSION for row in rows)
     assert all(row["graph_version"] == GRAPH_VERSION for row in rows)
@@ -482,7 +487,7 @@ def test_live_identical_retry_is_idempotent_and_keeps_immutable_rows(live_databa
     assert collection.count_documents({"serving_version": prepared.serving_version}) == 3
 
 
-def test_live_different_lambda_changes_serving_version_and_published_config(live_database):
+def test_live_different_weights_change_serving_version_and_published_config(live_database):
     client, database, uri = live_database
     _seed_active(database)
     first, _trend, _ranked, _config_value = _prepare(database)
@@ -490,7 +495,7 @@ def test_live_different_lambda_changes_serving_version_and_published_config(live
     changed, _changed_trend, changed_ranked, changed_config = _prepare(
         database,
         as_of=AS_OF + timedelta(minutes=5),
-        lambda_weight=0.25,
+        trend_weight=0.25,
     )
 
     result = _publish(client, database, uri, changed)
@@ -500,13 +505,13 @@ def test_live_different_lambda_changes_serving_version_and_published_config(live
     assert result.status == "published"
     assert result.serving_version == changed.serving_version
     assert result.mode == changed_ranked.metadata.mode == "hybrid"
-    assert changed_config.lambda_weight == 0.25
+    assert changed_config.gamma == 0.25
     rows = list(
         database[FINAL_RECOMMENDATIONS_COLLECTION].find(
             {"serving_version": changed.serving_version, "user_id": USER_ID}
         )
     )
-    assert rows and all(row["lambda_requested"] == 0.25 for row in rows)
+    assert rows and all(row["gamma_requested"] == 0.25 for row in rows)
     assert _pointer(database)["serving_version"] == changed.serving_version
 
 
@@ -517,8 +522,8 @@ def _publish_baseline(client, database, uri):
     return old, _pointer(database)
 
 
-def _later_snapshot(database, *, as_of=AS_OF + timedelta(minutes=5), lambda_weight=0.25):
-    return _prepare(database, as_of=as_of, lambda_weight=lambda_weight)[0]
+def _later_snapshot(database, *, as_of=AS_OF + timedelta(minutes=5), trend_weight=0.25):
+    return _prepare(database, as_of=as_of, trend_weight=trend_weight)[0]
 
 
 def test_live_failure_before_row_insert_preserves_ready_pointer_and_retry_recovers(
@@ -583,15 +588,11 @@ def test_live_failure_after_verified_rows_before_promotion_preserves_pointer_and
     _old, pointer_before = _publish_baseline(client, database, uri)
     candidate = _later_snapshot(database)
 
-    class _FailingLockContext:
-        def __enter__(self):
-            raise RuntimeError("I2 injected failure before pointer promotion")
-
-        def __exit__(self, *_args):
-            return False
+    def fail_promotion(*args):
+        raise HybridPublicationPromotionError("I2 injected failure before pointer promotion")
 
     with monkeypatch.context() as patch:
-        patch.setattr(module4_sink, "publication_lock", lambda *_args, **_kwargs: _FailingLockContext())
+        patch.setattr(hybrid_sink, "_compare_and_promote", fail_promotion)
         with pytest.raises(HybridPublicationPromotionError):
             _publish(client, database, uri, candidate)
     rows = database[FINAL_RECOMMENDATIONS_COLLECTION]
@@ -667,35 +668,21 @@ def test_live_source_readiness_change_rejects_prepared_snapshot_and_preserves_po
     assert _pointer(database) == pointer_before
 
 
-def _install_deterministic_lock_contender(monkeypatch, *, winner_name, loser_name):
-    actual_lock = module4_sink.publication_lock
-    winner_acquired = Event()
-    loser_attempt_finished = Event()
+def _install_promotion_order(monkeypatch, *, winner_name, loser_name):
+    """Let both clients write rows; order only the actual optimistic promotions."""
+    actual_promote = hybrid_sink._compare_and_promote
+    winner_promoted = Event()
 
-    @contextmanager
-    def synchronized_lock(config, run_id, lease_minutes=180):
+    def ordered_promotion(database, prepared, updated_at):
         thread_name = current_thread().name
+        if thread_name == loser_name and not winner_promoted.wait(timeout=10):
+            raise AssertionError("winner did not complete pointer promotion")
+        result = actual_promote(database, prepared, updated_at)
         if thread_name == winner_name:
-            with actual_lock(config, run_id, lease_minutes=lease_minutes) as lock_client:
-                winner_acquired.set()
-                if not loser_attempt_finished.wait(timeout=30):
-                    raise AssertionError("concurrent loser did not finish its lock attempt")
-                yield lock_client
-            return
-        if thread_name == loser_name:
-            if not winner_acquired.wait(timeout=30):
-                raise AssertionError("winner did not acquire the MongoDB publication lock")
-            try:
-                with actual_lock(config, run_id, lease_minutes=lease_minutes) as lock_client:
-                    yield lock_client
-            finally:
-                loser_attempt_finished.set()
-            return
-        with actual_lock(config, run_id, lease_minutes=lease_minutes) as lock_client:
-            yield lock_client
+            winner_promoted.set()
+        return result
 
-    monkeypatch.setattr(module4_sink, "publication_lock", synchronized_lock)
-    return actual_lock
+    monkeypatch.setattr(hybrid_sink, "_compare_and_promote", ordered_promotion)
 
 
 def _run_two_publishers(client_specs):
@@ -734,7 +721,7 @@ def test_live_concurrent_initial_publications_do_not_regress_newer_pointer(
     older_client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
     newer_client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
     winner_name, loser_name = "i2-newer-winner", "i2-older-contender"
-    _install_deterministic_lock_contender(
+    _install_promotion_order(
         monkeypatch,
         winner_name=winner_name,
         loser_name=loser_name,
@@ -752,7 +739,7 @@ def test_live_concurrent_initial_publications_do_not_regress_newer_pointer(
 
     assert outcomes[winner_name][0] == "success"
     assert outcomes[loser_name][0] == "error"
-    assert isinstance(outcomes[loser_name][1], HybridPublicationPromotionError)
+    assert isinstance(outcomes[loser_name][1], HybridPublicationConflictError)
     assert _pointer(database)["serving_version"] == newer.serving_version
     with pytest.raises(HybridPublicationConflictError, match="stale"):
         _publish(_client, database, uri, older)
@@ -768,7 +755,7 @@ def test_live_identical_concurrent_retry_converges_without_duplicate_rows(
     first_client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
     second_client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
     first_name, second_name = "i2-retry-winner", "i2-retry-contender"
-    _install_deterministic_lock_contender(
+    _install_promotion_order(
         monkeypatch,
         winner_name=first_name,
         loser_name=second_name,
@@ -785,8 +772,8 @@ def test_live_identical_concurrent_retry_converges_without_duplicate_rows(
         second_client.close()
 
     assert outcomes[first_name][0] == "success", repr(outcomes)
-    assert outcomes[second_name][0] == "error"
-    assert isinstance(outcomes[second_name][1], HybridPublicationPromotionError)
+    assert outcomes[second_name][0] == "success"
+    assert outcomes[second_name][1].status == "already_active"
     retried = _publish(_client, database, uri, prepared)
     assert retried.status == "already_active" and retried.idempotent is True
     assert database[FINAL_RECOMMENDATIONS_COLLECTION].count_documents(
@@ -799,12 +786,12 @@ def test_live_concurrent_different_versions_at_same_as_of_cannot_replace_winner(
 ):
     _client, database, uri = live_database
     _seed_active(database)
-    first = _prepare(database, lambda_weight=0.5)[0]
-    second = _prepare(database, lambda_weight=0.2)[0]
+    first = _prepare(database, trend_weight=0.5)[0]
+    second = _prepare(database, trend_weight=0.2)[0]
     first_client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
     second_client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
     winner_name, loser_name = "i2-same-time-winner", "i2-same-time-contender"
-    _install_deterministic_lock_contender(
+    _install_promotion_order(
         monkeypatch,
         winner_name=winner_name,
         loser_name=loser_name,
@@ -822,7 +809,7 @@ def test_live_concurrent_different_versions_at_same_as_of_cannot_replace_winner(
 
     assert outcomes[winner_name][0] == "success"
     assert outcomes[loser_name][0] == "error"
-    assert isinstance(outcomes[loser_name][1], HybridPublicationPromotionError)
+    assert isinstance(outcomes[loser_name][1], HybridPublicationConflictError)
     with pytest.raises(HybridPublicationConflictError, match="same as_of_event_time"):
         _publish(_client, database, uri, second)
     assert _pointer(database)["serving_version"] == first.serving_version
@@ -855,7 +842,7 @@ def test_live_separate_users_keep_independent_pointers_under_concurrent_attempts
     first_client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
     second_client = MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)
     first_name, second_name = "i2-user-one", "i2-user-two"
-    _install_deterministic_lock_contender(
+    _install_promotion_order(
         monkeypatch,
         winner_name=first_name,
         loser_name=second_name,
@@ -872,10 +859,9 @@ def test_live_separate_users_keep_independent_pointers_under_concurrent_attempts
         second_client.close()
 
     assert outcomes[first_name][0] == "success"
-    assert outcomes[second_name][0] == "error"
-    assert isinstance(outcomes[second_name][1], HybridPublicationPromotionError)
+    assert outcomes[second_name][0] == "success"
     retried = _publish(_client, database, uri, second)
-    assert retried.status == "published"
+    assert retried.status == "already_active"
     assert _pointer(database, 7801)["serving_version"] == first.serving_version
     assert _pointer(database, 7802)["serving_version"] == second.serving_version
 
@@ -890,7 +876,7 @@ def test_live_empty_recommendations_publish_explicit_ready_zero_row_pointer(live
         processing_time_utc=PROCESSING_TIME,
     )
     captured = _captured(als_rows=())
-    config = HybridRankingConfig(lambda_weight=0.5)
+    config = HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5)
     ranked = rank_hybrid_recommendations(
         USER_ID,
         captured.als_recommendations,
@@ -933,17 +919,15 @@ def test_live_consumer_pointer_rows_pointer_protocol_rejects_during_competing_pr
     candidate = _later_snapshot(database)
     rows_verified = Event()
     allow_promotion = Event()
-    actual_lock = module4_sink.publication_lock
+    actual_promote = hybrid_sink._compare_and_promote
 
-    @contextmanager
-    def pause_after_row_verification(config, run_id, lease_minutes=180):
+    def pause_after_row_verification(database, prepared, updated_at):
         rows_verified.set()
         if not allow_promotion.wait(timeout=30):
             raise AssertionError("consumer did not release the publication barrier")
-        with actual_lock(config, run_id, lease_minutes=lease_minutes) as lock_client:
-            yield lock_client
+        return actual_promote(database, prepared, updated_at)
 
-    monkeypatch.setattr(module4_sink, "publication_lock", pause_after_row_verification)
+    monkeypatch.setattr(hybrid_sink, "_compare_and_promote", pause_after_row_verification)
     outcome = {}
 
     def publish_candidate():

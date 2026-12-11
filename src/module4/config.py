@@ -1,6 +1,7 @@
 """Configuration and paths shared by the Module 4A/4B jobs."""
 
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -26,6 +27,31 @@ TABLES = {
     "departments": "departments",
     "user_features": "user_features",
 }
+
+
+def source_digest() -> str:
+    """Hash the code, configuration and runtime declarations used by batch artifacts."""
+    digest = hashlib.sha256()
+    paths = [
+        *REPOSITORY_ROOT.joinpath("src/module1").glob("*.py"),
+        *REPOSITORY_ROOT.joinpath("src/module2").glob("*.py"),
+        *REPOSITORY_ROOT.joinpath("src/module4").glob("*.py"),
+        *REPOSITORY_ROOT.joinpath("src/module4/hybrid").glob("*.py"),
+        *REPOSITORY_ROOT.joinpath("src/common").glob("*.py"),
+        REPOSITORY_ROOT / "config/pipeline.yaml",
+        REPOSITORY_ROOT / "scripts/module4.py",
+        REPOSITORY_ROOT / "scripts/module4_smoke.py",
+        REPOSITORY_ROOT / "Dockerfile",
+        REPOSITORY_ROOT / "compose.yaml",
+        REPOSITORY_ROOT / "requirements.txt",
+        REPOSITORY_ROOT / "requirements-dev.txt",
+    ]
+    for path in sorted(paths, key=lambda item: item.as_posix()):
+        digest.update(path.relative_to(REPOSITORY_ROOT).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
 
 
 @dataclass(frozen=True)

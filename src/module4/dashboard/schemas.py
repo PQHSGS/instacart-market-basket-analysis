@@ -361,21 +361,29 @@ class ControlRoomBenchmarksResponse(StrictResponse):
 
 
 class BenchmarkEngineStatus(StrictResponse):
-    status: Literal["idle", "running", "crashed", "completed", "unavailable"]
+    status: Literal["idle", "queued", "running", "crashed", "completed", "unavailable"]
     elapsed_seconds: FiniteFloat = Field(ge=0)
-    current_rss_mib: FiniteFloat = Field(ge=0)
-    peak_rss_mib: FiniteFloat = Field(ge=0)
+    current_rss_mib: FiniteFloat | None = Field(default=None, ge=0)
+    peak_rss_mib: FiniteFloat | None = Field(default=None, ge=0)
     driver_rss_mib: FiniteFloat | None = None
     executor_rss_mib: FiniteFloat | None = None
     exit_code: StrictInt | None
     summary: StrictStr | None
     logs: list[StrictStr]
+    result: dict[str, StrictInt] | None = None
 
 
-class ParallelBenchmarkResponse(StrictResponse):
+class EngineBenchmarkResponse(StrictResponse):
     running: StrictBool
     dataset_available: StrictBool
     memory_limit_mib: StrictInt = Field(gt=0)
+    timeout_seconds: StrictInt = Field(gt=0)
+    execution: Literal["sequential"]
+    memory_enforcement: Literal["sampled_rss"]
+    measurement_scope: StrictStr
+    results_reconciled: StrictBool | None
+    stream_control: Literal["unchanged", "pausing", "paused", "resumed", "resume_failed"]
+    lifecycle_error: StrictStr | None
     spark_master: StrictStr
     workload: StrictStr
     pandas: BenchmarkEngineStatus

@@ -74,13 +74,16 @@ not a permanent uniqueness registry. One stateful 120-minute sliding
 aggregation computes `purchase_count_120m` and a conditional
 `purchase_count_30m` for events in the final 30 minutes of each long window.
 
-The query uses append mode, so `foreachBatch` receives finalized windows. For
-each window, the static batch normalizes each count by its full represented
-product population using min-max normalization; a degenerate equal-count range
-maps to zero. The score is:
+The query uses append mode, so `foreachBatch` receives finalized windows. The
+static batch compares the short-window purchase rate with the enclosing long
+window, regularizes velocity by short-window volume, and blends that signal
+with log-scaled long-window volume. Each signal is max-normalized across the
+full represented product population before Top-K selection:
 
 ```text
-trend_score = 0.7 × normalized_C30 + 0.3 × normalized_C120
+velocity = (C_short × long_duration / short_duration) / (C_long + 1) × log1p(C_short)
+volume = log1p(C_long)
+trend_score = 0.7 × max_normalize(velocity) + 0.3 × max_normalize(volume)
 ```
 
 Rows are ordered by descending score and ascending `product_id` for
@@ -214,4 +217,4 @@ The latest metrics document is keyed by namespace and read through a bounded ind
 - Module 3 to Module 4C integration: [`src/module4/hybrid/trend_reader.py`](../src/module4/hybrid/trend_reader.py), [`tests/test_hybrid_trend_reader.py`](../tests/test_hybrid_trend_reader.py), and [`tests/test_module3_bundle_integration.py`](../tests/test_module3_bundle_integration.py).
 - Static, bounded operating instructions: [Docker guide](docker.md).
 - Historical Module 3 recovery/performance archives are absent. Their reported scope must not be treated as current acceptance.
-- Available bounded observations and limitations: [historical findings](progress.md#historical-findings-and-evidence-limits) and [curated artifact index](README.md#evidence-and-proof-artifacts-available-here).
+- Available bounded observations and limitations: [curated artifact index](README.md) and [demo experiment contracts](module4_demo_runbook.md#experiment-contracts).

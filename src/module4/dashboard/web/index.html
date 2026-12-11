@@ -10,7 +10,7 @@
   <div class="shell">
     <header class="topbar">
       <div>
-        <p class="eyebrow">Single shared 4-core Spark Standalone cluster · HDFS/Parquet · Kafka + Structured Streaming (RocksDB) · GraphFrames · MongoDB · FastAPI</p>
+        <p class="eyebrow">Distributed batch processing · Event-time streaming · Failure recovery · Fresh serving results</p>
         <h1>Instacart Big-Data Demo Console</h1>
       </div>
       <div class="status-cluster">
@@ -38,7 +38,7 @@
       <div class="panel-head">
         <div>
           <h2>Ops / Shared Cluster Control Plane</h2>
-          <p class="muted">Truthful resource boundary: one 4-core Spark Standalone cluster (2 workers). Streaming reserves 2 cores; ad-hoc Spark jobs are cluster-exclusive and admission-controlled.</p>
+          <p class="muted">Compare configured reservations with observed workers and running applications. Heavy actions share admission control; unavailable services remain explicit in fixture and read-only deployments.</p>
         </div>
         <div class="controls-inline">
           <span id="ops-mode-pill" class="badge-tag">Mode: —</span>
@@ -54,7 +54,7 @@
         <div class="kpi-card">
           <span class="kpi-label">Parquet Disk Compression</span>
           <strong id="kpi-compression" class="kpi-value">—</strong>
-          <span id="kpi-compression-sub" class="kpi-sub">Raw CSV vs Parquet on HDFS</span>
+          <span id="kpi-compression-sub" class="kpi-sub">Local CSV and cleaned Parquet file sizes</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Broadcast Join Speedup</span>
@@ -67,9 +67,9 @@
           <span id="kpi-prune-sub" class="kpi-sub">Same rows · less disk I/O</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Distributed Stage Stability</span>
+          <span class="kpi-label">Observed Task Attempts</span>
           <strong id="kpi-stability" class="kpi-value">—</strong>
-          <span id="kpi-stability-sub" class="kpi-sub">HDFS Parquet staging &amp; memory-disk spill</span>
+          <span id="kpi-stability-sub" class="kpi-sub">Task failures and I/O from the recorded run</span>
         </div>
       </div>
 
@@ -106,8 +106,8 @@
         <article class="panel">
           <div class="panel-head">
             <div>
-              <h2>Engine Comparison (Controlled Rerun): Pandas vs. Spark (2.0 GiB cap)</h2>
-              <p class="muted">Precomputed evidence is shown by default. A controlled rerun launches both engines on the same 32.43M+3.42M join/groupby workload; on this shared 4-core cluster it is a cluster-exclusive action (admission-controlled).</p>
+              <h2>Engine Capacity Experiment: Pandas vs. Spark</h2>
+              <p class="muted">Runs the 32.43M+3.42M join/groupby sequentially under a shared sampled RSS budget and deadline (pausing/restarting the owned stream container on live runs and verifying 6 aggregate outputs).</p>
             </div>
             <div class="controls-inline">
               <a id="spark-ui-link" class="btn btn-secondary btn-sm hidden" href="#" target="_blank" rel="noopener">Spark Master UI ↗</a>
@@ -124,11 +124,11 @@
       <article class="panel theater-controls">
         <div class="panel-head">
           <div>
-            <h2>Streaming Correctness Experiment — prove no events are lost or double-counted</h2>
-            <p class="muted"><strong>What we deliver here:</strong> a known batch of dirty events goes into Kafka; Spark Structured Streaming consumes it with dedup / watermark / DLQ semantics; the UI accounts for every input row and shows the derived trending output. Follow the 3 steps in order — that is the entire story of this tab.</p>
+            <h2>Streaming Correctness &amp; Recovery Experiment</h2>
+            <p class="muted">Inject duplicates, late arrivals, poison payloads, and cancellations into Kafka; inspect completed-batch counters, DLQ quarantine, finalized windows, and worker failover.</p>
             <div class="proof-steps">
               <div class="proof-step"><span id="proof-step-1" class="pill pill-muted">1 · Inject — waiting</span><small>Known events → Kafka</small></div>
-              <div class="proof-step"><span id="proof-step-2" class="pill pill-muted">2 · Account — waiting</span><small>Every input row classified</small></div>
+              <div class="proof-step"><span id="proof-step-2" class="pill pill-muted">2 · Account — waiting</span><small>Completed-batch counters</small></div>
               <div class="proof-step"><span id="proof-step-3" class="pill pill-muted">3 · Verify output — waiting</span><small>Finalized trending window</small></div>
             </div>
           </div>
@@ -166,12 +166,12 @@
       <article class="panel">
         <div class="panel-head">
           <div>
-            <h2>Step 2 — Reconciliation: every input row accounted for</h2>
-            <p class="muted">The invariant we check: <code>sent = valid + duplicates dropped + late dropped + DLQ</code>. This is the proof, not the button.</p>
+            <h2>Step 2 — Inspect Completed-Batch Counters</h2>
+            <p class="muted">Checks <code>consumed = schema-valid + invalid</code> and compares invalid rows against DLQ deliveries across completed Spark batches.</p>
           </div>
           <span id="recon-pill" class="badge-tag">Awaiting injection</span>
         </div>
-        <div id="reconciliation-box" class="proof-box scrollable">Send a scenario, then watch this box until the invariant is evaluated.</div>
+        <div id="reconciliation-box" class="proof-box scrollable">Send a scenario and inspect completed-batch counters.</div>
       </article>
 
       <div class="kpi-grid">
@@ -181,14 +181,14 @@
           <span id="stm-rate-sub" class="kpi-sub">Latest Spark batch &amp; trigger policy</span>
         </div>
         <div class="kpi-card">
-          <span class="kpi-label">Dedup, Late &amp; DLQ Drops</span>
+          <span class="kpi-label">Dedup, Late &amp; Quarantine</span>
           <strong id="stm-dedup-val" class="kpi-value">—</strong>
           <span id="stm-dedup-sub" class="kpi-sub">Spark consumer-side cumulative filter</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Watermark &amp; RocksDB State</span>
           <strong id="stm-wm-val" class="kpi-value">—</strong>
-          <span id="stm-wm-sub" class="kpi-sub">Off-heap bounded state &amp; SHA-256 bundles</span>
+          <span id="stm-wm-sub" class="kpi-sub">Watermark-bounded state &amp; finalized bundles</span>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Spark Batch Latency</span>
@@ -235,7 +235,7 @@
 
         <article class="panel">
           <div class="panel-head">
-            <h2>State &amp; checkpoints — what survives a restart</h2>
+            <h2>Kafka &amp; Serving State</h2>
             <span id="checkpoint-tag" class="badge-tag">Live Telemetry</span>
           </div>
           <div id="cluster-kafka-box" class="proof-box scrollable">Querying Kafka &amp; MongoDB…</div>
@@ -279,7 +279,7 @@
         <div class="panel-head">
           <div>
             <h2>Serving Inspector (Batch + Graph + Streaming Merge)</h2>
-            <p class="muted">Inspects real Mongo-backed serving responses. Shows path/mode, latency, model/graph versions, and score decomposition. “Live merge/read” means the API reads current Mongo/stream state; it does not rerun Spark model training.</p>
+            <p class="muted">Live Mongo-backed merge/read across batch ALS, GraphFrames PageRank, and streaming trend bundles, reporting path, latency, and score breakdown.</p>
           </div>
           <div class="controls-inline">
             <label><span id="shopper-cohort-label">Partition Key</span>
@@ -290,7 +290,7 @@
             </label>
             <button type="button" id="btn-lookup-user" class="btn btn-secondary btn-sm">Go</button>
             <button type="button" id="btn-random-user" class="btn btn-primary btn-sm">Random</button>
-            <label>Lambda Mode
+            <label>Serving mode
               <select id="serve-mode">
                 <option value="hybrid">Hybrid merge (batch + graph + trend)</option>
                 <option value="batch_only">Batch + graph only (trend off)</option>
@@ -306,7 +306,7 @@
             <span id="hybrid-trend-pill" class="badge-tag">Speed Layer: checking…</span>
           </div>
         </div>
-        <div id="serving-speed-strip" class="speed-strip proof-box">Measuring MongoDB IXSCAN lookup latency…</div>
+        <div id="serving-speed-strip" class="speed-strip proof-box">Measuring the API's source reads and final ranking…</div>
       </article>
 
       <div class="two-col inference-split">

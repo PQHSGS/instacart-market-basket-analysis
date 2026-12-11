@@ -123,10 +123,10 @@
     if (comp.compression_ratio) {
       $("kpi-compression").textContent = `${Number(comp.compression_ratio).toFixed(2)}×`;
       const evNote = ing.events ? ` (${fmtNum(ing.events)} events)` : "";
-      $("kpi-compression-sub").textContent = `${comp.raw_csv_mb} MB CSV → ${comp.clean_parquet_mb} MB Parquet${evNote}`;
+      $("kpi-compression-sub").textContent = `Local files: ${comp.raw_csv_mb} MB CSV → ${comp.clean_parquet_mb} MB Parquet${evNote}`;
     } else if (ing.events) {
-      $("kpi-compression").textContent = `${(ing.events / 1e6).toFixed(2)}M`;
-      $("kpi-compression-sub").textContent = `${fmtNum(ing.days)} Hive partitions · ${fmtNum(ing.monotonic_violations ?? 0)} monotonic violations`;
+      $("kpi-compression").textContent = "Unavailable";
+      $("kpi-compression-sub").textContent = `Encoding-size comparison unavailable; manifest describes ${fmtNum(ing.events)} events across ${fmtNum(ing.days)} dates`;
     }
 
     const getTm = (arm) => arm?.task_metrics || arm?.trials?.[0]?.task_metrics || {};
@@ -148,7 +148,7 @@
 
     const pb = bench.partition_pruning || {};
     const pbPart = pb.partition_filter || {};
-    const pbDate = pb.date_filter || pb.full_scan || {};
+    const pbDate = pb.date_filter || {};
     const pbPartTm = getTm(pbPart);
     const pbDateTm = getTm(pbDate);
     const pbFullTm = getTm(pb.full_scan);
@@ -160,7 +160,7 @@
     const matched = getMatched(pbPart);
     $("kpi-prune-sub").textContent = inPart && inDate
       ? `${fmtBytes(inPart)} vs ${fmtBytes(inDate)} (${byteRatio.toFixed(1)}× fewer bytes${matched ? ` on ${fmtNum(matched)} rows` : ""})`
-      : "Equivalent-row Hive pruning";
+      : "Equivalent-row Iceberg pruning";
 
     const groups = Object.values(m4Spark).filter((v) => v && typeof v === "object" && "tasks" in v);
     const totalTasks = groups.reduce((acc, g) => acc + Number(g.tasks || 0), 0);
@@ -168,18 +168,18 @@
     const totalInput = groups.reduce((acc, g) => acc + Number(g.input_bytes || 0), 0);
     const totalShuffle = groups.reduce((acc, g) => acc + Number(g.shuffle_read_bytes || 0), 0);
     const m4Tag = m4Spark.run_dir ? `${m4Spark.run_dir}: ` : "";
-    $("kpi-stability").textContent = totalTasks ? `${failedTasks} Fails` : "Pending";
+    $("kpi-stability").textContent = totalTasks ? `${fmtNum(totalTasks)} tasks` : "Unavailable";
     $("kpi-stability-sub").textContent = totalTasks
-      ? `${m4Tag}${fmtNum(totalTasks)} tasks · ${fmtBytes(totalInput)} read · ${fmtBytes(totalShuffle)} shuffle (HDFS Parquet + Mem/Disk)`
+      ? `${m4Tag}${failedTasks} failed attempts · ${fmtBytes(totalInput)} read · ${fmtBytes(totalShuffle)} shuffle; recovery is measured separately`
       : "No batch stage metrics mounted";
 
-    if (bench.run_dir) $("m2-run-tag").textContent = `Catalyst: ${bench.run_dir}`;
+    if (bench.run_dir) $("m2-run-tag").textContent = `${arts.live_module2_benchmarks ? "Stored" : "Archived"} run: ${bench.run_dir}`;
 
     const steps = [
       {
         title: "1. Clean Data & Dates",
         meta: ing.events
-          ? `${fmtNum(ing.events)} events · ${ing.days} daily folders · 0 timestamp errors`
+          ? `${fmtNum(ing.events)} events · ${ing.days} represented dates`
           : "Schema contract & sorted event time",
       },
       {
@@ -198,7 +198,7 @@
         title: "4. Co-Buy Graph & Staging",
         meta: m4Graph.pair_expansion_count
           ? `${(m4Graph.pair_expansion_count / 1e6).toFixed(2)}M pairs · ${fmtNum(m4Graph.edge_count)} edges · HDFS Parquet stage`
-          : "2.8 GiB executors + HDFS staging",
+          : "Graph workload telemetry unavailable",
       },
     ];
     $("pipeline-flow-box").innerHTML = steps
@@ -280,26 +280,29 @@
       const snapEntries = Object.entries(snapTables).filter(([, s]) => s && s.snapshot_id);
       const lakeLine = snapEntries.length
         ? `<li><strong>Iceberg ACID:</strong> <code>${esc(lakeSnaps.catalog || "lakehouse")}.${esc(lakeSnaps.namespace || "instacart")}</code> · ${snapEntries.length} tables (${snapEntries.slice(0, 3).map(([t, s]) => `${esc(t)}#${String(s.snapshot_id).slice(-6)}`).join(", ")})</li>`
-        : `<li><strong>Iceberg ACID:</strong> HadoopCatalog atomic commits &amp; snapshot isolation.</li>`;
+        : `<li><strong>Iceberg snapshots:</strong> Unavailable (no snapshot receipt mounted).</li>`;
       const splitLine = m4Split.order_sets_disjoint != null
         ? `<li><strong>Holdout Split:</strong> <code>disjoint=${String(m4Split.order_sets_disjoint)}</code> · <code>train_overlap=${fmtNum(m4Split.official_train_overlap)}</code> · ${fmtNum(m4Split.training_orders)} train / ${fmtNum(m4Split.heldout_orders)} eval orders</li>`
-        : `<li><strong>Holdout Split:</strong> Chronological prior fit; official train baskets held strictly as truth.</li>`;
+        : `<li><strong>Holdout Split:</strong> Unavailable (no split receipt mounted).</li>`;
       const featCount = Array.isArray(m4Ranker.feature_columns) ? m4Ranker.feature_columns.length : null;
       const fsSource = m4Ranker.feature_store_source
         ? ` · Features: <code>${esc(m4Ranker.feature_store_source)}</code>${m4Ranker.user_features_snapshot_id ? `#${String(m4Ranker.user_features_snapshot_id).slice(-6)}` : ""}${featCount ? ` (${featCount})` : ""}`
         : "";
+      const graphScope = m4Ranker.holdout_graph_scope ? ` · Graph: <code>${esc(m4Ranker.holdout_graph_scope)}</code>` : "";
       const rankerLine = m4Ranker.holdout_roc_auc != null
-        ? `<li><strong>Stage-2 Ranker:</strong> ROC-AUC <strong>${Number(m4Ranker.holdout_roc_auc).toFixed(4)}</strong> (<code>${esc(m4Ranker.auc_evaluation_scope || "out_of_sample_user_fold")}</code>)${fsSource}${m4Ckpt.reused_als_model != null ? ` · ALS: <code>${m4Ckpt.reused_als_model ? "reused" : "trained"}</code>` : ""}</li>`
-        : `<li><strong>Stage-2 Ranker:</strong> <code>unified_logreg</code> blended priors, ALS, and Graph PageRank.</li>`;
-      const mongoLine = m4Mongo.single_writer_policy
-        ? `<li><strong>Mongo Swap:</strong> <code>${esc(m4Mongo.single_writer_policy)}</code> · ${fmtNum(m4Mongo.recommendations?.documents)} user recs + ${fmtNum(m4Mongo.graph?.documents)} nodes</li>`
-        : `<li><strong>Mongo Swap:</strong> Staging validation &rarr; atomic <code>active</code> pointer flip.</li>`;
+        ? `<li><strong>Stage-2 Ranker:</strong> ROC-AUC <strong>${Number(m4Ranker.holdout_roc_auc).toFixed(4)}</strong> (<code>${esc(m4Ranker.auc_evaluation_scope || "out_of_sample_user_fold")}</code>)${fsSource}${graphScope}${m4Ckpt.reused_als_model != null ? ` · ALS: <code>${m4Ckpt.reused_als_model ? "reused" : "trained"}</code>` : ""}</li>`
+        : (fsSource
+          ? `<li><strong>Feature Lineage:</strong>${fsSource}${graphScope}</li>`
+          : `<li><strong>Stage-2 Ranker:</strong> Unavailable (no ranker receipt mounted).</li>`);
       const impPairs = Object.entries(m4Ranker.feature_importances || {})
         .sort((a, b) => Number(b[1]) - Number(a[1]))
         .slice(0, 4)
         .map(([k, v]) => `${esc(k)} ${(Number(v) * 100).toFixed(1)}%`)
         .join(", ");
       const impLine = impPairs ? `<li><strong>Top Learned Weights:</strong> ${impPairs}</li>` : "";
+      const mongoLine = m4Mongo.single_writer_policy
+        ? `<li><strong>Mongo Swap:</strong> <code>${esc(m4Mongo.single_writer_policy)}</code> · ${fmtNum(m4Mongo.recommendations?.documents)} user recs + ${fmtNum(m4Mongo.graph?.documents)} nodes</li>`
+        : `<li><strong>Mongo Swap:</strong> Unavailable (no publication receipt mounted).</li>`;
       integrityWrap.innerHTML = `<ul style="margin:0;padding-left:1.15rem">${lakeLine}${splitLine}${rankerLine}${impLine}${mongoLine}</ul>`;
     }
 
@@ -307,7 +310,7 @@
     if (evalWrap) {
       const liveEval = arts.live_module4_evaluation;
       const evalDoc = liveEval || state.alsEval;
-      const evalSourceLabel = liveEval ? `Live (${esc(liveEval.run_dir || "current")})` : "Archived Full Run";
+      const evalSourceLabel = liveEval ? `Stored run: ${liveEval.run_dir || "current"}` : "Archived full run";
       const head = $("eval-als-heading");
       if (head) head.textContent = `Offline Ranking Evaluation (${evalSourceLabel})`;
       const cohort = evalDoc?.cohorts?.all_official_train_users;
@@ -405,12 +408,12 @@
     }
   }
 
-  function renderParallelBox(data) {
+  function renderEngineBenchmark(data) {
     const box = $("pandas-vs-spark-box");
     const btn = $("btn-live-bench");
     if (!data) return;
 
-    const lim = data.memory_limit_mib || 2048;
+    const lim = data.memory_limit_mib;
     const pd = data.pandas || {};
     const sp = data.spark || {};
     if (btn) {
@@ -419,7 +422,7 @@
     }
 
     if (pd.status === "idle" && sp.status === "idle") {
-      box.innerHTML = `<p class="muted">Controlled comparison: <strong>Single-Node Pandas (${lim} MiB RLIMIT_DATA)</strong> vs. <strong>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×640m Executors)</strong> on all <strong>32.43M prior + 3.42M orders</strong> Parquet files (measuring full Driver + Worker container RSS) — click <strong>Run Engine Comparison (Controlled Rerun)</strong> above.</p>`;
+      box.innerHTML = `<p class="muted">Sequential 32.43M+3.42M join/groupby under a <strong>${fmtNum(lim)} MiB sampled RSS budget</strong> and <strong>${fmtNum(data.timeout_seconds)}s deadline</strong> (Spark includes driver + worker RSS; requires idle workers).</p>`;
       return;
     }
 
@@ -441,12 +444,12 @@
     if (!$("bench-log-pd")) {
       box.innerHTML = `
         <div class="replay-track">
-          <div class="replay-head"><span>Single-Node Pandas (RLIMIT_DATA ${lim} MiB)</span><span id="bench-pd-badge"></span></div>
+          <div class="replay-head"><span>Pandas (${lim} MiB sampled RSS budget)</span><span id="bench-pd-badge"></span></div>
           <div class="replay-bar"><div id="bench-pd-fill" class="replay-fill crash"></div></div>
           <div id="bench-pd-stage" class="replay-stage"></div>
         </div>
         <div class="replay-track">
-          <div class="replay-head"><span>Distributed Spark (${esc(data.spark_master)} · 512m Driver + 2×640m Executors, ${lim} MiB Budget)</span><span id="bench-sp-badge"></span></div>
+          <div class="replay-head"><span>Spark (${esc(data.spark_master)} · ${lim} MiB sampled total RSS budget)</span><span id="bench-sp-badge"></span></div>
           <div class="replay-bar"><div id="bench-sp-fill" class="replay-fill spark"></div></div>
           <div id="bench-sp-stage" class="replay-stage"></div>
         </div>
@@ -454,6 +457,8 @@
           <div id="bench-log-pd" class="crash-log"></div>
           <div id="bench-log-sp" class="crash-log"></div>
         </div>
+        <p id="bench-result-check" class="muted small-note"></p>
+        <p id="bench-stream-control" class="muted small-note"></p>
       `;
     }
 
@@ -463,6 +468,13 @@
     $("bench-sp-badge").innerHTML = statusBadge(sp, true);
     $("bench-sp-fill").style.width = `${spPct.toFixed(1)}%`;
     $("bench-sp-stage").textContent = sp.summary || sp.logs?.[sp.logs.length - 1] || "Waiting";
+    $("bench-result-check").textContent = data.results_reconciled === true
+      ? "All 6 aggregate checks match across both engines."
+      : data.results_reconciled === false
+        ? "Aggregate checks differ — invalid for timing comparison."
+        : "Aggregate reconciliation awaits both engines finishing.";
+    $("bench-stream-control").textContent = data.lifecycle_error
+      || `Stream container: ${data.stream_control}.`;
 
     const syncLog = (el, text) => {
       if (el.textContent === text) return;
@@ -474,15 +486,15 @@
     syncLog($("bench-log-sp"), (sp.logs || []).join("\n") || "Spark idle.");
   }
 
-  async function refreshParallelBenchmark() {
+  async function refreshEngineBenchmark() {
     try {
-      const data = await apiGet("/api/v1/benchmark/parallel");
-      renderParallelBox(data);
+      const data = await apiGet("/api/v1/benchmark/engines");
+      renderEngineBenchmark(data);
       if (data.running && !state.benchPollTimer) {
         state.benchPollTimer = setInterval(async () => {
           try {
-            const cur = await apiGet("/api/v1/benchmark/parallel");
-            renderParallelBox(cur);
+            const cur = await apiGet("/api/v1/benchmark/engines");
+            renderEngineBenchmark(cur);
             if (!cur.running) {
               clearInterval(state.benchPollTimer);
               state.benchPollTimer = null;
@@ -498,11 +510,11 @@
     }
   }
 
-  async function triggerParallelBenchmark() {
+  async function triggerEngineBenchmark() {
     try {
-      const data = await apiRequest("/api/v1/benchmark/parallel", { method: "POST" });
-      renderParallelBox(data);
-      refreshParallelBenchmark();
+      const data = await apiRequest("/api/v1/benchmark/engines", { method: "POST" });
+      renderEngineBenchmark(data);
+      refreshEngineBenchmark();
     } catch (err) {
       $("pandas-vs-spark-box").innerHTML = `<p class="muted">Cannot launch live benchmark: ${esc(err.message)}</p>`;
     }
@@ -652,8 +664,8 @@
       const tot = snap.session_totals || {};
       renderReconciliation(snap);
       if (Number(tot.input_rows ?? 0) > 0) {
-        setProofStep(2, 'accounted', 'done');
-        setProofStep(3, 'verifying output…', 'active');
+        setProofStep(2, 'batch observed', 'done');
+        setProofStep(3, 'waiting for window…', 'active');
       }
       const inputRate = Number(snap.input_rows_per_second || 0);
       const procRate = Number(snap.processed_rows_per_second || 0);
@@ -712,7 +724,7 @@
 
       const trends = await apiGet(`/api/v1/trends?source_namespace=${encodeURIComponent(ns)}&as_of_event_time=${encodeURIComponent(nowIso)}`);
       if (trends.available && trends.items?.length) {
-        setProofStep(3, 'output verified', 'done');
+        setProofStep(3, 'window visible', 'done');
         const hashShort = trends.content_sha256 ? ` · SHA ${trends.content_sha256.slice(0, 8)}` : "";
         $("trend-window-pill").textContent = `Window end ${new Date(trends.window_end).toLocaleTimeString()}${hashShort}`;
         renderBars($("trend-bars"), trends.items.slice(0, 12).map((item) => ({
@@ -776,17 +788,16 @@
     const dedup = Number(t.dedup_dropped_rows ?? 0);
     const wm = Number(t.watermark_dropped_rows ?? 0);
     const dlq = Number(t.dlq_events ?? 0);
-    const intoWindows = Math.max(0, valid - dedup - wm);
     const schemaDelta = Math.abs(input - (valid + invalid));
     const dlqDelta = Math.abs(invalid - dlq);
-    const okSchema = schemaDelta <= 1;
-    const okDlq = dlqDelta <= 1;
+    const okSchema = schemaDelta === 0;
+    const okDlq = dlqDelta === 0;
     if (pill) {
-      pill.textContent = okSchema && okDlq ? 'Accounting consistent' : 'Review counters';
+      pill.textContent = okSchema && okDlq ? 'Counters consistent' : 'Review counters';
       pill.className = `badge-tag ${okSchema && okDlq ? 'pill-ok' : 'pill-bad'}`;
     }
     box.innerHTML = `
-      <div class="small-note">Cumulative since stream start — this is the accounting proof, not a static cache.</div>
+      <div class="small-note">Cumulative completed-batch counters for this query session.</div>
       <div class="table-wrap"><table>
         <thead><tr><th>Stage</th><th>Rows</th><th>Meaning</th></tr></thead>
         <tbody>
@@ -794,8 +805,7 @@
           <tr><td>Schema-valid</td><td>${fmtNum(valid)}</td><td>Passed payload validation</td></tr>
           <tr><td>Invalid → DLQ</td><td>${fmtNum(invalid)} / DLQ ${fmtNum(dlq)}</td><td>Quarantined poison events ${okDlq ? '(matches)' : '(counters differ — review)'}</td></tr>
           <tr><td>Duplicate dropped</td><td>${fmtNum(dedup)}</td><td>event_id already in RocksDB state</td></tr>
-          <tr><td>Watermark dropped</td><td>${fmtNum(wm)}</td><td>Arrived too late for the window</td></tr>
-          <tr><td><strong>Into windows</strong></td><td><strong>${fmtNum(intoWindows)}</strong></td><td>valid − duplicates − late</td></tr>
+          <tr><td>Watermark dropped</td><td>${fmtNum(wm)}</td><td>Rows rejected by stateful operators after watermark advancement</td></tr>
         </tbody>
       </table></div>
       <div class="small-note ${okSchema ? 'metric-hi' : 'muted'}" style="margin-top:.5rem;">Schema check: input ${fmtNum(input)} vs valid+invalid ${fmtNum(valid + invalid)} (Δ ${fmtNum(schemaDelta)}). ${okSchema ? 'Every consumed row is classified.' : 'Counters differ — inspect stream logs.'}</div>`;
@@ -1007,12 +1017,12 @@
         ? ` · Staging Swap: ${fmtNum(mv.recommendations.documents)} batch + ${fmtNum(mv.graph.documents)} graph docs`
         : "";
       const batchCompare = perf.graph_ms && perf.als_ms
-        ? `vs. Full Spark Batch Recompute (${esc(perf.run_dir || "batch")}): ${(perf.graph_ms / 1000).toFixed(1)}s GraphFrames + ${fmtNum(perf.als_ms / 1000, 0)}s Batch Pipeline${swapDocs}`
-        : `Indexed O(1) MongoDB lookup${swapDocs}`;
+        ? `Batch pipeline (${esc(perf.run_dir || "batch")}): ${(perf.graph_ms / 1000).toFixed(1)}s graph + ${fmtNum(perf.als_ms / 1000, 0)}s ALS/ranker${swapDocs}`
+        : `Indexed MongoDB lookup + ranking${swapDocs}`;
       const w = data.weights || {};
       const weightText = ` · Weights (α=${Number(w.model ?? 0).toFixed(2)}, β=${Number(w.graph ?? 0).toFixed(2)}, γ=${Number(w.trend ?? 0).toFixed(2)})`;
       $("serving-speed-strip").innerHTML = `
-        <span><span class="metric-hi">Live MongoDB IXSCAN: ${data.query_latency_ms} ms</span> · Key #${uid} · Index: <code>${esc(data.index_used)}</code>${weightText}${liftSummary}</span>
+        <span><span class="metric-hi">Source reads + ranking: ${data.query_latency_ms} ms</span> · Key #${uid} · Configured index: <code>${esc(data.index_used)}</code>${weightText}${liftSummary}</span>
         <span><span class="metric-batch">${batchCompare}</span></span>
       `;
 
@@ -1248,7 +1258,7 @@
 
   async function init() {
     renderTabs();
-    $("btn-live-bench")?.addEventListener("click", triggerParallelBenchmark);
+    $("btn-live-bench")?.addEventListener("click", triggerEngineBenchmark);
     $("btn-batch-catalog")?.addEventListener("click", loadBatchCatalogPreview);
     $("btn-worker-failover")?.addEventListener("click", triggerWorkerFailover);
     $("btn-stream-refresh").addEventListener("click", refreshStreaming);
@@ -1346,7 +1356,7 @@
 
       renderTab1();
       renderGraphScaleBanner();
-      await refreshParallelBenchmark();
+      await refreshEngineBenchmark();
       await refreshWorkerFailover();
       await refreshClusterStatus();
       await refreshDlqInspector();

@@ -153,6 +153,9 @@ def run_als(
         marker_path = model_path + ".module4.json"
         expected_model_metadata = {
             "model_version": model_version,
+            "source_receipt_sha256": input_receipt["receipt_sha256"],
+            "source_code_sha256": code_hash,
+            "user_features_snapshot_id": user_features_snapshot_id,
             "params": asdict(selected),
             "seed": config.seed,
             "als_blocks": config.als_blocks,
@@ -271,6 +274,7 @@ def run_als(
             split=split,
             selected_als=selected,
             final_als_model=model,
+            model_path=config.root.rstrip("/") + "/models/ranker/" + model_version,
             factor_users=factor_users,
             graph_edges=graph_edges,
             graph_metrics=graph_metrics,

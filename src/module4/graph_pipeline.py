@@ -69,7 +69,8 @@ def _attach_catalog_and_neighbors(spark, config: Config, raw_metrics, edges, pro
 
 
 def run_graph(
-    spark, tables, prior, config: Config, graph_version: str, *, retain_edges: bool = False
+    spark, tables, prior, config: Config, graph_version: str, *,
+    source_receipt_sha256: str, source_code_sha256: str, retain_edges: bool = False,
 ) -> dict:
     """Build threshold sensitivity trials, PageRank centrality, and validated metrics."""
     from pyspark import StorageLevel
@@ -90,35 +91,36 @@ def run_graph(
         metrics_path = graph_root + "/metrics"
         expected_graph_meta = {
             "graph_version": graph_version,
+            "source_receipt_sha256": source_receipt_sha256,
+            "source_code_sha256": source_code_sha256,
             "min_edge_weight": int(config.graph_min_edge_weight),
             "reset_probability": float(config.graph_reset_probability),
             "max_iter": int(config.graph_max_iter),
             "catalog_products": int(catalog_count),
             "prior_facts_total": int(full_prior_count),
         }
-        if hdfs_exists(spark, graph_root) and hdfs_exists(spark, meta_path):
+        if hdfs_exists(spark, graph_root):
+            if not hdfs_exists(spark, meta_path):
+                raise FileExistsError("Graph artifact exists without committed provenance")
             existing_meta = hdfs_read_json(spark, meta_path)
-            if all(existing_meta.get(k) == v for k, v in expected_graph_meta.items()):
-                metrics = spark.read.parquet(metrics_path).persist(StorageLevel.MEMORY_AND_DISK)
-                retain_metrics = True
-                edges = (
-                    spark.read.parquet(edges_path).persist(StorageLevel.MEMORY_AND_DISK)
-                    if retain_edges
-                    else None
-                )
-                graph_runtime = round((time.perf_counter() - graph_started) * 1000, 3)
-                print(f"[MODULE 4][GRAPH] Reused existing verified graph from HDFS: {graph_root}", flush=True)
-                return {
-                    "trials": existing_meta["trials"],
-                    "validation": existing_meta["validation"],
-                    "top20": existing_meta["top20"],
-                    "graph_version": graph_version,
-                    "mongo": {"published": False, "skipped": True},
-                    "metrics": metrics,
-                    **({"edges": edges} if retain_edges else {}),
-                    "duration_ms": round((time.perf_counter() - started) * 1000, 3),
-                    "graph_runtime_ms": graph_runtime,
-                }
+            if any(existing_meta.get(key) != value for key, value in expected_graph_meta.items()):
+                raise ValueError("Graph version belongs to different source snapshots, code, or parameters")
+            metrics = spark.read.parquet(metrics_path).persist(StorageLevel.MEMORY_AND_DISK)
+            retain_metrics = True
+            edges = spark.read.parquet(edges_path).persist(StorageLevel.MEMORY_AND_DISK) if retain_edges else None
+            graph_runtime = round((time.perf_counter() - graph_started) * 1000, 3)
+            print(f"[MODULE 4][GRAPH] Reused existing verified graph from HDFS: {graph_root}", flush=True)
+            return {
+                "trials": existing_meta["trials"],
+                "validation": existing_meta["validation"],
+                "top20": existing_meta["top20"],
+                "graph_version": graph_version,
+                "mongo": {"published": False, "skipped": True},
+                "metrics": metrics,
+                **({"edges": edges} if retain_edges else {}),
+                "duration_ms": round((time.perf_counter() - started) * 1000, 3),
+                "graph_runtime_ms": graph_runtime,
+            }
 
         vertices = build_vertices(prior, tables["products"]).persist(StorageLevel.MEMORY_AND_DISK)
         cached.append(vertices)
