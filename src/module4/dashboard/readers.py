@@ -25,6 +25,7 @@ from src.module4.hybrid.config import (
     VerifiedSourceContext,
 )
 from src.module4.hybrid.ranking import rank_hybrid_recommendations
+from src.module4.hybrid.data import ReadinessContractError, readiness_identity
 from src.module4.hybrid.trend_reader import (
     TrendSnapshotIntegrityError,
     TrendSnapshotQueryError,
@@ -688,7 +689,11 @@ def _active_versions(database: Any, *, max_time_ms: int) -> tuple[str | None, st
         raise DatabaseReadFailure("failed to read active readiness pointer") from exc
     if not isinstance(doc, Mapping):
         return None, None
-    return doc.get("model_version"), doc.get("graph_version")
+    try:
+        identity = readiness_identity(doc)
+    except ReadinessContractError as exc:
+        raise SnapshotNotReady("Active batch sources are not ready") from exc
+    return identity.model_version, identity.graph_version
 
 
 def read_control_room_catalog(
@@ -973,12 +978,15 @@ def serve_live_hybrid_inspector(
     t0 = time.perf_counter()
     model_version, graph_version = _active_versions(database, max_time_ms=max_time_ms)
     rec_query: dict[str, Any] = {"user_id": user_id}
+    if model_version is None or graph_version is None:
+        raise SnapshotNotReady("Active batch sources are required before classifying a shopper as cold")
     if model_version:
         rec_query["model_version"] = model_version
     try:
         model_rows = list(
             database[ALS_RECOMMENDATIONS_COLLECTION]
             .find(rec_query, projection={"_id": 0}, max_time_ms=max_time_ms)
+            .hint("uq_model_user_rank")
             .sort([("als_rank", 1)])
             .limit(20)
         )
@@ -1130,6 +1138,8 @@ def serve_live_hybrid_inspector(
                 "pagerank_norm": round(rec.normalized_pagerank_score, 6),
             }
         )
+    if _active_versions(database, max_time_ms=max_time_ms) != (model_version, graph_version):
+        raise SnapshotChanged("Active batch versions changed while computing the serving response")
     query_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
     return {
         "user_id": user_id,
@@ -1140,7 +1150,7 @@ def serve_live_hybrid_inspector(
         "trend_available": trend_available,
         "trend_window_end": trend_window_end,
         "query_latency_ms": query_latency_ms,
-        "index_used": "IXSCAN uq_model_user_rank" if mode == "batch_only" else "IXSCAN uq_model_user_rank + idx_source_namespace_window_end_desc",
+        "index_used": "uq_model_user_rank + idx_source_namespace_window_end_desc" if trend_available else "uq_model_user_rank",
         "weights": {
             "model": round(ranked.metadata.alpha_effective, 4),
             "graph": round(ranked.metadata.beta_effective, 4),

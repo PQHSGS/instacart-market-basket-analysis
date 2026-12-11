@@ -34,6 +34,7 @@ def run() -> dict[str, Any]:
     health = _json_get(f"{API_URL.rstrip('/')}/health")
     assert health == {"status": "ok"}
     catalog = _json_get(f"{API_URL.rstrip('/')}/api/v1/control-room/catalog")
+    assert catalog["sample_user_ids"], "browser fixture did not publish any indexed users"
 
     page_errors: list[str] = []
     with sync_playwright() as playwright:
@@ -43,7 +44,8 @@ def run() -> dict[str, Any]:
         page.on("pageerror", lambda error: page_errors.append(str(error)))
         page.goto(UI_URL, wait_until="networkidle", timeout=30_000)
 
-        expect(page.get_by_role("heading", name="Instacart Big-Data Systems Control Room")).to_be_visible()
+        expect(page.get_by_role("heading", name="Instacart Big-Data Demo Console")).to_be_visible()
+        expect(page.get_by_role("tab", name="Scenario A — Batch & Lakehouse Evidence")).to_have_attribute("aria-selected", "true")
         expect(page.locator("#health-pill")).to_have_text("API Online", timeout=15_000)
         expect(page.locator("#pipeline-flow-box .pipe-step").first).to_be_visible(timeout=15_000)
         expect(page.locator("#catalyst-table-wrap table")).to_be_visible(timeout=15_000)
@@ -51,24 +53,23 @@ def run() -> dict[str, Any]:
         expect(page.locator("#pandas-vs-spark-box")).to_contain_text("Pandas", timeout=10_000)
         expect(page.locator("#btn-live-bench")).to_be_visible(timeout=10_000)
 
-        page.get_by_role("tab", name="2. Streaming Peak Stress & Live Cluster").click()
-        expect(page.get_by_role("heading", name="Kafka → Spark Structured Streaming Peak-Stress & Cluster Console")).to_be_visible()
+        page.get_by_role("tab", name="Scenario B — Streaming Correctness & Recovery Drill").click()
+        expect(page.get_by_role("heading", name="Streaming Correctness & Recovery Experiment")).to_be_visible()
         page.locator("#btn-stream-refresh").click()
         page.wait_for_timeout(500)
         expect(page.locator("#kafka-lag-strip")).to_be_visible(timeout=10_000)
         expect(page.locator("#btn-worker-failover")).to_be_visible(timeout=10_000)
         expect(page.locator("#failover-box")).to_be_visible(timeout=10_000)
-        expect(page.get_by_role("heading", name="Live Spark Cluster & Running Applications")).to_be_visible()
+        expect(page.get_by_role("heading", name="Where the compute runs — Spark workers & apps")).to_be_visible()
 
-        page.get_by_role("tab", name="3. Lambda Serving & Distributed Graph").click()
-        expect(page.get_by_role("heading", name="Lambda Architecture Serving Layer & Full-Catalog GraphFrames")).to_be_visible()
-        expect(page.locator("#serving-speed-strip")).to_contain_text("Live MongoDB IXSCAN", timeout=15_000)
+        page.get_by_role("tab", name="Scenario C — Serving Inspector").click()
+        expect(page.get_by_role("heading", name="Serving Inspector (Batch + Graph + Streaming Merge)")).to_be_visible()
+        expect(page.locator("#serving-speed-strip")).to_contain_text("Source reads + ranking", timeout=15_000)
         expect(page.locator("#shopper-id-input")).to_be_visible(timeout=10_000)
-        if catalog["sample_user_ids"]:
-            expect(page.locator("#hybrid-recs-list .rec-item").first).to_be_visible(timeout=15_000)
-            expect(page.locator("#hybrid-recs-list .rec-item .btn-buy").first).to_be_visible(timeout=15_000)
-            page.locator("#hybrid-recs-list .rec-item").first.click()
-            expect(page.locator("#graph-svg-wrap svg")).to_be_visible(timeout=15_000)
+        expect(page.locator("#hybrid-recs-list .rec-item").first).to_be_visible(timeout=15_000)
+        expect(page.locator("#hybrid-recs-list .rec-item .btn-buy").first).to_be_visible(timeout=15_000)
+        page.locator("#hybrid-recs-list .rec-item").first.click()
+        expect(page.locator("#graph-svg-wrap svg")).to_be_visible(timeout=15_000)
 
         rendered = page.locator("body").inner_text(timeout=5_000)
         if re.search(r"(?i)(mongodb(?:\+srv)?://|password|passwd|secret)", rendered):
@@ -83,9 +84,9 @@ def run() -> dict[str, Any]:
         "chromium_version": chromium_version,
         "url": UI_URL,
         "tabs_verified": [
-            "1. Batch Storage & Engine Race",
-            "2. Streaming Peak Stress & Live Cluster",
-            "3. Lambda Serving & Distributed Graph",
+            "Scenario A — Batch & Lakehouse Evidence",
+            "Scenario B — Streaming Correctness & Recovery Drill",
+            "Scenario C — Serving Inspector",
         ],
         "sample_users_found": len(catalog["sample_user_ids"]),
         "total_indexed_users": catalog.get("total_indexed_users", 0),

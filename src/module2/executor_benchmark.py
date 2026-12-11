@@ -287,9 +287,8 @@ def run_worker(args: argparse.Namespace) -> int:
         tables = read_tables(spark, config)
         validation = validate(spark, config, tables)
         interactions = tables["interactions"]
-        location = spark._jvm.org.apache.hadoop.fs.Path(config.table("interactions"))
-        fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-        data_bytes = int(fs.getContentSummary(location).getLength())
+        data_bytes = int(spark.table(f"{config.table('interactions')}.files")
+                         .agg(F.sum("file_size_in_bytes")).first()[0] or 0)
         aggregate = interactions.groupBy("product_id").agg(
             F.count(F.lit(1)).alias("purchase_count")
         )

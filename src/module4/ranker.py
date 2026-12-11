@@ -6,8 +6,10 @@ from dataclasses import dataclass
 import time
 from typing import Any
 
+import numpy as np
+
 from ..common.runtime import REPOSITORY_ROOT, config_section, finite_number, positive_int, read_yaml_mapping
-from ..common.spark import clear_job_group, stage_parquet
+from ..common.spark import clear_job_group, hdfs_exists, stage_parquet
 from .als import ALSParams, fit_model, recommend_top_k
 from .baselines import popularity_products
 from .config import Config
@@ -358,6 +360,7 @@ def fit_and_score_unified_ranker(
     split: dict,
     selected_als: ALSParams,
     final_als_model,
+    model_path: str,
     factor_users,
     graph_edges,
     graph_metrics,
@@ -371,7 +374,7 @@ def fit_and_score_unified_ranker(
 ) -> dict[str, Any]:
     """Fit vectorized Stage-2 Spark MLlib LogisticRegression on prior holdout, then infer across all users."""
     from pyspark import StorageLevel
-    from pyspark.ml import Pipeline
+    from pyspark.ml import Pipeline, PipelineModel
     from pyspark.ml.classification import LogisticRegression
     from pyspark.ml.evaluation import BinaryClassificationEvaluator
     from pyspark.ml.feature import StandardScaler, VectorAssembler
@@ -383,9 +386,6 @@ def fit_and_score_unified_ranker(
     owned_caches = []
     final_scored = None
     retain_final = False
-    prev_shuffle_partitions = spark.conf.get("spark.sql.shuffle.partitions", str(config.shuffle_partitions))
-    if int(prev_shuffle_partitions) >= 4:
-        spark.conf.set("spark.sql.shuffle.partitions", str(max(int(prev_shuffle_partitions), 96)))
     spark.sparkContext.setJobGroup("module4.ranker", "Module 4 vectorized two-stage MLlib ranker", True)
     try:
         # Step 1: Fit holdout ALS + fast Co-purchase Edges strictly on sampled prior holdout
@@ -402,23 +402,24 @@ def fit_and_score_unified_ranker(
 
         hold_pop = popularity_products(hold_interactions, 2 * evaluation_k).persist(StorageLevel.MEMORY_AND_DISK)
         owned_caches.append(hold_pop)
-        hold_edges = graph_edges
-        if hold_edges is None:
-            hold_edges = stage_parquet(
-                build_edges(split["training"], min_edge_weight=config.graph_min_edge_weight),
-                "ranker_hold_edges",
-            )
-            owned_caches.append(hold_edges)
-        hold_graph_metrics = graph_metrics
-        if hold_graph_metrics is None and hold_edges.limit(1).count():
+        # Full-prior artifacts contain the held-out baskets. They are valid for
+        # final inference, but must never supply training-fold graph features.
+        hold_edges = stage_parquet(
+            build_edges(split["training"], min_edge_weight=config.graph_min_edge_weight),
+            "ranker_hold_edges",
+        )
+        owned_caches.append(hold_edges)
+        hold_graph_metrics = None
+        if hold_edges.limit(1).count():
             hold_vertices = build_vertices(split["training"], tables["products"])
             hold_graph_metrics = stage_parquet(
                 pagerank(
                     hold_vertices,
                     directed_edges(hold_edges),
                     config.graph_reset_probability,
-                    min(config.graph_max_iter, 5),
+                    config.graph_max_iter,
                     deduplicate_edges=False,
+                    edge_partitions=config.shuffle_partitions,
                 ).withColumnRenamed("id", "product_id"),
                 "ranker_hold_graph_metrics",
             )
@@ -494,6 +495,22 @@ def fit_and_score_unified_ranker(
         holdout_auc = float(evaluator.evaluate(preds_val))
 
         fitted_pipeline = ranker_pipeline.fit(assembled_train)
+        if not hdfs_exists(spark, model_path):
+            fitted_pipeline.write().save(model_path)
+        restored_pipeline = PipelineModel.load(model_path)
+        expected = fitted_pipeline.stages
+        restored = restored_pipeline.stages
+        if (
+            expected[0].getInputCols() != restored[0].getInputCols()
+            or not np.allclose(expected[1].mean.toArray(), restored[1].mean.toArray(), rtol=1e-6, atol=1e-6)
+            or not np.allclose(expected[1].std.toArray(), restored[1].std.toArray(), rtol=1e-6, atol=1e-6)
+            or not np.allclose(
+                expected[2].coefficients.toArray(), restored[2].coefficients.toArray(), rtol=1e-6, atol=1e-6
+            )
+            or abs(float(expected[2].intercept) - float(restored[2].intercept)) > 1e-6
+        ):
+            raise ValueError("Saved ranker pipeline differs from this run's fitted pipeline")
+        fitted_pipeline = restored_pipeline
         lr_model = fitted_pipeline.stages[-1]
         abs_weights = [abs(float(val)) for val in lr_model.coefficients.toArray()]
         weight_sum = sum(abs_weights) or 1.0
@@ -523,6 +540,7 @@ def fit_and_score_unified_ranker(
                     config.graph_reset_probability,
                     config.graph_max_iter,
                     deduplicate_edges=False,
+                    edge_partitions=config.shuffle_partitions,
                 ).withColumnRenamed("id", "product_id"),
                 "ranker_full_graph_metrics",
             )
@@ -562,6 +580,8 @@ def fit_and_score_unified_ranker(
             "recommendations": final_scored,
             "summary": {
                 "model_type": model_tag,
+                "model_path": model_path,
+                "save_load_verified": True,
                 "feature_columns": list(UNIFIED_FEATURE_COLS),
                 "feature_importances": feature_importances,
                 "holdout_training_users": int(train_users.count()),
@@ -571,6 +591,7 @@ def fit_and_score_unified_ranker(
                 "holdout_roc_auc": round(holdout_auc, 6) if holdout_auc is not None else None,
                 "auc_evaluation_scope": "out_of_sample_user_fold",
                 "feature_store_source": "iceberg:user_features",
+                "holdout_graph_scope": "internal_training_orders_only",
                 "user_features_snapshot_id": user_features_snapshot_id,
                 "logreg_params": {
                     "max_iter": cfg.max_iter,
@@ -581,7 +602,6 @@ def fit_and_score_unified_ranker(
             },
         }
     finally:
-        spark.conf.set("spark.sql.shuffle.partitions", prev_shuffle_partitions)
         clear_job_group(spark.sparkContext)
         for frame in reversed(owned_caches):
             frame.unpersist(blocking=False)

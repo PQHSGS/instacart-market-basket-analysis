@@ -12,9 +12,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections import OrderedDict
 import hashlib
 import json
 from pathlib import Path
+import tempfile
+import shutil
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -22,22 +25,54 @@ import pyarrow.parquet as pq
 
 from .config import PARQUET_COMPRESSION, SyntheticConfig, validate_cart_position_range
 from .event_reader import SORT_FIELDS, iter_ordered_events
+from ..common.runtime import REPOSITORY_ROOT, config_section, positive_int, read_yaml_mapping
 
 BASE_TIMESTAMP = pd.Timestamp("2024-01-01")  # Monday; order_dow 0..6 aligns with +dow days
 DAY_MS = 86_400_000
 BASE_EPOCH_MS = int(BASE_TIMESTAMP.value // 10**6)
 
 
-def load_clean(clean_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    return tuple(
-        pd.read_parquet(clean_dir / name)
-        for name in (
-            "orders.parquet",
-            "order_products__prior.parquet",
-            "order_products__train.parquet",
-            "products.parquet",
-        )
-    )
+def stage_fact_batches(
+    clean_dir: Path, order_to_batch: pd.Series, staging_dir: Path,
+    read_batch_rows: int, max_open_writers: int, *, allow_unselected: bool,
+) -> dict[int, Path]:
+    """Scan facts once into user-batch Parquet files with bounded source memory.
+
+    Order metadata supplies the compact order-to-batch lookup. Wide prior/train
+    facts are never loaded or concatenated as complete Pandas tables.
+    """
+    columns = ["order_id", "product_id", "add_to_cart_order", "reordered"]
+    paths: dict[int, Path] = {}
+    writers: OrderedDict[int, pq.ParquetWriter] = OrderedDict()
+    fragments: dict[int, int] = {}
+    try:
+        for filename in ("order_products__prior.parquet", "order_products__train.parquet"):
+            parquet = pq.ParquetFile(clean_dir / filename)
+            for batch in parquet.iter_batches(batch_size=read_batch_rows, columns=columns):
+                facts = batch.to_pandas()
+                facts["_batch_idx"] = facts["order_id"].map(order_to_batch)
+                if not allow_unselected and facts["_batch_idx"].isna().any():
+                    raise ValueError(f"{filename}: purchase fact references an order outside prior/train scope")
+                for index, group in facts.dropna(subset=["_batch_idx"]).groupby("_batch_idx", sort=False):
+                    index = int(index)
+                    table = pa.Table.from_pandas(group[columns], preserve_index=False)
+                    if index not in writers:
+                        if len(writers) == max_open_writers:
+                            _, oldest = writers.popitem(last=False)
+                            oldest.close()
+                        paths[index] = staging_dir / f"batch-{index}"
+                        paths[index].mkdir(exist_ok=True)
+                        fragment = fragments.get(index, 0)
+                        fragments[index] = fragment + 1
+                        writers[index] = pq.ParquetWriter(
+                            paths[index] / f"facts-{fragment}.parquet", table.schema, compression=PARQUET_COMPRESSION,
+                        )
+                    writers[index].write_table(table)
+                    writers.move_to_end(index)
+    finally:
+        for writer in writers.values():
+            writer.close()
+    return paths
 
 
 def stable_uniform(
@@ -259,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--scenario", default=None)
     parser.add_argument("--scatter-weeks", type=int, default=None, choices=(1, 4, 13, 26, 52))
     parser.add_argument("--limit-users", type=int, default=None)
-    parser.add_argument("--batch-users", type=int, default=20000,
+    parser.add_argument("--batch-users", type=int, default=None,
                         help="Finalize and write in chunks of this many users to bound peak memory")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument(
@@ -268,6 +303,10 @@ def main(argv: list[str] | None = None) -> int:
         help="Re-order finalized Parquet events chronologically for zero-sort Kafka streaming replay",
     )
     args = parser.parse_args(argv)
+    synthesis = config_section(read_yaml_mapping(REPOSITORY_ROOT / "config/pipeline.yaml"), "synthesis")
+    batch_users = positive_int(args.batch_users if args.batch_users is not None else synthesis["batch_users"], "batch_users")
+    read_batch_rows = positive_int(synthesis["read_batch_rows"], "read_batch_rows")
+    max_open_writers = positive_int(synthesis["max_open_fact_writers"], "max_open_fact_writers")
 
     config = SyntheticConfig.from_pipeline_config(
         scenario=args.scenario,
@@ -279,9 +318,8 @@ def main(argv: list[str] | None = None) -> int:
     clean_dir = Path(args.data_dir)
     output_dir = Path(args.output_dir) if args.output_dir else clean_dir.parent / "synthesized"
 
-    orders, prior, train, products = load_clean(clean_dir)
-    order_products = pd.concat([prior, train], ignore_index=True)
-    del prior, train
+    orders = pd.read_parquet(clean_dir / "orders.parquet")
+    products = pd.read_parquet(clean_dir / "products.parquet")
 
     scope = orders[orders["eval_set"].isin(["prior", "train"])].copy()
     del orders
@@ -293,48 +331,35 @@ def main(argv: list[str] | None = None) -> int:
         )
         scope = scope[scope["user_id"].isin(user_ids)].copy()
 
-    # Pre-partition orders and order_products once by user batch index, then
-    # sort order_products in-place by batch index and slice contiguous ranges
-    # instead of duplicating 33.8M rows into a Python dict of DataFrames.
     user_to_batch = pd.Series(
-        np.arange(len(user_ids), dtype="int64") // args.batch_users,
+        np.arange(len(user_ids), dtype="int64") // batch_users,
         index=user_ids,
     )
     scope["_batch_idx"] = scope["user_id"].map(user_to_batch).astype("int64")
     order_to_batch = scope.set_index("order_id")["_batch_idx"]
-    product_batches = order_products["order_id"].map(order_to_batch)
-    if config.limit_users:
-        keep_mask = product_batches.notna().to_numpy()
-        order_products = order_products.iloc[keep_mask].reset_index(drop=True)
-        batch_idx_arr = product_batches.iloc[keep_mask].to_numpy(dtype="int64")
-    else:
-        batch_idx_arr = product_batches.to_numpy(dtype="int64")
-    del product_batches, order_to_batch, user_to_batch
-
-    sort_order = np.argsort(batch_idx_arr, kind="mergesort")
-    order_products = order_products.iloc[sort_order].reset_index(drop=True)
-    sorted_batch_idx = batch_idx_arr[sort_order]
-    del sort_order, batch_idx_arr
-    grouped_orders = {idx: frame.drop(columns=["_batch_idx"]) for idx, frame in scope.groupby("_batch_idx", sort=True)}
-    del scope
-
     writer = EventWriter(output_dir)
     print(f"[config] {json.dumps(config.to_dict(), default=str)}", flush=True)
-    total_batches = (len(user_ids) + args.batch_users - 1) // args.batch_users
-    for batch_idx in range(total_batches):
-        batch_orders = grouped_orders.pop(batch_idx, None)
-        if batch_orders is None or batch_orders.empty:
-            continue
-        batch_stream = prepare_orders(batch_orders, config)
-        start = int(np.searchsorted(sorted_batch_idx, batch_idx, side="left"))
-        end = int(np.searchsorted(sorted_batch_idx, batch_idx, side="right"))
-        batch_order_products = order_products.iloc[start:end]
-        events_df = expand_events(batch_stream, batch_order_products, products, config)
-        writer.add(finalize(events_df))
-        del events_df, batch_stream, batch_order_products, batch_orders
-        print(f"  batch {batch_idx + 1}/{total_batches}: events so far={writer.events_count:,}", flush=True)
-    writer.close()
-    del grouped_orders, order_products, sorted_batch_idx
+    total_batches = (len(user_ids) + batch_users - 1) // batch_users
+    with tempfile.TemporaryDirectory(prefix="instacart-synthesis-") as temporary:
+        fact_paths = stage_fact_batches(
+            clean_dir, order_to_batch, Path(temporary), read_batch_rows, max_open_writers,
+            allow_unselected=config.limit_users is not None,
+        )
+        del order_to_batch, user_to_batch
+        try:
+            for batch_idx, batch_orders in scope.groupby("_batch_idx", sort=True):
+                batch_stream = prepare_orders(batch_orders.drop(columns=["_batch_idx"]), config)
+                batch_order_products = pd.read_parquet(fact_paths[int(batch_idx)])
+                events_df = expand_events(batch_stream, batch_order_products, products, config)
+                writer.add(finalize(events_df))
+                del events_df, batch_stream, batch_order_products
+                fact_directory = fact_paths[int(batch_idx)].resolve()
+                fact_directory.relative_to(Path(temporary).resolve())
+                shutil.rmtree(fact_directory)
+                print(f"  batch {batch_idx + 1}/{total_batches}: events so far={writer.events_count:,}", flush=True)
+        finally:
+            writer.close()
+    del scope
 
     event_sort_order = None
     if args.sort_by_event_time:
@@ -344,9 +369,9 @@ def main(argv: list[str] | None = None) -> int:
         pq_writer = pq.ParquetWriter(sorted_tmp, schema, compression=PARQUET_COMPRESSION)
         try:
             buf: list[dict] = []
-            for row in iter_ordered_events(src_path, input_sorted=False, columns=schema.names):
+            for row in iter_ordered_events(src_path, input_sorted=False, columns=schema.names, chunk_rows=read_batch_rows):
                 buf.append(row)
-                if len(buf) >= 65_536:
+                if len(buf) >= read_batch_rows:
                     pq_writer.write_table(pa.Table.from_pylist(buf, schema=schema))
                     buf.clear()
             if buf:
@@ -359,7 +384,10 @@ def main(argv: list[str] | None = None) -> int:
     daily_counts = pd.Series(writer.daily_counts, dtype="int64").sort_index()
     stats = {
         "config": config.to_dict(),
-        "batch_users": args.batch_users,
+        "batch_users": batch_users,
+        "fact_read_batch_rows": read_batch_rows,
+        "max_open_fact_writers": max_open_writers,
+        "fact_preparation": "bounded_parquet_batches",
         "determinism": {
             "strategy": "entity-keyed-splitmix64",
             "keys": {

@@ -13,9 +13,11 @@ RUN python3 /tmp/write-python-environment.py
 # connector and its compile-time dependencies in the image, pinned and
 # checksum-verified so workers never need to resolve Maven packages at runtime.
 RUN set -eu; \
-    base=https://repo.maven.apache.org/maven2; \
+    primary=https://maven-central.storage-download.googleapis.com/maven2; \
+    fallback=https://repo.maven.apache.org/maven2; \
     fetch() { path="$1"; sha="$2"; file="/opt/spark/jars/${path##*/}"; \
-      curl --fail --silent --show-error --location --retry 6 --retry-delay 3 --retry-connrefused "$base/$path" -o "$file"; \
+      curl --fail --silent --show-error --location --retry 5 --retry-delay 5 --retry-all-errors "$primary/$path" -o "$file" \
+        || curl --fail --silent --show-error --location --retry 5 --retry-delay 5 --retry-all-errors "$fallback/$path" -o "$file"; \
       echo "$sha  $file" | sha512sum -c -; \
     }; \
     fetch org/apache/spark/spark-sql-kafka-0-10_2.12/3.5.5/spark-sql-kafka-0-10_2.12-3.5.5.jar 613ababeebcfc14239167dd56acaf320bb931db48fef1495301891d71c7cc40d69f7be933f074c5002b83f18555c5aeb4eb81f0c8c8ed33082f814f0f4e01e34; \

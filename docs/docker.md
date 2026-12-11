@@ -495,7 +495,7 @@ replay also checks the same source/config/version and rounds floating values to
 six decimal places. The historical October acceptance record and its exact
 environment-specific shell script are absent from this checkout; the procedure
 above is a current operator reference, not a reconstruction of those artifacts.
-Historical measurements and their limits are summarized in [project status](progress.md#historical-findings-and-evidence-limits). Never use `docker compose down -v` or remove these
+Historical measurements are retained as [curated evidence receipts](README.md). Never use `docker compose down -v` or remove these
 volumes as routine cleanup.
 
 ## Start and stop the dashboard demo
@@ -608,7 +608,7 @@ Missing or incompatible indexes fail closed with an explicit API error rather
 than triggering an unbounded collection scan.
 
 The route schemas, bounds, provenance and error contracts live in
-[Module 4 API specification](module4-plan.md#module4d-spec).
+[API response schemas](../src/module4/dashboard/schemas.py); the running service also exposes `/openapi.json`.
 The retired API/Streamlit design and release archive is not included here;
 the linked specification owns the current route and UI contracts.
 
@@ -745,7 +745,7 @@ query, so it needs separate publisher permissions. Never use the dashboard's
 read-only MongoDB credentials. An event-time cutoff alone does not establish
 prior-only source provenance or make a quality evaluation leakage-safe; the
 ordinary event feed can include both prior and train events. See the
-[Module 4C contract](module4-plan.md#module4c-spec).
+[Module 4C consumption boundary](module3-contracts.md#module-4c-consumption-boundary).
 
 ## Build context and image safety
 
@@ -923,7 +923,7 @@ Because source intervals at 30 days are capped, Module 1 first reconstructs a mi
 
 The feed manifest records the complete config, batch-size setting, deterministic namespaces/keys, event/user/order counts, event-time span, daily event counts, peak/mean daily rates, and monotonicity violations. Retain the manifest and source receipt with any measurement. Two runs are comparable only when source identity, seed, scenario, scatter window, time mode, user scope, and output format are understood.
 
-The named `scatter_1w`, `scatter_1m` and `scatter_3m` measurements in [project progress](progress.md#23-synthetic-feed-configurations) are historical observations. The separate 3 October 2026 full-data manifest used seed 42, 13-week scatter and 2,000 users per processing batch. Those measurements must not be conflated with the generator's current default batch size.
+The [retained full-data receipt](assets/current-hardening-2026-10-03.json) describes a historical run. Read `config/pipeline.yaml` for current synthesis and preparation batch settings.
 
 ## HDFS staging and Kafka publication
 

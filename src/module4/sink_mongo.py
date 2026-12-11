@@ -139,17 +139,21 @@ def _check_recommendations(frame, config):
 
 def _check_graph_metrics(frame, min_edge_weight):
     from pyspark.sql import functions as F
+    from pyspark.sql.types import StringType
 
-    require_columns(
-        frame.columns,
-        frozenset({"product_id", "neighbor_count", "weighted_degree", "pagerank"}),
-        "graph metrics",
-    )
+    required = frozenset({"product_id", "product_name", "neighbor_count", "weighted_degree", "pagerank"})
+    catalog_details = {"aisle_id", "aisle", "department_id", "department", "top_neighbors"}
+    require_columns(frame.columns, required.union(catalog_details.intersection(frame.columns)), "graph metrics")
+    if not isinstance(frame.schema["product_name"].dataType, StringType):
+        raise ValueError("graph metrics product_name must be a string")
+
     rank = F.col("pagerank").cast("double")
     weighted = F.col("weighted_degree").cast("double")
     if frame.where(
         F.col("product_id").isNull()
         | (F.col("product_id") <= 0)
+        | F.col("product_name").isNull()
+        | (F.trim("product_name") == "")
         | F.col("neighbor_count").isNull()
         | (F.col("neighbor_count") < 0)
         | (F.col("neighbor_count") != F.col("neighbor_count").cast("long"))
@@ -163,7 +167,7 @@ def _check_graph_metrics(frame, min_edge_weight):
         | (F.abs(rank) == float("inf"))
         | (rank < 0)
     ).limit(1).count():
-        raise ValueError("graph metrics contain null, negative or non-finite values")
+        raise ValueError("graph metrics contain invalid product IDs, names or metric values")
     if frame.groupBy("product_id").count().where("count > 1").limit(1).count():
         raise ValueError("graph metrics contain duplicate products")
     if min_edge_weight < 1:

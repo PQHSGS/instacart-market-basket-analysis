@@ -44,7 +44,7 @@ def test_browser_e2e_rejects_credential_leaks_in_rendered_dom(browser_checks, mo
     monkeypatch.setattr(
         browser_checks,
         "_json_get",
-        lambda url: {"status": "ok"} if url.endswith("/health") else {"sample_user_ids": []},
+        lambda url: {"status": "ok"} if url.endswith("/health") else {"sample_user_ids": [601]},
     )
     page = Mock()
     page.locator.return_value.inner_text.return_value = "leaked mongodb://user:pass@host"
@@ -59,3 +59,37 @@ def test_browser_e2e_rejects_credential_leaks_in_rendered_dom(browser_checks, mo
 
     with pytest.raises(RuntimeError, match="credential-like"):
         browser_checks.run()
+
+
+def test_live_preflight_validates_schema_before_docker_and_tracks_content(tmp_path, monkeypatch):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from scripts.dashboard import demo
+    from src.module1.stage_hdfs import LANDING_FILES
+
+    clean = tmp_path / "data/clean"
+    clean.mkdir(parents=True)
+    for _, filename in LANDING_FILES:
+        pq.write_table(pa.table({"id": [1]}), clean / filename)
+    feed = tmp_path / "data/synthesized/latest"
+    feed.mkdir(parents=True)
+    pq.write_table(pa.table({"id": [1]}), feed / "events.parquet")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/pipeline.yaml").write_text(
+        (demo.ROOT / "config/pipeline.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(demo, "ROOT", tmp_path)
+    actions = []
+    monkeypatch.setattr(demo, "run", lambda *args, **kwargs: actions.append("docker"))
+    monkeypatch.setattr(demo, "stop_live_demo", lambda **kwargs: actions.append("stop"))
+    with pytest.raises(demo.DemoError, match="synthetic_date"):
+        demo._ensure_full_dataset_prepared(4)
+    with pytest.raises(demo.DemoError, match="synthetic_date"):
+        demo.start_live_demo()
+    assert actions == []
+
+    pq.write_table(pa.table({"synthetic_date": ["2024-01-01"]}), feed / "events.parquet")
+    before = demo._ensure_full_dataset_prepared(4)
+    pq.write_table(pa.table({"id": [2]}), clean / "orders.parquet")
+    assert demo._ensure_full_dataset_prepared(4) != before

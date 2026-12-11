@@ -24,18 +24,15 @@ jobs:
           python -m pip install -r requirements.txt
           python scripts/fetch_instacart.py
           python -m src.module1.clean
+          python -m src.module1.generate --output-dir data/synthesized/latest --sort-by-event-time
           docker compose build spark-master spark-worker
-          docker compose up -d --wait namenode datanode mongodb spark-master spark-worker
+          docker compose up -d --wait namenode datanode mongodb spark-master spark-worker spark-worker-2
           docker compose exec -T namenode hdfs dfsadmin -safemode wait
       - name: Stage Module 4 curated handoff with Module 1
         run: |
-          python - <<'PY'
-          from hdfs import InsecureClient
-          from src.module1.stage_hdfs import stage_curated, stage_places
-          client = InsecureClient('http://localhost:9870', user='root')
-          stage_curated(client, 'http://localhost:9870', 'root')
-          stage_places(client)
-          PY
+          python -m src.module1.stage_hdfs --feed data/synthesized/latest
+          docker compose exec -T spark-master python3 -m src.module1.lakehouse_ingest --master spark://spark-master:7077
+          python scripts/module2.py stats --run-id ci-features
       - name: Run repository and live integration tests
         run: |
           set -o pipefail
@@ -53,17 +50,15 @@ jobs:
         run: |
           set -o pipefail
           python scripts/module4.py validate --run-id ci-input --scope full_data \
-            --source-receipt data/raw/source-receipt.json --shuffle-partitions 32 \
+            --source-receipt data/raw/source-receipt.json \
             2>&1 | tee results/module4/acceptance-ci/validate.log
       - name: Run full A/B publication and same-version replay
         run: |
           set -o pipefail
           for attempt in first replay; do
             python scripts/module4.py all --run-id ci-full-$attempt --scope full_data \
-              --source-receipt data/raw/source-receipt.json --shuffle-partitions 32 \
-              --executor-memory 2g --executor-cores 2 --total-cores 2 --als-blocks 8 \
-              --graph-min-edge-weight 10 \
-              --pilot-users 5000 --max-trials 1 --model-version als-ci-full --graph-version graph-ci-full \
+              --source-receipt data/raw/source-receipt.json \
+              --model-version als-ci-full --graph-version graph-ci-full \
               2>&1 | tee results/module4/acceptance-ci/$attempt.log
             comparison=()
             if [ "$attempt" = replay ]; then

@@ -363,13 +363,13 @@ def test_openapi_routes_and_no_wildcard_cors():
         "/api/v1/stream/dlq",
         "/api/v1/lakehouse/tables",
         "/api/v1/lakehouse/maintain",
-        "/api/v1/benchmark/parallel",
+        "/api/v1/benchmark/engines",
     }
     for path, item in schema["paths"].items():
         if path == "/api/v1/stream/trigger":
             assert set(item) == {"post"}
         elif path in {
-            "/api/v1/benchmark/parallel",
+            "/api/v1/benchmark/engines",
             "/api/v1/cluster/worker-failover",
             "/api/v1/lakehouse/maintain",
         }:
@@ -429,7 +429,7 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
         assert trig.status_code == 503
         assert trig.json()["error"]["code"] == "streaming_trigger_disabled"
 
-        bench_get = client.get("/api/v1/benchmark/parallel")
+        bench_get = client.get("/api/v1/benchmark/engines")
         assert bench_get.status_code == 200
         assert bench_get.json()["memory_limit_mib"] == 2048
         assert "driver_rss_mib" in bench_get.json()["spark"]
@@ -663,7 +663,7 @@ def test_live_hybrid_serve_requires_ranker_model_and_tags_trend_only_items():
         assert by_pid[599]["ranker_model"] == "trending_only"
 
 
-def test_parallel_benchmark_returns_503_when_clean_dataset_absent(tmp_path):
+def test_engine_benchmark_returns_503_when_clean_dataset_absent(tmp_path):
     cfg = ApiConfig(
         "mongodb://demo-user:demo-secret@mongo.invalid:27017/d1a_test",
         "d1a_test",
@@ -671,13 +671,13 @@ def test_parallel_benchmark_returns_503_when_clean_dataset_absent(tmp_path):
         application_root=tmp_path,
     )
     with TestClient(create_app(cfg, database=Database())) as client:
-        get_resp = client.get("/api/v1/benchmark/parallel")
+        get_resp = client.get("/api/v1/benchmark/engines")
         assert get_resp.status_code == 200
         assert get_resp.json()["dataset_available"] is False
         assert get_resp.json()["pandas"]["status"] == "unavailable"
         assert get_resp.json()["spark"]["status"] == "unavailable"
 
-        post_resp = client.post("/api/v1/benchmark/parallel")
+        post_resp = client.post("/api/v1/benchmark/engines")
         assert post_resp.status_code == 503
         assert post_resp.json()["error"]["code"] == "dataset_unavailable"
 
@@ -951,10 +951,64 @@ def test_cold_user_hybrid_fallback_and_cluster_mutex():
 
         client.app.state.worker_recovery_runner._state.running = True
         try:
-            conflict = client.post("/api/v1/benchmark/parallel")
+            conflict = client.post("/api/v1/benchmark/engines")
             assert conflict.status_code == 409
             body = conflict.json()["error"]
             assert body["code"] == "cluster_exclusive_conflict"
             assert "shared Spark cluster" in body["message"]
         finally:
             client.app.state.worker_recovery_runner._state.running = False
+
+
+def test_exclusive_action_admission_is_atomic_across_concurrent_requests(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import threading
+
+    entered = threading.Event()
+    second_waiting = threading.Event()
+    release = threading.Event()
+    mutex = threading.Lock()
+
+    class ObservedMutex:
+        def __enter__(self):
+            if entered.is_set():
+                second_waiting.set()
+            mutex.acquire()
+
+        def __exit__(self, *exc):
+            mutex.release()
+
+    with TestClient(_app(ALSDatabase())) as client:
+        state = client.app.state
+        state.exclusive_launch_lock = ObservedMutex()
+        runner = state.engine_benchmark_runner
+
+        def delayed_start():
+            entered.set()
+            assert release.wait(5)
+            with runner._lock:
+                runner._running = True
+            return runner.snapshot()
+
+        monkeypatch.setattr(runner, "start", delayed_start)
+        monkeypatch.setattr(state.worker_recovery_runner, "is_available", lambda: True)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(client.post, "/api/v1/benchmark/engines")
+            try:
+                assert entered.wait(5)
+                second = pool.submit(client.post, "/api/v1/cluster/worker-failover")
+                assert second_waiting.wait(5)
+            finally:
+                release.set()
+            assert first.result(timeout=5).status_code == 200
+            response = second.result(timeout=5)
+            assert response.status_code == 409
+            assert response.json()["error"]["code"] == "cluster_exclusive_conflict"
+        runner._running = False
+
+
+def test_live_serving_does_not_classify_missing_batch_sources_as_a_cold_shopper():
+    with TestClient(_app(Database())) as client:
+        response = client.get("/api/v1/hybrid/serve/71")
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "snapshot_not_ready"

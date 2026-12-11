@@ -42,7 +42,7 @@ jobs:
       - name: Regenerate corrected Module 1 handoff
         run: |
           python -m src.module1.clean
-          python -m src.module1.generate --scenario default --scatter-weeks 13 --batch-users 2000 --output-dir data/synthesized/scatter_3m
+          python -m src.module1.generate --output-dir data/synthesized/latest --sort-by-event-time
       - name: Build pinned Spark runtime and run tests
         run: |
           docker compose build spark-master
@@ -56,8 +56,10 @@ jobs:
           docker compose up -d --wait namenode datanode
           docker compose exec -T namenode hdfs dfsadmin -safemode wait
           python -m src.module1.stage_hdfs
+          docker compose up -d --wait spark-master spark-worker spark-worker-2 mongodb
+          docker compose exec -T spark-master python3 -m src.module1.lakehouse_ingest --master spark://spark-master:7077
       - name: Canonical full Module 2 execution
-        run: python scripts/module2.py all --shuffle-partitions 32 --source-events data/synthesized/scatter_3m/events.parquet
+        run: python scripts/module2.py all
       - name: Verify full counts and serving outputs
         run: docker compose run --rm --no-deps --entrypoint python3 module2 scripts/check_full_run.py
       - name: Capture runtime diagnostics
@@ -77,7 +79,7 @@ jobs:
             results/module2/*/summary.json
             results/module2/*/analytics.json
             data/raw/source-receipt.json
-            data/synthesized/scatter_3m/manifest.json
+            data/synthesized/latest/manifest.json
       - name: Stop ephemeral services
         if: always()
         run: |

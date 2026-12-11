@@ -1108,7 +1108,7 @@ MongoDB enforces unique `(graph_version, product_id)` and indexes PageRank and
 weighted degree. Both outputs are promoted from validated temporary snapshots;
 consumers check `module4_snapshot_readiness` before joining the active A/B pair.
 The implementation and acceptance gates for A/B are tracked separately from C/D
-in [module4-plan.md](module4-plan.md) and [progress.md](progress.md).
+in the [project overview](../README.md) and [demo experiment contracts](module4_demo_runbook.md#experiment-contracts).
 
 ---
 

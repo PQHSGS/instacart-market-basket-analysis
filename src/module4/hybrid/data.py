@@ -315,7 +315,7 @@ def _read_pagerank_bounds(
     config: Module4Config,
     identity: _SnapshotIdentity,
 ) -> tuple[float, float] | None:
-    """Read global catalog PageRank min/max using idx_graph_pagerank in O(1)."""
+    """Read global catalog PageRank bounds with two bounded index queries."""
     collection = database[config.mongo_graph_collection]
     query = {"graph_version": identity.graph_version, "run_id": identity.run_id, "pagerank": {"$ne": None}}
     min_rows = _bounded_documents(collection, query, {"_id": 0, "pagerank": 1}, [("pagerank", 1)], 1, "graph/min_pagerank")

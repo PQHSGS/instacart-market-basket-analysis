@@ -1,6 +1,7 @@
 """Offline CLI help, credential boundaries, and failure reporting contracts."""
 
 import builtins
+from contextlib import nullcontext
 import importlib
 import json
 from pathlib import Path
@@ -383,6 +384,7 @@ def test_module2_revision_fallback_and_failure_cleanup(tmp_path, monkeypatch, ca
 def test_stream_sink_callback_sanitizes_errors_before_spark_can_log_them(tmp_path, monkeypatch):
     from src.module3 import stream
 
+    config = module3.Config()
     writer = MagicMock()
     for method in ("outputMode", "option", "foreachBatch", "queryName", "trigger"):
         getattr(writer, method).return_value = writer
@@ -395,9 +397,13 @@ def test_stream_sink_callback_sanitizes_errors_before_spark_can_log_them(tmp_pat
     monkeypatch.setattr(stream, "from_kafka", lambda *_: None)
     monkeypatch.setattr(stream, "build_window_counts", lambda *_: SimpleNamespace(writeStream=writer))
     monkeypatch.setattr(stream, "ensure_checkpoint", lambda *_, **__: "file:///fixture/checkpoint")
+    collection = MagicMock()
+    collection.index_information.return_value = {}
+    client = {config.mongo_database: {config.mongo_collection: collection}}
+    monkeypatch.setattr(stream, "mongo_client", lambda _: nullcontext(client))
     monkeypatch.setattr(stream, "_foreach_batch", MagicMock(side_effect=RuntimeError(ERROR)))
     with pytest.raises(RuntimeError) as raised:
-        stream.run_stream(object(), module3.Config(), tmp_path, "fixture")
+        stream.run_stream(object(), config, tmp_path, "fixture")
     formatted = "".join(traceback.format_exception(raised.type, raised.value, raised.tb))
     assert_safe(formatted)
     assert "connection refused" in formatted
