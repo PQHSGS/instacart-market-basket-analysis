@@ -22,8 +22,9 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
-from src.module3.config import Config, session
-from src.module3.trend_bundle import (
+from src.common.runtime import sha256_json as _sha256  # noqa: E402
+from src.module3.config import Config, session  # noqa: E402
+from src.module3.trend_bundle import (  # noqa: E402
     BUNDLE_COLLECTION_NAME,
     DEFAULT_SOURCE_SCOPE,
     TrendBundleConflictError,
@@ -31,7 +32,6 @@ from src.module3.trend_bundle import (
     TrendBundleValidationError,
     build_document,
     _config_payload,
-    _sha256,
     write_trend_bundles,
 )
 
@@ -617,7 +617,7 @@ def test_same_end_with_different_starts_is_inconsistent(spark_session, pymongo_u
     ]
     collection = FakeCollection()
 
-    with pytest.raises(TrendBundleValidationError, match="multiple window_start"):
+    with pytest.raises(TrendBundleValidationError, match="window_start and window_end do not match configured window_long"):
         publish(spark_session, collection, rows, top_k=2)
 
     assert not collection.bulk_calls
@@ -1094,7 +1094,7 @@ def test_duplicate_plus_write_concern_error_is_not_suppressed(spark_session, pym
 def test_duplicate_recovery_readback_failure_is_not_suppressed(spark_session, pymongo_update_one):
     collection = ControlledBulkErrorCollection(fail_find_on=2)
 
-    with pytest.raises(TrendBundlePublicationError, match="failed to verify every"):
+    with pytest.raises(TrendBundlePublicationError, match="failed to verify trending bundle identities"):
         publish(spark_session, collection, window_rows(datetime(2024, 1, 1), [11]))
 
     assert len(collection.documents) == 1

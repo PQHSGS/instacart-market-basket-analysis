@@ -35,8 +35,12 @@ class StreamingMetricsResponse(StrictResponse):
 
 class RankingConfigResponse(StrictResponse):
     algorithm_version: StrictStr
-    lambda_requested: FiniteFloat | None
-    lambda_effective: FiniteFloat | None
+    alpha_requested: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    beta_requested: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    gamma_requested: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    alpha_effective: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    beta_effective: FiniteFloat | None = Field(default=None, ge=0, le=1)
+    gamma_effective: FiniteFloat | None = Field(default=None, ge=0, le=1)
     als_top_n: StrictInt = Field(ge=1, le=20)
     trend_top_m: StrictInt = Field(ge=1, le=20)
     output_top_k: StrictInt = Field(ge=1, le=20)
@@ -52,7 +56,9 @@ class RecommendationItem(StrictResponse):
     from_trend: StrictBool
     als_score: FiniteFloat | None
     trend_score: FiniteFloat | None
+    pagerank_score: FiniteFloat | None = Field(default=None, ge=0)
     normalized_als_score: FiniteFloat = Field(ge=0, le=1)
+    normalized_pagerank_score: FiniteFloat = Field(default=0.0, ge=0, le=1)
     normalized_trend_score: FiniteFloat = Field(ge=0, le=1)
     final_score: FiniteFloat = Field(ge=0, le=1)
 
@@ -85,34 +91,11 @@ class RecommendationResponse(StrictResponse):
     observed_at: datetime
 
 
-class ALSRecommendationItem(StrictResponse):
-    product_id: StrictInt = Field(gt=0)
-    product_name: StrictStr | None
-    als_rank: StrictInt = Field(ge=1, le=20)
-    als_score: FiniteFloat
-
-
-class ALSRecommendationSource(StrictResponse):
-    run_id: StrictStr
-    model_version: StrictStr
-    graph_version: StrictStr
-
-
-class ALSRecommendationResponse(StrictResponse):
-    user_id: StrictInt = Field(gt=0)
-    model_version: StrictStr
-    status: Literal["available", "empty"]
-    reason: StrictStr | None
-    recommendation_count: StrictInt = Field(ge=0, le=20)
-    requested_limit: StrictInt = Field(ge=1, le=20)
-    has_more: StrictBool
-    source: ALSRecommendationSource
-    recommendations: list[ALSRecommendationItem] = Field(max_length=20)
-    observed_at: datetime
-
-
 class TrendItem(StrictResponse):
     product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr | None = Field(default=None, max_length=512)
+    purchase_count_30m: StrictInt = Field(default=0, ge=0)
+    purchase_count_120m: StrictInt = Field(default=0, ge=0)
     trend_score: FiniteFloat = Field(ge=0, le=1)
     trend_rank: StrictInt = Field(ge=1, le=20)
 
@@ -262,4 +245,202 @@ class AlsEvaluationResponse(StrictResponse):
     als_vs_baseline_deltas: dict[str, dict[str, dict[str, dict[str, FiniteFloat]]]]
     official_test_truth_available: StrictBool
     truth_summary: dict[str, StrictInt]
+    observed_at: datetime
+
+
+class GraphNeighborItem(StrictResponse):
+    product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr = Field(max_length=512)
+    weight: StrictInt = Field(ge=1)
+
+
+class GraphNeighborsResponse(StrictResponse):
+    product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr = Field(max_length=512)
+    aisle: StrictStr | None = None
+    department: StrictStr | None = None
+    pagerank: FiniteFloat = Field(ge=0)
+    weighted_degree: StrictInt = Field(ge=0)
+    neighbor_count: StrictInt = Field(ge=0)
+    top_neighbors: list[GraphNeighborItem]
+    query_latency_ms: FiniteFloat = Field(default=0.0, ge=0)
+    observed_at: datetime
+
+
+class ControlRoomCatalogResponse(StrictResponse):
+    sample_user_ids: list[StrictInt]
+    total_indexed_users: StrictInt = Field(default=0, ge=0)
+    total_graph_products: StrictInt = Field(default=0, ge=0)
+    trend_namespaces: list[StrictStr]
+    active_model_version: StrictStr | None
+    active_graph_version: StrictStr | None
+    kafka_trigger_enabled: StrictBool
+    spark_master_ui_url: StrictStr | None = None
+    observed_at: datetime
+
+
+class HybridServeItem(StrictResponse):
+    rank: StrictInt = Field(ge=1, le=20)
+    product_id: StrictInt = Field(gt=0)
+    product_name: StrictStr = Field(max_length=512)
+    department: StrictStr | None = None
+    from_model: StrictBool
+    from_trend: StrictBool
+    ranker_model: StrictStr
+    final_score: FiniteFloat = Field(ge=0)
+    normalized_model_score: FiniteFloat = Field(default=0.0, ge=0)
+    trend_score: FiniteFloat = Field(ge=0)
+    pagerank_norm: FiniteFloat = Field(ge=0)
+
+
+class HybridServeResponse(StrictResponse):
+    user_id: StrictInt = Field(gt=0)
+    mode: StrictStr = "hybrid"
+    model_version: StrictStr | None
+    graph_version: StrictStr | None
+    source_namespace: StrictStr
+    trend_available: StrictBool
+    trend_window_end: datetime | None
+    query_latency_ms: FiniteFloat = Field(default=0.0, ge=0)
+    index_used: StrictStr = "IXSCAN uq_model_user_rank"
+    weights: dict[str, FiniteFloat]
+    items: list[HybridServeItem]
+    observed_at: datetime
+
+
+class StreamTriggerRequest(StrictResponse):
+    scenario: Literal["normal", "peak_hour_rush", "out_of_order_late", "cancellation_undo", "feed_replay"] = "peak_hour_rush"
+    count: StrictInt = Field(default=600, ge=50, le=3000)
+    focus_product_id: StrictInt | None = Field(default=None, gt=0)
+
+
+class StreamTriggerResponse(StrictResponse):
+    status: Literal["dispatched"]
+    scenario: StrictStr
+    topic: StrictStr
+    events_sent: StrictInt = Field(ge=1)
+    base_events: StrictInt = Field(ge=0)
+    late_events: StrictInt = Field(ge=0)
+    within_watermark_events: StrictInt = Field(ge=0)
+    beyond_watermark_events: StrictInt = Field(ge=0)
+    duplicate_events: StrictInt = Field(ge=0)
+    poison_events: StrictInt = Field(default=0, ge=0)
+    dispatched_at: datetime
+
+
+class ControlPlaneActionStatus(StrictResponse):
+    key: StrictStr
+    label: StrictStr
+    class_: StrictStr = Field(alias='class')
+    state: StrictStr
+    reason: StrictStr | None = None
+
+    model_config = ConfigDict(extra='forbid', allow_inf_nan=False, populate_by_name=True)
+
+
+class ControlPlaneResponse(StrictResponse):
+    profile: StrictStr | None = None
+    note: StrictStr | None = None
+    resource_budget: dict[str, Any]
+    active_exclusive_action: StrictStr | None = None
+    actions: dict[str, dict[str, Any]]
+    observed_at: datetime
+
+
+class ClusterStatusResponse(StrictResponse):
+    spark: dict[str, Any]
+    kafka: dict[str, Any]
+    mongo: dict[str, Any]
+    control_plane: dict[str, Any] | None = None
+    observed_at: datetime
+
+
+class ControlRoomBenchmarksResponse(StrictResponse):
+    artifacts: dict[str, Any]
+    observed_at: datetime
+
+
+class BenchmarkEngineStatus(StrictResponse):
+    status: Literal["idle", "running", "crashed", "completed", "unavailable"]
+    elapsed_seconds: FiniteFloat = Field(ge=0)
+    current_rss_mib: FiniteFloat = Field(ge=0)
+    peak_rss_mib: FiniteFloat = Field(ge=0)
+    driver_rss_mib: FiniteFloat | None = None
+    executor_rss_mib: FiniteFloat | None = None
+    exit_code: StrictInt | None
+    summary: StrictStr | None
+    logs: list[StrictStr]
+
+
+class ParallelBenchmarkResponse(StrictResponse):
+    running: StrictBool
+    dataset_available: StrictBool
+    memory_limit_mib: StrictInt = Field(gt=0)
+    spark_master: StrictStr
+    workload: StrictStr
+    pandas: BenchmarkEngineStatus
+    spark: BenchmarkEngineStatus
+    control_plane: dict[str, Any] | None = None
+    observed_at: datetime
+
+
+class WorkerFailoverResponse(StrictResponse):
+    available: StrictBool
+    running: StrictBool
+    phase: Literal["idle", "killing", "detecting_loss", "respawning", "re_registering", "completed", "failed", "unavailable"]
+    progress_pct: StrictInt = Field(ge=0, le=100)
+    target_service: StrictStr
+    elapsed_seconds: FiniteFloat = Field(ge=0)
+    workers_before: StrictInt = Field(ge=0)
+    workers_current: StrictInt = Field(ge=0)
+    cores_before: StrictInt = Field(ge=0)
+    cores_current: StrictInt = Field(ge=0)
+    logs: list[StrictStr]
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    control_plane: dict[str, Any] | None = None
+    observed_at: datetime
+
+
+class DlqRecord(StrictResponse):
+    topic: StrictStr
+    partition: StrictInt = Field(ge=0)
+    offset: StrictInt = Field(ge=0)
+    reason: StrictStr
+    payload: StrictStr
+    quarantined_at_utc: StrictStr | None = None
+
+
+class DlqInspectResponse(StrictResponse):
+    dlq_topic: StrictStr
+    total_messages: StrictInt = Field(ge=0)
+    records: list[DlqRecord]
+    observed_at: datetime
+
+
+class LakehouseTableStatus(StrictResponse):
+    table: StrictStr
+    exists: StrictBool
+    current_snapshot_id: StrictInt | None
+    total_records: StrictInt = Field(ge=0)
+    total_data_files: StrictInt = Field(ge=0)
+    snapshots: list[dict[str, Any]]
+
+
+class LakehouseTablesResponse(StrictResponse):
+    catalog: StrictStr
+    namespace: StrictStr
+    live_webhdfs: StrictBool
+    tables: list[LakehouseTableStatus]
+    observed_at: datetime
+
+
+class LakehouseMaintainResponse(StrictResponse):
+    available: StrictBool
+    running: StrictBool
+    status: Literal["idle", "running", "completed", "failed", "unavailable"]
+    elapsed_seconds: FiniteFloat = Field(ge=0)
+    last_sync: dict[str, Any] | None = None
+    last_compact: dict[str, Any] | None = None
+    logs: list[StrictStr]
+    control_plane: dict[str, Any] | None = None
     observed_at: datetime

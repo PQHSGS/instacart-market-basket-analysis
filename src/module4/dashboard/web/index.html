@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Instacart Big-Data Demo Console</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Single shared 4-core Spark Standalone cluster · HDFS/Parquet · Kafka + Structured Streaming (RocksDB) · GraphFrames · MongoDB · FastAPI</p>
+        <h1>Instacart Big-Data Demo Console</h1>
+      </div>
+      <div class="status-cluster">
+        <span id="health-pill" class="pill pill-muted">API Connecting</span>
+        <span id="model-pill" class="pill pill-info">Snapshot: —</span>
+        <span id="cluster-pill" class="pill pill-info">Workers: —</span>
+      </div>
+    </header>
+
+    <nav class="tabbar" role="tablist" aria-label="Demo Scenarios">
+      <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="batch">
+        Scenario A — Batch &amp; Lakehouse Evidence
+      </button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="streaming">
+        Scenario B — Streaming Correctness &amp; Recovery Drill
+      </button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="serving">
+        Scenario C — Serving Inspector
+      </button>
+    </nav>
+
+    <div id="global-banner" class="banner hidden" role="status"></div>
+
+    <section class="panel ops-panel" aria-label="Shared cluster control plane">
+      <div class="panel-head">
+        <div>
+          <h2>Ops / Shared Cluster Control Plane</h2>
+          <p class="muted">Truthful resource boundary: one 4-core Spark Standalone cluster (2 workers). Streaming reserves 2 cores; ad-hoc Spark jobs are cluster-exclusive and admission-controlled.</p>
+        </div>
+        <div class="controls-inline">
+          <span id="ops-mode-pill" class="badge-tag">Mode: —</span>
+          <button type="button" id="btn-control-refresh" class="btn btn-secondary btn-sm">Refresh Control Plane</button>
+        </div>
+      </div>
+      <div id="control-plane-box" class="proof-box">Loading shared-cluster status…</div>
+    </section>
+
+    <!-- SCENARIO A: BATCH STORAGE, CATALYST & ENGINE COMPARISON -->
+    <section id="tab-batch" class="tab-panel active" role="tabpanel">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Parquet Disk Compression</span>
+          <strong id="kpi-compression" class="kpi-value">—</strong>
+          <span id="kpi-compression-sub" class="kpi-sub">Raw CSV vs Parquet on HDFS</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Broadcast Join Speedup</span>
+          <strong id="kpi-join" class="kpi-value">—</strong>
+          <span id="kpi-join-sub" class="kpi-sub">vs Sort-Merge Join (network shuffle)</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Date Partition Pruning</span>
+          <strong id="kpi-prune" class="kpi-value">—</strong>
+          <span id="kpi-prune-sub" class="kpi-sub">Same rows · less disk I/O</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Distributed Stage Stability</span>
+          <strong id="kpi-stability" class="kpi-value">—</strong>
+          <span id="kpi-stability-sub" class="kpi-sub">HDFS Parquet staging &amp; memory-disk spill</span>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Storage Layout, Catalyst &amp; Distributed Stage Telemetry</h2>
+              <p class="muted">Measured Spark SQL optimizations on Parquet + distributed stage I/O, shuffle, and spill telemetry.</p>
+            </div>
+            <span class="badge-tag" id="m2-run-tag">Benchmark Run</span>
+          </div>
+          <div id="pipeline-flow-box" class="pipeline-steps"></div>
+          <hr class="sep" />
+          <h3 class="subhead" id="catalyst-table-heading">Spark Plan Benchmarks (Bytes Read, Shuffle Read &amp; Wall Time)</h3>
+          <div id="catalyst-table-wrap" class="table-wrap"></div>
+          <hr class="sep" />
+          <h3 class="subhead" id="spark-stages-heading">Distributed Spark Job Execution Telemetry</h3>
+          <div id="spark-stages-wrap" class="table-wrap"></div>
+          <hr class="sep" />
+          <h3 class="subhead" id="integrity-contracts-heading">Data Integrity &amp; Iceberg Snapshots</h3>
+          <div id="integrity-contracts-wrap" class="proof-box"></div>
+          <hr class="sep" />
+          <h3 class="subhead" id="eval-als-heading">Offline Ranking Evaluation (@K)</h3>
+          <div id="eval-als-wrap" class="table-wrap"></div>
+          <hr class="sep" />
+          <div class="scenario-bar">
+            <h3 class="subhead" style="margin:0;">Served Product &amp; Department Mix</h3>
+            <button id="btn-batch-catalog" class="btn btn-secondary" type="button">Load Catalog</button>
+          </div>
+          <div id="batch-catalog-wrap" class="table-wrap muted small-note"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Engine Comparison (Controlled Rerun): Pandas vs. Spark (2.0 GiB cap)</h2>
+              <p class="muted">Precomputed evidence is shown by default. A controlled rerun launches both engines on the same 32.43M+3.42M join/groupby workload; on this shared 4-core cluster it is a cluster-exclusive action (admission-controlled).</p>
+            </div>
+            <div class="controls-inline">
+              <a id="spark-ui-link" class="btn btn-secondary btn-sm hidden" href="#" target="_blank" rel="noopener">Spark Master UI ↗</a>
+              <button type="button" id="btn-live-bench" class="btn btn-warn btn-sm">Run Engine Comparison (Controlled Rerun)</button>
+            </div>
+          </div>
+          <div id="pandas-vs-spark-box" class="proof-box">Loading benchmark status…</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- SCENARIO B: STREAMING CORRECTNESS & RECOVERY DRILL -->
+    <section id="tab-streaming" class="tab-panel" role="tabpanel">
+      <article class="panel theater-controls">
+        <div class="panel-head">
+          <div>
+            <h2>Streaming Correctness Experiment — prove no events are lost or double-counted</h2>
+            <p class="muted"><strong>What we deliver here:</strong> a known batch of dirty events goes into Kafka; Spark Structured Streaming consumes it with dedup / watermark / DLQ semantics; the UI accounts for every input row and shows the derived trending output. Follow the 3 steps in order — that is the entire story of this tab.</p>
+            <div class="proof-steps">
+              <div class="proof-step"><span id="proof-step-1" class="pill pill-muted">1 · Inject — waiting</span><small>Known events → Kafka</small></div>
+              <div class="proof-step"><span id="proof-step-2" class="pill pill-muted">2 · Account — waiting</span><small>Every input row classified</small></div>
+              <div class="proof-step"><span id="proof-step-3" class="pill pill-muted">3 · Verify output — waiting</span><small>Finalized trending window</small></div>
+            </div>
+          </div>
+          <div class="controls-inline">
+            <label class="toggle-label">
+              <input type="checkbox" id="stream-autopoll" checked /> Auto-refresh (5s)
+            </label>
+            <button type="button" id="btn-stream-refresh" class="btn btn-secondary">Refresh Telemetry</button>
+          </div>
+        </div>
+        <div class="scenario-bar">
+          <label>Namespace
+            <select id="stream-namespace"></select>
+          </label>
+          <button type="button" class="btn btn-primary stream-trigger" data-scenario="feed_replay" data-count="600">
+            Replay Real Feed (600 · ~5% late/dup/poison)
+          </button>
+          <button type="button" class="btn btn-primary stream-trigger" data-scenario="peak_hour_rush" data-count="1200">
+            Trigger Peak-Hour Rush Wave (1,200)
+          </button>
+          <button type="button" class="btn btn-warn stream-trigger" data-scenario="out_of_order_late" data-count="600">
+            Inject Chaos Wave (Late + Dups + Poison)
+          </button>
+          <button type="button" class="btn btn-warn stream-trigger" data-scenario="cancellation_undo" data-count="400">
+            Undo / Cancel Burst (400)
+          </button>
+          <button type="button" class="btn btn-secondary stream-trigger" data-scenario="normal" data-count="600">
+            Send Normal Flow (600)
+          </button>
+        </div>
+        <div id="stream-dispatch-log" class="dispatch-log muted">Ready to inspect live Spark Structured Streaming &amp; cluster telemetry.</div>
+        <div id="last-trigger-receipt" class="proof-box receipt-box muted">No injection yet. Click a scenario above — this receipt updates immediately, then the micro-batch appears below in a few seconds.</div>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Step 2 — Reconciliation: every input row accounted for</h2>
+            <p class="muted">The invariant we check: <code>sent = valid + duplicates dropped + late dropped + DLQ</code>. This is the proof, not the button.</p>
+          </div>
+          <span id="recon-pill" class="badge-tag">Awaiting injection</span>
+        </div>
+        <div id="reconciliation-box" class="proof-box scrollable">Send a scenario, then watch this box until the invariant is evaluated.</div>
+      </article>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Pipeline Throughput</span>
+          <strong id="stm-rate-val" class="kpi-value">—</strong>
+          <span id="stm-rate-sub" class="kpi-sub">Latest Spark batch &amp; trigger policy</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Dedup, Late &amp; DLQ Drops</span>
+          <strong id="stm-dedup-val" class="kpi-value">—</strong>
+          <span id="stm-dedup-sub" class="kpi-sub">Spark consumer-side cumulative filter</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Watermark &amp; RocksDB State</span>
+          <strong id="stm-wm-val" class="kpi-value">—</strong>
+          <span id="stm-wm-sub" class="kpi-sub">Off-heap bounded state &amp; SHA-256 bundles</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Spark Batch Latency</span>
+          <strong id="stm-latency" class="kpi-value">—</strong>
+          <span id="stm-updated" class="kpi-sub">triggerExecution ms &amp; window finalize status</span>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Micro-batch timeline — what Spark actually processed</h2>
+            <span id="stream-spark-pill" class="badge-tag">Awaiting Batches</span>
+          </div>
+          <div id="stream-sparkline" class="svg-wrap"></div>
+          <hr class="sep" />
+          <h3 class="subhead">Did the stream drain the topic? (consumer lag should reach 0)</h3>
+          <div id="kafka-lag-strip" class="proof-box">Querying Kafka topic metadata…</div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Derived output — current trending products (step 3)</h2>
+            <span id="trend-window-pill" class="badge-tag">Waiting for window…</span>
+          </div>
+          <div id="trend-bars" class="bars-container"></div>
+          <hr class="sep" />
+          <div class="panel-head" style="margin-bottom:0.45rem">
+            <h3 class="subhead" style="margin:0">Worker Failure Recovery Drill (Shared Cluster)</h3>
+            <button type="button" id="btn-worker-failover" class="btn btn-warn btn-sm">Simulate Worker Loss (spark-worker-2)</button>
+          </div>
+          <div id="failover-box" class="proof-box scrollable">Checking worker recovery drill status…</div>
+        </article>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Where the compute runs — Spark workers &amp; apps</h2>
+            <button type="button" id="btn-cluster-refresh" class="btn btn-secondary btn-sm">Refresh Cluster</button>
+          </div>
+          <div id="cluster-spark-box" class="proof-box scrollable">Querying Spark Master…</div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <h2>State &amp; checkpoints — what survives a restart</h2>
+            <span id="checkpoint-tag" class="badge-tag">Live Telemetry</span>
+          </div>
+          <div id="cluster-kafka-box" class="proof-box scrollable">Querying Kafka &amp; MongoDB…</div>
+        </article>
+      </div>
+
+      <div class="two-col">
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Quarantined bad events — why they were rejected</h2>
+              <p class="muted">Inspect quarantined poison records routed on schema or event-type violations.</p>
+            </div>
+            <div class="controls-inline">
+              <span id="dlq-count-pill" class="badge-tag">0 messages</span>
+              <button type="button" id="btn-dlq-refresh" class="btn btn-secondary btn-sm">Refresh DLQ</button>
+            </div>
+          </div>
+          <div id="dlq-inspector-box" class="proof-box scrollable">Querying Kafka DLQ topic…</div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Lakehouse table state — ACID snapshots after sync</h2>
+              <p class="muted">Sync bounded Kafka events (<code>S1 Append &rarr; S2 MERGE Cancel</code>) and compact small files (<code>S3</code>).</p>
+            </div>
+            <div class="controls-inline">
+              <button type="button" id="btn-lakehouse-refresh" class="btn btn-secondary btn-sm">Inspect Snapshots</button>
+              <button type="button" id="btn-lakehouse-maintain" class="btn btn-warn btn-sm">Sync &amp; Compact Iceberg</button>
+            </div>
+          </div>
+          <div id="lakehouse-status-box" class="proof-box scrollable">Loading Iceberg table snapshots…</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- SCENARIO C: SERVING INSPECTOR & GRAPHFRAMES -->
+    <section id="tab-serving" class="tab-panel" role="tabpanel">
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Serving Inspector (Batch + Graph + Streaming Merge)</h2>
+            <p class="muted">Inspects real Mongo-backed serving responses. Shows path/mode, latency, model/graph versions, and score decomposition. “Live merge/read” means the API reads current Mongo/stream state; it does not rerun Spark model training.</p>
+          </div>
+          <div class="controls-inline">
+            <label><span id="shopper-cohort-label">Partition Key</span>
+              <select id="shopper-select"></select>
+            </label>
+            <label>User ID
+              <input type="number" id="shopper-id-input" min="1" placeholder="Any indexed ID" style="width:7.5rem" />
+            </label>
+            <button type="button" id="btn-lookup-user" class="btn btn-secondary btn-sm">Go</button>
+            <button type="button" id="btn-random-user" class="btn btn-primary btn-sm">Random</button>
+            <label>Lambda Mode
+              <select id="serve-mode">
+                <option value="hybrid">Hybrid merge (batch + graph + trend)</option>
+                <option value="batch_only">Batch + graph only (trend off)</option>
+              </select>
+            </label>
+            <label>Weights (α / β / γ)
+              <select id="serve-weights">
+                <option value="0.5,0.2,0.3">Balanced (0.50 / 0.20 / 0.30)</option>
+                <option value="0.7,0.2,0.1">Batch-Heavy (0.70 / 0.20 / 0.10)</option>
+                <option value="0.25,0.15,0.6">Speed-Surge (0.25 / 0.15 / 0.60)</option>
+              </select>
+            </label>
+            <span id="hybrid-trend-pill" class="badge-tag">Speed Layer: checking…</span>
+          </div>
+        </div>
+        <div id="serving-speed-strip" class="speed-strip proof-box">Measuring MongoDB IXSCAN lookup latency…</div>
+      </article>
+
+      <div class="two-col inference-split">
+        <article class="panel">
+          <div class="panel-head">
+            <h2>Lambda View Merge: Batch Store + Kafka Speed Layer</h2>
+            <div class="legend-inline">
+              <span class="tag-pill">BATCH VIEW</span>
+              <span class="tag-pill tag-spike">SPEED LAYER (KAFKA)</span>
+              <span class="tag-pill tag-climb">&#x25B2; RANK LIFT</span>
+              <span class="tag-pill tag-new">&#x2605; SPEED-INJECTED</span>
+            </div>
+          </div>
+          <p class="muted small-note">Click any row to inspect its GraphFrames adjacency neighborhood, or click <strong>Stream +200 &rarr; Kafka</strong> to ingest live wall-clock events into Spark Streaming and watch Lambda ranks shift.</p>
+          <div id="hybrid-recs-list" class="rec-list"></div>
+        </article>
+
+        <article class="panel">
+          <div class="panel-head">
+            <div>
+              <h2>Full-Catalog Distributed GraphFrames Topology</h2>
+              <p id="graph-focus-title" class="muted">Select a node from the Lambda view list.</p>
+            </div>
+            <div class="controls-inline">
+              <button type="button" id="btn-graph-buy" class="btn-buy hidden">Stream +200 &rarr; Kafka</button>
+              <span id="graph-metrics-pill" class="badge-tag">PageRank: —</span>
+            </div>
+          </div>
+          <div id="graph-scale-banner" class="proof-box small-note">Loading GraphFrames scale telemetry…</div>
+          <div id="graph-svg-wrap" class="graph-canvas"></div>
+          <div id="graph-neighbors-list" class="neighbor-list"></div>
+        </article>
+      </div>
+    </section>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -4,7 +4,6 @@ import pytest
 
 from src.module4.als import ALSParams
 from src.module4.config import Config
-from src.module4.evaluation import _score_lists
 from src.module4.sink_mongo import (
     _write_snapshot,
     ensure_graph_indexes,
@@ -15,27 +14,21 @@ from src.module4.sink_mongo import (
 
 def test_module4_config_paths_and_validation():
     config = Config(root="hdfs://namenode:8020/instacart")
-    assert config.table("prior").endswith("/curated/order_products_prior")
-    assert config.features().endswith("/features/user_features")
+    assert config.table("prior") == "lakehouse.instacart.order_products_prior"
     with pytest.raises(ValueError, match="between 0 and 1"):
         Config(graph_reset_probability=1.0)
 
 
-def test_als_strength_aliases_are_canonicalised():
-    assert ALSParams(strength_col="raw").strength_col == "strength_raw"
-    assert ALSParams(strength_col="log").strength_col == "strength_log"
+def test_als_strength_columns_reject_legacy_aliases():
+    assert ALSParams(strength_col="strength_raw").strength_col == "strength_raw"
+    assert ALSParams(strength_col="strength_log").strength_col == "strength_log"
+    with pytest.raises(ValueError, match="strength_col must be strength_raw or strength_log"):
+        ALSParams(strength_col="raw")
 
 
-def test_ranking_detail_and_snapshot_identities_are_deterministic():
-    assert _score_lists([2, 3], [2, 3]) == pytest.approx((1.0, 1.0))
+def test_snapshot_identities_are_deterministic():
     assert recommendation_identity("m1", 7, 42) == "m1__7__42"
     assert graph_identity("g1", 42) == "g1__42"
-
-
-def test_short_ranking_uses_k_for_map_and_ideal_dcg():
-    average_precision, ndcg = _score_lists([1], [1, 2, 3, 4, 5], 5)
-    assert average_precision == pytest.approx(0.2)
-    assert ndcg == pytest.approx(0.3391602052736161)
 
 
 def test_environment_values_are_overridden_only_when_cli_value_is_present(monkeypatch):
@@ -120,3 +113,43 @@ def test_snapshot_rerun_converges_and_insert_failure_keeps_active_collection():
     with pytest.raises(RuntimeError, match="inserted 0 documents"):
         _write_snapshot(db, "graph", [], ensure_graph_indexes, "graph_version", "g2", "r2", 1)
     assert db["graph"].documents == original
+
+
+def test_publication_lock_uses_bulk_operation_timeout_without_slowing_server_selection(monkeypatch):
+    import pymongo
+    from src.module4 import sink_mongo
+
+    captured = {}
+
+    class _FakeLockCollection:
+        def find_one_and_update(self, *_args, **_kwargs):
+            return {"_id": "module4-active-publication", "run_id": "r1"}
+
+        def delete_one(self, *_args, **_kwargs):
+            return type("Result", (), {"deleted_count": 1})()
+
+    class _FakeDatabase(dict):
+        def list_collection_names(self):
+            return list(self.keys())
+
+    class _FakeClient:
+        def __getitem__(self, _db):
+            return _FakeDatabase({"module4_publication_lock": _FakeLockCollection()})
+
+        def close(self):
+            captured["closed"] = True
+
+    def fake_mongo_client(uri, **kwargs):
+        captured["uri"] = uri
+        captured["kwargs"] = kwargs
+        return _FakeClient()
+
+    monkeypatch.setattr(pymongo, "MongoClient", fake_mongo_client)
+    with sink_mongo.publication_lock(Config(mongodb_uri="mongodb://mongo:27017/instacart"), "r1"):
+        pass
+
+    assert captured["kwargs"] == {
+        "timeoutMS": sink_mongo.BULK_PUBLICATION_TIMEOUT_MS,
+        "serverSelectionTimeoutMS": 10_000,
+    }
+    assert captured["closed"] is True

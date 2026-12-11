@@ -9,12 +9,12 @@ import pytest
 from bson import BSON
 
 from src.module3.config import Config as Module3Config
+from src.common.runtime import sha256_json as _sha256
 from src.module3.trend_bundle import (
     BUNDLE_COLLECTION_NAME,
     DEFAULT_SOURCE_SCOPE,
     build_document,
     _config_payload,
-    _sha256,
 )
 from src.module4.config import Config as Module4Config
 from src.module4.hybrid import (
@@ -603,8 +603,8 @@ def test_reader_output_flows_through_c3_catalog_and_hybrid_ranker(monkeypatch):
     trend_result = _read(FakeBundleCollection([trend_doc]))
     assert isinstance(trend_result.trend_snapshot, TrendSnapshot)
     assert trend_result.trend_recommendations == (
-        TrendRecommendation(product_id=102, trend_score=0.8, trend_rank=1),
-        TrendRecommendation(product_id=103, trend_score=0.4, trend_rank=2),
+        TrendRecommendation(product_id=102, trend_score=0.8, trend_rank=1, purchase_count_30m=8, purchase_count_120m=20),
+        TrendRecommendation(product_id=103, trend_score=0.4, trend_rank=2, purchase_count_30m=4, purchase_count_120m=10),
     )
 
     readiness = {
@@ -647,11 +647,10 @@ def test_reader_output_flows_through_c3_catalog_and_hybrid_ranker(monkeypatch):
     client = FakeC3Client(FakeC3Database(collections))
 
     @contextmanager
-    def fake_publication_lock(_config, _operation_id, lease_minutes=180):
-        assert lease_minutes == 180
+    def fake_mongo_client(_uri, **_kwargs):
         yield client
 
-    monkeypatch.setattr(module4c_data, "publication_lock", fake_publication_lock)
+    monkeypatch.setattr(module4c_data, "mongo_client", fake_mongo_client)
     captured = capture_verified_user_sources(
         Module4Config(recommendation_k=2),
         7,
@@ -665,7 +664,7 @@ def test_reader_output_flows_through_c3_catalog_and_hybrid_ranker(monkeypatch):
     assert captured.missing_prospective_trend_product_ids == ()
     assert {row.product_id for row in captured.product_catalog} == set(catalog_ids)
 
-    ranking_config = HybridRankingConfig(lambda_weight=0.5)
+    ranking_config = HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5)
     ranked = rank_hybrid_recommendations(
         captured.user_id,
         captured.als_recommendations,

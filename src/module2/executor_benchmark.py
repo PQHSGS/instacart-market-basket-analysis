@@ -9,21 +9,26 @@ Standalone mode compares explicit executor layouts on an existing Spark master.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path
-import platform
 import re
 import statistics
 import subprocess
 import sys
-import uuid
 from urllib.parse import quote
 from urllib.request import urlopen
 from typing import Any, Callable, Sequence
 
+from ..common.runtime import (
+    env_report_metadata,
+    new_run_id,
+    safe_error_text,
+    save_json,
+    save_redacted_json,
+    validate_run_id,
+)
+from ..common.spark import spark_conf_summary, stop_spark_safely
 from .config import Config
 
 
@@ -74,9 +79,9 @@ def build_plan(
     execution_mode: str = "local", master: str | None = None,
     executor_configs: Sequence[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    selected = validate_arms(arms)
     if execution_mode not in ("local", "standalone"):
         raise ValueError("execution_mode must be local or standalone")
+    selected = validate_arms(arms) if execution_mode == "local" else ()
     configs = None
     if execution_mode == "standalone":
         if not master or not re.fullmatch(r"spark://[A-Za-z0-9._-]+:[0-9]{1,5}", master):
@@ -98,18 +103,53 @@ def build_plan(
         raise ValueError("timeout_seconds must be between 1 and 7200")
     if not root or root.rstrip("/") in ("", "hdfs:", "file:"):
         raise ValueError("an explicit dataset root is required")
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", run_id) or ".." in run_id:
-        raise ValueError("run_id must be a 1-80 character path-safe identifier")
+    validate_run_id(run_id, "run_id")
     base = Path(output).resolve() / run_id
-    plan = {
+    shared = {
         "run_id": run_id,
         "output_directory": str(base),
         "root": root,
-        "arms": list(selected),
         "repetitions": repetitions,
         "warmups": warmups,
         "shuffle_partitions": shuffle_partitions,
         "timeout_seconds": timeout_seconds,
+        "workload": "aggregate interaction rows by product and collect the compact product totals",
+    }
+    if configs is not None:
+        return {
+            **shared,
+            "execution_mode": "standalone",
+            "execution_scope": "existing Spark standalone master; explicit executor configuration comparison",
+            "executor_scaling_claimed": False,
+            "spark_session_settings": {
+                "spark.sql.adaptive.enabled": "false",
+                "spark.sql.autoBroadcastJoinThreshold": "-1",
+                "spark.dynamicAllocation.enabled": "false",
+            },
+            "arms": [f"executor-{index}" for index in range(len(configs))],
+            "arms_plan": [
+                {
+                    "master": master,
+                    "execution_model": "Spark standalone",
+                    "native_executor_scaling": True,
+                    "executor_config": config,
+                    "command": [
+                        sys.executable, "-m", "src.module2.executor_benchmark", "worker",
+                        "--root", root, "--master", master, "--execution-mode", "standalone",
+                        "--executor-memory", config["executor_memory"],
+                        "--executor-cores", str(config["executor_cores"]),
+                        "--total-cores", str(config["total_cores"]),
+                        "--repetitions", str(repetitions), "--warmups", str(warmups),
+                        "--shuffle-partitions", str(shuffle_partitions),
+                        "--output", str(base), "--run-id", f"executor-{index}",
+                    ],
+                }
+                for index, config in enumerate(configs)
+            ],
+        }
+    return {
+        **shared,
+        "arms": list(selected),
         "spark_session_settings": {
             "spark.sql.adaptive.enabled": "false",
             "spark.sql.autoBroadcastJoinThreshold": "-1",
@@ -119,42 +159,22 @@ def build_plan(
         },
         "execution_scope": "single-host Spark local thread pool comparison",
         "executor_scaling_claimed": False,
-        "workload": "aggregate interaction rows by product and collect the compact product totals",
         "arms_plan": [
             {
-                "master": master,
+                "master": arm_master,
                 "execution_model": "Spark local mode",
                 "native_executor_scaling": False,
                 "command": [
                     sys.executable, "-m", "src.module2.executor_benchmark", "worker",
-                    "--root", root, "--master", master,
+                    "--root", root, "--master", arm_master,
                     "--repetitions", str(repetitions), "--warmups", str(warmups),
                     "--shuffle-partitions", str(shuffle_partitions),
-                    "--output", str(base), "--run-id", master.replace("[", "-").replace("]", ""),
+                    "--output", str(base), "--run-id", arm_master.replace("[", "-").replace("]", ""),
                 ],
             }
-            for master in selected
+            for arm_master in selected
         ],
     }
-    if configs is not None:
-        plan.update(
-            execution_mode="standalone",
-            execution_scope="existing Spark standalone master; explicit executor configuration comparison",
-            spark_session_settings={"spark.sql.adaptive.enabled": "false", "spark.sql.autoBroadcastJoinThreshold": "-1", "spark.dynamicAllocation.enabled": "false"},
-            arms=[f"executor-{index}" for index in range(len(configs))],
-            arms_plan=[],
-        )
-        for index, config in enumerate(configs):
-            plan["arms_plan"].append({
-                "master": master, "execution_model": "Spark standalone", "native_executor_scaling": True,
-                "executor_config": config,
-                "command": [sys.executable, "-m", "src.module2.executor_benchmark", "worker", "--root", root,
-                            "--master", master, "--execution-mode", "standalone", "--executor-memory", config["executor_memory"],
-                            "--executor-cores", str(config["executor_cores"]), "--total-cores", str(config["total_cores"]),
-                            "--repetitions", str(repetitions), "--warmups", str(warmups), "--shuffle-partitions", str(shuffle_partitions),
-                            "--output", str(base), "--run-id", f"executor-{index}"],
-            })
-    return plan
 
 
 def execute_plan(
@@ -166,9 +186,7 @@ def execute_plan(
     if type(timeout) is not int or not 1 <= timeout <= 7200:
         raise ValueError("execution timeout must be between 1 and 7200 seconds")
     output.mkdir(parents=True, exist_ok=False)
-    (output / "plan.json").write_text(
-        json.dumps(plan, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
+    save_json(output / "plan.json", plan)
     summaries = []
     for arm in plan["arms_plan"]:
         runner(arm["command"], check=True, timeout=timeout)
@@ -201,6 +219,7 @@ def execute_plan(
     result = {
         "run_id": plan["run_id"],
         "status": "passed",
+        "execution_mode": plan.get("execution_mode", "local"),
         "execution_scope": plan["execution_scope"],
         "executor_scaling_claimed": False,
         "same_source_and_output_verified": True,
@@ -217,27 +236,8 @@ def execute_plan(
             "no Kubernetes executor scaling or performance improvement is implied",
             "host caches, OS scheduling and background load remain uncontrolled",
         ])
-    (output / "summary.json").write_text(
-        json.dumps(result, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8"
-    )
+    save_json(output / "summary.json", result)
     return result
-
-
-def _source_revision() -> dict[str, Any]:
-    try:
-        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], text=True))
-        return {"commit": commit, "dirty": dirty}
-    except (OSError, subprocess.CalledProcessError):
-        return {"commit": os.environ.get("MODULE2_COMMIT", "unavailable"), "dirty": None}
-
-
-def _code_digest() -> str:
-    digest = hashlib.sha256()
-    for path in sorted(Path("src").rglob("*.py")):
-        digest.update(path.as_posix().encode())
-        digest.update(path.read_bytes())
-    return digest.hexdigest()
 
 
 def run_worker(args: argparse.Namespace) -> int:
@@ -271,30 +271,18 @@ def run_worker(args: argparse.Namespace) -> int:
             "warmups": config.warmups,
         },
         "environment": {
-            **_source_revision(),
-            "source_code_sha256": _code_digest(),
-            "python": platform.python_version(),
-            "platform": platform.platform(),
-            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            **env_report_metadata("MODULE2_COMMIT"),
             "requested_master": config.master,
         },
     }
     spark = None
     try:
-        spark = session(config, output / "eventlog")
+        spark = session(config, output / "eventlog", controlled_benchmarks=True)
         report["environment"].update(
-            spark=spark.version,
-            java=spark._jvm.java.lang.System.getProperty("java.version"),
+            **spark_conf_summary(spark),
             actual_master=spark.sparkContext.master,
-            spark_conf={
-                key: value
-                for key, value in spark.sparkContext.getConf().getAll()
-                if key.startswith(
-                    ("spark.sql.shuffle.partitions", "spark.executor.", "spark.cores.", "spark.master")
-                )
-            },
-            execution_model="Spark local mode",
-            native_executor_scaling=False,
+            execution_model="Spark standalone" if args.execution_mode == "standalone" else "Spark local mode",
+            native_executor_scaling=args.execution_mode == "standalone",
         )
         tables = read_tables(spark, config)
         validation = validate(spark, config, tables)
@@ -307,6 +295,7 @@ def run_worker(args: argparse.Namespace) -> int:
         )
         results = []
         for index in range(-config.warmups, config.repetitions):
+            spark.catalog.clearCache()
             measured = trial(
                 spark,
                 aggregate,
@@ -330,7 +319,11 @@ def run_worker(args: argparse.Namespace) -> int:
         if args.execution_mode == "standalone":
             if spark.sparkContext.master != config.master:
                 raise RuntimeError("actual Spark master differs from requested standalone master")
-            report["executor_config"] = {key: getattr(config, key) for key in ("executor_memory", "executor_cores", "total_cores")}
+            report["executor_config"] = {
+                "executor_memory": config.executor_memory,
+                "executor_cores": config.executor_cores,
+                "total_cores": config.total_cores,
+            }
             actual_conf = dict(spark.sparkContext.getConf().getAll())
             expected_conf = {"spark.executor.memory": config.executor_memory,
                              "spark.executor.cores": str(config.executor_cores), "spark.cores.max": str(config.total_cores)}
@@ -340,23 +333,21 @@ def run_worker(args: argparse.Namespace) -> int:
                 execution_model="Spark standalone", native_executor_scaling=True,
                 observed_executors=observed_executors(spark, config),
             )
-        spark.stop()
+        stop_error = stop_spark_safely(spark)
         spark = None
+        if stop_error is not None:
+            raise RuntimeError(f"Spark session failed to stop cleanly: {stop_error}")
         attach_metrics(report["workload"], parse_event_logs(output / "eventlog"))
         report["status"] = "passed"
-        _write_json(output / "summary.json", report)
+        save_redacted_json(output / "summary.json", report)
         return 0
     except Exception as exc:
-        report.update(status="failed", error=f"{type(exc).__name__}: {exc}")
-        _write_json(output / "summary.json", report)
+        report.update(status="failed", error=safe_error_text(exc))
+        save_redacted_json(output / "summary.json", report)
         raise
     finally:
         if spark is not None:
-            spark.stop()
-
-
-def _write_json(path: Path, value: Any) -> None:
-    path.write_text(json.dumps(value, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+            stop_spark_safely(spark)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -391,7 +382,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "worker":
         return run_worker(args)
-    run_id = args.run_id or (datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "_" + uuid.uuid4().hex[:8])
+    run_id = args.run_id or new_run_id()
     plan = build_plan(
         root=args.root,
         output=args.output,

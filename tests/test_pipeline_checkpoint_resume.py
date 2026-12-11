@@ -14,11 +14,7 @@ from src.module3.progress_log import ensure_checkpoint, CHECKPOINT_VERSION_MARKE
 class PipelineCheckpointResumeTests(unittest.TestCase):
     def test_resume_policy_reads_from_pipeline_config(self):
         exec_cfg = get_execution_config()
-        self.assertIn("resume_policy", exec_cfg)
-        self.assertIn("checkpoint_dir", exec_cfg)
-        self.assertIn("data_dir", exec_cfg)
-        self.assertEqual(exec_cfg["checkpoint_dir"], "/run/checkpoints")
-        self.assertEqual(exec_cfg["data_dir"], "/run/pipeline")
+        self.assertEqual(exec_cfg, {"resume_policy": "enabled"})
         self.assertTrue(_is_resume_allowed())
 
     def test_checkpoint_tree_structure_and_marker(self):
@@ -28,15 +24,15 @@ class PipelineCheckpointResumeTests(unittest.TestCase):
                 output_dir=Path(tmp),
                 checkpoint_id="run-123456",
                 checkpoint_root=checkpoint_root,
-                state_version="ingestion-latency-v1",
+                state_version="ingestion-latency",
             )
-            checkpoint_dir = checkpoint_root / "run-123456" / "ingestion-latency-v1"
+            checkpoint_dir = checkpoint_root / "run-123456" / "ingestion-latency"
             self.assertTrue(checkpoint_dir.is_dir())
             marker_file = checkpoint_root / "run-123456" / CHECKPOINT_VERSION_MARKER
             self.assertTrue(marker_file.is_file())
             marker_data = json.loads(marker_file.read_text(encoding="utf-8"))
             self.assertEqual(marker_data["checkpoint_id"], "run-123456")
-            self.assertEqual(marker_data["state_version"], "ingestion-latency-v1")
+            self.assertEqual(marker_data["state_version"], "ingestion-latency")
 
     def test_step_input_resumes_cached_receipt(self):
         with tempfile.TemporaryDirectory() as tmp:

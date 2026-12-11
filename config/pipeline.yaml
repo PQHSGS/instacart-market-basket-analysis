@@ -1,18 +1,10 @@
-version: 1.0
-
-# Standalone Module 1 split export; does not change Modules 2/4 inputs.
-temporal_split:
-  train_ratio: 0.8
-
-# 1. Dataset Synthesis & Ingestion Knobs
-# Kubernetes forwards scenario/scatter_weeks/seed and fixture limits. Standalone
-# generation uses SyntheticConfig; time_mode/delta_sampler below are not forwarded.
+﻿# 1. Dataset Synthesis & Ingestion Knobs
 synthesis:
-  scenario: "deterministic"        # options: default, mobile-fast, desktop-browse, uniform, deterministic
-  scatter_weeks: 1                 # options: 1, 4, 13, 26, 52
+  scenario: "deterministic"        # default, mobile-fast, desktop-browse, uniform, deterministic
+  scatter_weeks: 4                 # 1, 4, 13, 26, 52
   seed: 42
   time_mode: "hash"                # uniform or hash
-  limit_users: 50                  # null for full run, integer for sample/fixture
+  limit_users: null                # null for full 206,209-user run, integer for calibrated slice
   limit_events: 5000
   delta_sampler:
     kind: "exponential"            # exponential or uniform
@@ -20,49 +12,97 @@ synthesis:
     lo_s: 5.0
     hi_s: 120.0
 
+# 1b. Lakehouse Storage (Apache Iceberg ACID on HDFS) & Batch Analytics Knobs
+storage:
+  iceberg:
+    catalog: "lakehouse"
+    namespace: "instacart"
+    warehouse_subpath: "warehouse"
+    live_events_table: "live_events"
+    compact_min_input_files: 2
+    snapshot_retain_last: 5
+
+analytics:
+  min_support: 100                 # Minimum prior purchases for Top Reordered leaderboard (full data)
+
+# 1c. Canonical Unified Execution Profile (Full 206,209-User Dataset)
+profiles:
+  full:
+    scatter_weeks: 4
+    min_support: 100
+    pilot_users: 5000
+    graph_min_edge_weight: 2
+    shuffle_partitions: 24
+    als_blocks: 16
+    executor_memory: "2304m"
+    driver_memory: "1536m"
+    executor_cores: 2
+    total_cores: 4
+
 # 2. Recommendation Models Hyperparameters
-# Module 4's trial grid reads ALS fit parameters from the optional local file.
-# Kubernetes forwards ALS pilot/trial limits and graph backend/minimum weight.
-# Other graph fields below are declarations for a separate runtime migration.
 models:
   als:
     rank: 32
     max_iter: 10
     reg_param: 0.1
     alpha: 10.0
-    strength_col: "strength_raw"   # strength_raw or strength_log
+    strength_col: "strength_log"   # strength_raw or strength_log
     recommendation_k: 20
+    als_blocks: 16
+    shuffle_partitions: 24
     pilot_users: 5000
-    max_trials: 1                  # 1 to use explicit params above; >1 for grid search
+    max_trials: 1                  # 1 for explicit params above; >1 for grid search
+  reorder:
+    half_life_orders: 5
+  ranker:
+    max_iter: 20
+    reg_param: 0.05
+    max_train_users: 15000
+    history_candidate_k: 35
+    als_candidate_k: 20
+    graph_candidate_k: 15
+    graph_anchor_items: 8
+    graph_neighbors_per_item: 10
   graph:
-    backend: "graphframes"
     min_edge_weight: 2
     reset_probability: 0.15
     max_iter: 10
-    top_products: 20
   hybrid:
-    # Read only by explicit HybridRankingConfig.from_pipeline_config() calls.
-    # The serving CLI keeps its lambda_weight=0.7 two-source scoring contract.
-    alpha: 0.5                     # ALS weight
-    beta: 0.2                      # Graph / PageRank weight (restores 3-way hybrid)
+    alpha: 0.5                     # Model (Unified Stage-2 / ALS) weight
+    beta: 0.2                      # Graph / PageRank weight
     gamma: 0.3                     # Real-time Trend weight
-    window_minutes: 30
     output_top_k: 20
+    ablation_weights:
+      - {label: "pure_model", alpha: 1.0, beta: 0.0, gamma: 0.0}
+      - {label: "model_graph", alpha: 0.7, beta: 0.3, gamma: 0.0}
+      - {label: "balanced_default", alpha: 0.5, beta: 0.2, gamma: 0.3}
+      - {label: "trend_heavy", alpha: 0.2, beta: 0.2, gamma: 0.6}
+      - {label: "pure_trend", alpha: 0.0, beta: 0.0, gamma: 1.0}
 
 # 3. Streaming & Replay Knobs
-# Kubernetes consumes rates, durations and mongo_top_k. Window/trigger fields
-# remain declared intent: runtime Config uses 30m/120m windows, 5m slide, 10s trigger.
 streaming:
-  trigger_interval: "2 seconds"
+  trigger_interval: "10 seconds"
   watermark: "10 minutes"
-  window_short: "5 minutes"
-  window_long: "30 minutes"
-  slide: "1 minute"
-  fixture_rate: 100               # events/sec
-  full_rate: 1000
+  window_short: "30 minutes"
+  window_long: "120 minutes"
+  slide: "5 minutes"
+  fixture_rate: 100                # events/sec
+  full_rate: 2500                  # cluster-verified sustainable replay rate, events/sec
   fixture_duration_seconds: 90
-  full_duration_seconds: 3600
+  full_duration_seconds: 18000     # includes producer and terminal-offset drain
   mongo_top_k: 20
+  full_max_offsets_per_trigger: 25000
+  kafka_partitions: 4
+  dlq_topic: "instacart.events.dlq"
+  spark_total_cores: 2             # 2 executors x 1 core x 768m across BOTH workers; leaves 2c free for Workspace 1
+  spark_executor_cores: 1
+  spark_executor_memory: "768m"
+  live:
+    window_short: "30 seconds"
+    window_long: "120 seconds"
+    slide: "10 seconds"
+    watermark: "30 seconds"
+    trigger_interval: "5 seconds"
 
 # 4. Operational Deadlines & Timeouts
 timeouts:
@@ -75,31 +115,39 @@ timeouts:
     replay_full: 65400
     hybrid: 900
   acceptance:
-    checkpoint_recovery_duration: 35
-    command_timeout: 60
+    checkpoint_recovery_duration: 90
   infrastructure:
     rollout_timeout: 900
-    pod_ready_timeout: 300
 
-# 5. Resources & Host Capacity Reserve
-# capacity_reserve is consumed by host checks. pipeline_job is not applied to
-# Job manifests; those allocations remain owned by deploy/k8s/pipeline/job.yaml.
+# 5. Host Capacity Reserve
 resources:
-  pipeline_job:
-    cpu_request: "2"
-    cpu_limit: "2"
-    memory_request: "4Gi"
-    memory_limit: "6Gi"
   capacity_reserve:
     cpu_cores: 6
-    memory_gib: 12
+    memory_gib: 8
     free_disk_gib: 40
 
 # 6. Checkpoint & Resume Policy
-# Only resume_policy is read by steps (strict currently behaves like enabled).
-# Checkpoint/data roots remain fixed by code and volume mounts; retain these
-# declarations for a separately scoped path/recovery migration.
 execution:
-  resume_policy: "enabled"         # enabled, strict, or disabled
-  checkpoint_dir: "/run/checkpoints"
-  data_dir: "/run/pipeline"
+  resume_policy: "enabled"         # enabled or disabled
+
+# 7. Demo / Control Room (truthful shared-cluster contract)
+dashboard:
+  demo_control_plane:
+    profile: "single_vm_standalone"
+    note: "Single 4-core Spark Standalone cluster is shared. Streaming and ad-hoc Spark jobs contend for workers; exclusive actions are serialized."
+    total_cluster_cores: 4
+    streaming_reserved_cores: 2
+    adhoc_job_cores: 2
+    actions:
+      stream_trigger:
+        label: "Kafka scenario trigger (producer)"
+        class: "read_only"
+      benchmark_parallel:
+        label: "Engine comparison rerun (Spark + Pandas)"
+        class: "cluster_exclusive"
+      worker_failover:
+        label: "Worker failure recovery drill"
+        class: "cluster_exclusive"
+      lakehouse_maintain:
+        label: "Iceberg sync/compaction"
+        class: "cluster_exclusive"

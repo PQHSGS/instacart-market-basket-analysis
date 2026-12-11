@@ -63,12 +63,14 @@ class ModuleRunner:
     service: str
     services: tuple[str, ...]
     commit_env: str
-    default_command: tuple[str, ...] = ("all",)
     wait_for_health: bool = False
     remove_orphans: bool = False
     no_deps: bool = False
     serving_service: str | None = None
-    help_target: str = ""
+
+    @property
+    def help_target(self) -> str:
+        return f"src.{self.service}.cli"
 
     def services_for(self, forwarded: list[str]) -> tuple[str, ...]:
         """Return the services this invocation needs.
@@ -92,17 +94,16 @@ class ModuleRunner:
 MODULE_RUNNERS: dict[str, ModuleRunner] = {
     "module2": ModuleRunner(
         service="module2",
-        services=("spark-master", "spark-worker", "mongodb"),
+        services=("namenode", "datanode", "spark-master", "spark-worker"),
         commit_env="MODULE2_COMMIT",
-        remove_orphans=True,
-        help_target="src.module2.cli",
+        no_deps=True,
+        serving_service="mongodb",
     ),
     "module3": ModuleRunner(
         service="module3",
         services=("spark-master", "spark-worker", "mongodb", "kafka"),
         commit_env="MODULE3_COMMIT",
         remove_orphans=True,
-        help_target="src.module3.cli",
     ),
     "module4": ModuleRunner(
         service="module4",
@@ -111,7 +112,6 @@ MODULE_RUNNERS: dict[str, ModuleRunner] = {
         wait_for_health=True,
         no_deps=True,
         serving_service="mongodb",
-        help_target="src.module4.cli",
     ),
 }
 
@@ -134,7 +134,7 @@ def show_help(runner: ModuleRunner, forwarded: list[str], root: Path) -> int:
     When they are not, the equivalent container command is printed instead so
     the operator still gets the usage text and a way to obtain it.
     """
-    arguments = forwarded or list(runner.default_command)
+    arguments = forwarded or ["all"]
     sys.path.insert(0, str(root))
     try:
         module = __import__(runner.help_target, fromlist=["main"])

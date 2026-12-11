@@ -9,21 +9,18 @@ import os
 from pathlib import Path
 import time
 
+from ..common.mongo import mongo_client
 from .config import Config
 from .kafka_utils import create_topic, produce_json_events, safe_topic_name, topic_metadata
 from .stream import run_stream
 
 
-def _epoch_ms(value: datetime) -> int:
-    return int(value.timestamp() * 1000)
-
-
-def build_event(event_id: str, product_id: int, event_time: datetime) -> dict:
-    epoch_ms = _epoch_ms(event_time)
+def build_event(event_id: str, product_id: int, event_time: datetime, *, user_id: int = 900001) -> dict:
+    epoch_ms = int(event_time.timestamp() * 1000)
     return {
         "event_id": event_id,
         "order_id": epoch_ms + product_id,
-        "user_id": 900001,
+        "user_id": user_id,
         "product_id": product_id,
         "add_to_cart_order": 1,
         "reordered": False,
@@ -39,10 +36,6 @@ def build_event(event_id: str, product_id: int, event_time: datetime) -> dict:
 
 def _batch_id(progress: dict | None) -> int:
     return int((progress or {}).get("batchId", -1))
-
-
-def _latest_batch(query) -> int:
-    return max((_batch_id(item) for item in query.recentProgress), default=-1)
 
 
 def _watermark(progress: dict) -> datetime | None:
@@ -71,12 +64,25 @@ def _invalid(progress: dict) -> int:
     return int(quality.get("invalid_records") or 0)
 
 
-def _wait_for(query, predicate, description: str, after_batch: int = -1, timeout: float = 40) -> dict:
+def _wait_for(
+    query,
+    predicate,
+    description: str,
+    after_batch: int = -1,
+    timeout: float = 90,
+    *,
+    all_batches: bool = False,
+) -> dict:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        for progress in reversed(list(query.recentProgress)):
-            if _batch_id(progress) > after_batch and predicate(progress):
-                return progress
+        batches = [p for p in list(query.recentProgress) if _batch_id(p) > after_batch]
+        if all_batches:
+            if batches and predicate(batches):
+                return batches[-1]
+        else:
+            for progress in reversed(batches):
+                if predicate(progress):
+                    return progress
         if not query.isActive:
             raise RuntimeError(f"Stream stopped while waiting for {description}")
         time.sleep(0.25)
@@ -131,7 +137,8 @@ def run_late_data_demo(
     advance_at = datetime(2030, 1, 1, 3, 0, tzinfo=timezone.utc)
     expected_watermark = datetime(2030, 1, 1, 2, 50, tzinfo=timezone.utc)
     selected_window_end = datetime(2030, 1, 1, 0, 25, tzinfo=timezone.utc)
-    started_at = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    started_at = now.replace(microsecond=(now.microsecond // 1000) * 1000)
 
     events = {
         "on_time": build_event("late-demo-on-time", 4242, on_time_at),
@@ -147,7 +154,7 @@ def run_late_data_demo(
     def orchestrate(query):
         evidence = {}
 
-        previous = _latest_batch(query)
+        previous = max((_batch_id(item) for item in query.recentProgress), default=-1)
         produce_json_events(
             config.bootstrap_servers,
             topic,
@@ -155,13 +162,14 @@ def run_late_data_demo(
         )
         progress = _wait_for(
             query,
-            lambda item: (
-                item.get("numInputRows", 0) >= 3
-                and _duplicates(item) >= 1
-                and _invalid(item) >= 1
+            lambda items: (
+                sum(int(item.get("numInputRows") or 0) for item in items) >= 3
+                and max((_duplicates(item) for item in items), default=0) >= 1
+                and sum(_invalid(item) for item in items) >= 1
             ),
             "on-time, duplicate, and poison event batch",
             after_batch=previous,
+            all_batches=True,
         )
         evidence["on_time"] = _progress_evidence(progress)
 
@@ -222,9 +230,7 @@ def run_late_data_demo(
         on_query_started=orchestrate,
     )
 
-    from pymongo import MongoClient
-
-    with MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000) as client:
+    with mongo_client(config.mongodb_uri) as client:
         collection = client[config.mongo_database][config.mongo_collection]
         document = collection.find_one(
             {"window_end": selected_window_end.replace(tzinfo=None), "product_id": 4242}
@@ -239,7 +245,8 @@ def run_late_data_demo(
             )
         )
 
-    if document is None or document.get("updated_at") < started_at.replace(tzinfo=None):
+    updated_at = None if document is None else document.get("updated_at")
+    if document is None or updated_at is None or updated_at < started_at.replace(tzinfo=None):
         raise RuntimeError("Late-data demo did not write the selected finalized window")
     if document["purchase_count_30m"] != 2 or document["purchase_count_120m"] != 2:
         raise RuntimeError(f"Late-data counts are incorrect; expected 2/2: {document}")
@@ -272,31 +279,16 @@ def run_late_data_demo(
 
 def _scenario_event(event_id: str, product_id: int, hour: int, minute: int) -> dict:
     event_time = datetime(2031, 1, 1, hour, minute, tzinfo=timezone.utc)
-    epoch_ms = int(event_time.timestamp() * 1000)
-    return {
-        "event_id": event_id,
-        "order_id": epoch_ms + product_id,
-        "user_id": 910001,
-        "product_id": product_id,
-        "add_to_cart_order": 1,
-        "reordered": False,
-        "aisle_id": 1,
-        "department_id": 1,
-        "order_dow": event_time.weekday(),
-        "order_hour_of_day": event_time.hour,
-        "event_time_epoch_ms": epoch_ms,
-        "event_time_iso": event_time.isoformat(),
-        "ingestion_time_epoch_ms": int(time.time() * 1000),
-    }
+    return build_event(event_id, product_id, event_time, user_id=910001)
 
 
 SCENARIOS = {
-    "recovery-first": [
+    "recovery-first": lambda: [
         _scenario_event("recovery-first-a", 5101, 0, 20),
         _scenario_event("recovery-first-b", 5102, 0, 22),
         _scenario_event("recovery-first-advance", 5199, 3, 0),
     ],
-    "recovery-second": [
+    "recovery-second": lambda: [
         _scenario_event("recovery-second-a", 5101, 3, 5),
         _scenario_event("recovery-second-advance", 5199, 6, 0),
     ],
@@ -323,7 +315,7 @@ def main(argv=None) -> int:
         partitions=args.partitions,
         reset=args.reset_topic,
     )
-    sent = produce_json_events(args.bootstrap_servers, args.topic, SCENARIOS[args.scenario])
+    sent = produce_json_events(args.bootstrap_servers, args.topic, SCENARIOS[args.scenario]())
     after = topic_metadata(args.bootstrap_servers, args.topic)
     print(
         json.dumps(

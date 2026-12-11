@@ -23,17 +23,10 @@ images:
   spark_base:
     reference: apache/spark:3.5.5-java17-python3@sha256:96dc2bada923824300e1ece564389258934655ba6f463d6daff8753ff0c639ce
     source: Dockerfile at the locked repository baseline
-  ui_base:
-    reference: python:3.14-slim@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170
-    source: Dockerfile at the locked repository baseline
   api_application_image:
     reference: instacart-module4d-k8s-api:b1
     immutable_digest: unresolved-until-built-and-inspected
     source: Dockerfile k8s-runner target
-  ui_application_image:
-    reference: instacart-module4d-k8s-ui:b1
-    immutable_digest: unresolved-until-built-and-inspected
-    source: Dockerfile ui target
   pipeline_application_image:
     reference: instacart-pipeline-k8s:b3
     immutable_digest: unresolved-until-built-and-inspected
@@ -52,16 +45,12 @@ images:
     source: compose.yaml DataNode release selection
 image_provenance:
   api_application_image: unresolved-until-built-from-a-clean-commit
-  ui_application_image: unresolved-until-built-from-a-clean-commit
 python_dependencies:
   api_manifest: deploy/dashboard/requirements/api.txt (exact declared package pins; transitive closure not confirmed)
-  ui_manifest: deploy/dashboard/requirements/ui.txt (exact declared package pins; transitive closure not confirmed)
   api_python: unresolved (the existing Docker guide documents the 3.10 family; exact image runtime not inspected)
-  ui_python: unresolved (the existing Docker guide documents the 3.14 family; exact image runtime not inspected)
   spark_parent_python: unresolved (exact resolved Spark-stage runtime not inspected)
   resolved_environment_digests:
     api: unresolved-until-built-and-inspected
-    ui: unresolved-until-built-and-inspected
     spark_parent: unresolved-until-built-and-inspected
   spark_parent: requirements.txt plus requirements-dev.txt via the existing spark stage
   source_digest: src.module4.cli.source_digest, preserved by the k8s-runner target
@@ -99,11 +88,11 @@ unresolved:
   - actual host architecture, free CPU, RAM, and disk capacity
   - Calico component image digests for the selected profile
   - exact Kubernetes control-plane image digests selected by Minikube
-  - API and UI application image digests from the actual build
+  - API application image digest from the actual build
   - complete resolved Python environment for the Spark-derived API runner
-  - exact Python runtime versions from the API and UI image builds
+  - exact Python runtime version from the API image build
   - exact Python runtime version from the Spark-derived API parent
-  - resolved dependency environment digests for API, UI, and Spark parent
+  - resolved dependency environment digests for API and Spark parent
   - measured host capacity and measurement time
   - kubectl and Docker Engine versions
   - Kubernetes control-plane and Calico image digests

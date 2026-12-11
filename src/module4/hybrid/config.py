@@ -3,98 +3,121 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import math
+from pathlib import Path
 from typing import Any, Mapping
 
-from pathlib import Path
+from ...common.runtime import (
+    REPOSITORY_ROOT,
+    config_section,
+    finite_number,
+    nonempty_str,
+    positive_int,
+    read_yaml_mapping,
+    unit_float,
+)
 
-from ...common.runtime import config_section, finite_number, read_yaml_mapping
 
 @dataclass(frozen=True, slots=True)
 class HybridRankingConfig:
-    """Validated limits and scoring parameters for deterministic hybrid ranking."""
+    """Validated limits and 3-way weights (alpha=ALS, beta=Graph, gamma=Trend)."""
 
     als_top_n: int = 20
     trend_top_m: int = 20
     output_top_k: int = 20
-    lambda_weight: float = 0.7
     alpha: float = 0.5
-    beta: float = 0.0
-    gamma: float = 0.5
+    beta: float = 0.2
+    gamma: float = 0.3
     epsilon: float = 1e-12
-    algorithm_version: str = "hybrid-v1"
+    algorithm_version: str = "hybrid"
 
     def __post_init__(self) -> None:
-        for name in ("als_top_n", "trend_top_m", "output_top_k"):
-            value = getattr(self, name)
-            if type(value) is not int or value <= 0:
-                raise ValueError(f"{name} must be a positive integer")
-            if value > 20:
+        for name, value in (
+            ("als_top_n", self.als_top_n),
+            ("trend_top_m", self.trend_top_m),
+            ("output_top_k", self.output_top_k),
+        ):
+            parsed = positive_int(value, name)
+            if parsed > 20:
                 raise ValueError(f"{name} must not exceed 20")
 
-        if isinstance(self.lambda_weight, bool) or not isinstance(self.lambda_weight, (int, float)):
-            raise ValueError("lambda_weight must be a finite number between 0 and 1")
-        try:
-            lambda_weight = float(self.lambda_weight)
-        except (OverflowError, ValueError) as exc:
-            raise ValueError("lambda_weight must be a finite number between 0 and 1") from exc
-        if not math.isfinite(lambda_weight) or not 0.0 <= lambda_weight <= 1.0:
-            raise ValueError("lambda_weight must be a finite number between 0 and 1")
+        alpha = unit_float(self.alpha, "alpha")
+        beta = unit_float(self.beta, "beta")
+        gamma = unit_float(self.gamma, "gamma")
+        if abs(alpha + beta + gamma - 1.0) > 1e-9:
+            raise ValueError("alpha, beta, and gamma weights must sum to 1")
 
-        for name, value in (("alpha", self.alpha), ("beta", self.beta), ("gamma", self.gamma)):
-            weight = finite_number(value, name)
-            if not 0.0 <= weight <= 1.0:
-                raise ValueError(f"{name} must be between 0 and 1")
-        if self.beta > 0 and abs(self.alpha + self.beta + self.gamma - 1.0) > 1e-9:
-            raise ValueError("active alpha, beta and gamma weights must sum to 1")
-
-        if isinstance(self.epsilon, bool) or not isinstance(self.epsilon, (int, float)):
-            raise ValueError("epsilon must be finite and strictly positive")
-        try:
-            epsilon = float(self.epsilon)
-        except (OverflowError, ValueError) as exc:
-            raise ValueError("epsilon must be finite and strictly positive") from exc
-        if not math.isfinite(epsilon) or epsilon <= 0.0:
+        epsilon = finite_number(self.epsilon, "epsilon")
+        if epsilon <= 0.0:
             raise ValueError("epsilon must be finite and strictly positive")
 
-        if not isinstance(self.algorithm_version, str) or not self.algorithm_version.strip():
-            raise ValueError("algorithm_version must be a non-empty string")
+        nonempty_str(self.algorithm_version, "algorithm_version")
 
     @classmethod
-    def from_pipeline_config(cls, path: Any = None) -> "HybridRankingConfig":
-        cfg_path = Path(path) if path is not None else Path("config/pipeline.yaml")
-        if path is None and not cfg_path.exists():
-            return cls()
+    def from_pipeline_config(
+        cls,
+        path: Any = None,
+        *,
+        alpha: float | None = None,
+        beta: float | None = None,
+        gamma: float | None = None,
+        output_top_k: int | None = None,
+    ) -> "HybridRankingConfig":
+        cfg_path = Path(path) if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
         hybrid_cfg = config_section(read_yaml_mapping(cfg_path), "models", "hybrid")
-        if set(hybrid_cfg) - {"alpha", "beta", "gamma", "output_top_k", "window_minutes"}:
+        allowed = {"alpha", "beta", "gamma", "output_top_k", "ablation_weights"}
+        if set(hybrid_cfg) - allowed:
             raise ValueError("models.hybrid contains unsupported settings")
         defaults = cls()
-        weights = {}
-        for name, default in (("alpha", defaults.alpha), ("beta", defaults.beta), ("gamma", defaults.gamma)):
-            value = hybrid_cfg.get(name, default)
-            if isinstance(value, bool):
-                raise ValueError(f"models.hybrid.{name} must be a finite number")
-            try:
-                weights[name] = float(value)
-            except (TypeError, ValueError, OverflowError):
-                raise ValueError(f"models.hybrid.{name} must be a finite number") from None
-        count = hybrid_cfg.get("output_top_k", defaults.output_top_k)
-        if isinstance(count, bool) or isinstance(count, float) and not count.is_integer():
-            raise ValueError("models.hybrid.output_top_k must be an integer")
-        try:
-            output_top_k = int(count)
-        except (TypeError, ValueError, OverflowError):
-            raise ValueError("models.hybrid.output_top_k must be an integer") from None
-        return cls(**weights, output_top_k=output_top_k)
+        values = {
+            "alpha": finite_number(
+                alpha if alpha is not None else hybrid_cfg.get("alpha", defaults.alpha),
+                "models.hybrid.alpha",
+            ),
+            "beta": finite_number(
+                beta if beta is not None else hybrid_cfg.get("beta", defaults.beta),
+                "models.hybrid.beta",
+            ),
+            "gamma": finite_number(
+                gamma if gamma is not None else hybrid_cfg.get("gamma", defaults.gamma),
+                "models.hybrid.gamma",
+            ),
+            "output_top_k": positive_int(
+                output_top_k if output_top_k is not None else hybrid_cfg.get("output_top_k", defaults.output_top_k),
+                "models.hybrid.output_top_k",
+            ),
+        }
+        return cls(**values)
+
+
+def load_ablation_weights(path: Any = None) -> tuple[dict[str, Any], ...]:
+    """Load validated hybrid sensitivity weight arms from config/pipeline.yaml."""
+    cfg_path = Path(path) if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
+    hybrid_cfg = config_section(read_yaml_mapping(cfg_path), "models", "hybrid")
+    raw_arms = hybrid_cfg.get("ablation_weights")
+    if not isinstance(raw_arms, list) or not raw_arms:
+        raise ValueError("models.hybrid.ablation_weights must be a non-empty list")
+    arms = []
+    seen_labels: set[str] = set()
+    for idx, entry in enumerate(raw_arms):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"models.hybrid.ablation_weights[{idx}] must be a mapping")
+        label = nonempty_str(entry.get("label"), f"models.hybrid.ablation_weights[{idx}].label")
+        if label in seen_labels:
+            raise ValueError(f"duplicate ablation weight label: {label!r}")
+        seen_labels.add(label)
+        cfg = HybridRankingConfig(
+            alpha=finite_number(entry.get("alpha"), f"{label}.alpha"),
+            beta=finite_number(entry.get("beta"), f"{label}.beta"),
+            gamma=finite_number(entry.get("gamma"), f"{label}.gamma"),
+            output_top_k=positive_int(hybrid_cfg.get("output_top_k", 20), "models.hybrid.output_top_k"),
+        )
+        arms.append({"label": label, "alpha": cfg.alpha, "beta": cfg.beta, "gamma": cfg.gamma})
+    return tuple(arms)
 
 
 @dataclass(frozen=True, slots=True)
 class VerifiedSourceContext:
-    """Readiness assertion supplied by a future source reader.
-
-    The pure ranker requires both Module 4A and 4B snapshots to have been
-    verified. It does not perform readiness or database checks itself.
-    """
+    """Readiness assertion verifying Module 4A (ALS) and 4B (graph) snapshots."""
 
     als_available: bool
     graph_available: bool
@@ -112,21 +135,18 @@ class ALSRecommendation:
 
 @dataclass(frozen=True, slots=True)
 class TrendRecommendation:
-    """One Module 3 row's ranking fields; window/count fields may be carried separately."""
+    """One Module 3 row's ranking and window-count fields."""
 
     product_id: int
     trend_score: float
     trend_rank: int
+    purchase_count_30m: int = 0
+    purchase_count_120m: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class TrendSnapshot:
-    """Explicitly available finalized trend rows or an unavailable snapshot.
-
-    ``available=True`` means the caller has verified a finalized snapshot. An
-    available snapshot may contain zero rows. An unavailable snapshot must not
-    carry rows and can include a diagnostic reason.
-    """
+    """Explicitly available finalized trend rows or an unavailable snapshot."""
 
     available: bool
     rows: tuple[TrendRecommendation | Mapping[str, Any], ...] = ()
@@ -135,12 +155,10 @@ class TrendSnapshot:
     unavailable_reason: str | None = None
 
     def __post_init__(self) -> None:
-        try:
-            object.__setattr__(self, "rows", tuple(self.rows))
-        except TypeError as exc:
-            raise ValueError("trend snapshot rows must be iterable") from exc
         if type(self.available) is not bool:
             raise ValueError("trend snapshot available must be a boolean")
+        if not isinstance(self.rows, tuple):
+            raise ValueError("trend snapshot rows must be an immutable tuple")
         if not self.available and self.rows:
             raise ValueError("unavailable trend snapshot cannot contain rows")
         if self.unavailable_reason is not None and (
@@ -153,7 +171,7 @@ class TrendSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class ProductMetadata:
-    """Verified catalog metadata using Module 4A's product catalog field names."""
+    """Verified catalog metadata from Module 4B graph collection."""
 
     product_id: int
     product_name: str
@@ -162,7 +180,7 @@ class ProductMetadata:
 
 @dataclass(frozen=True, slots=True)
 class Recommendation:
-    """One final hybrid recommendation, before database identity/publication fields."""
+    """One final hybrid recommendation prior to persistence metadata."""
 
     user_id: int
     product_id: int
@@ -185,8 +203,12 @@ class HybridRankingMetadata:
 
     mode: str
     reason: str | None
-    lambda_requested: float
-    lambda_effective: float
+    alpha_requested: float
+    beta_requested: float
+    gamma_requested: float
+    alpha_effective: float
+    beta_effective: float
+    gamma_effective: float
     algorithm_version: str
     candidate_count: int
     recommendation_count: int
@@ -201,7 +223,7 @@ class HybridRankingMetadata:
 
 @dataclass(frozen=True, slots=True)
 class HybridRankingResult:
-    """Ranked recommendations and their diagnostics."""
+    """Deterministic Top-K output and metadata returned by the ranker."""
 
     user_id: int
     recommendations: tuple[Recommendation, ...]

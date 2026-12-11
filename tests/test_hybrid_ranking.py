@@ -61,7 +61,7 @@ def catalog_for(*product_ids):
     return [ProductMetadata(product_id, f"product-{product_id}") for product_id in product_ids]
 
 
-def rank(als, trends, catalog, config=None, user_id=USER_ID, context=VERIFIED_SOURCES):
+def rank(als, trends, catalog, config=None, user_id=USER_ID, context=VERIFIED_SOURCES, pagerank_bounds=None):
     return rank_hybrid_recommendations(
         user_id=user_id,
         als_recommendations=als,
@@ -69,6 +69,7 @@ def rank(als, trends, catalog, config=None, user_id=USER_ID, context=VERIFIED_SO
         product_catalog=catalog,
         source_context=context,
         config=config or HybridRankingConfig(),
+        pagerank_bounds=pagerank_bounds,
     )
 
 
@@ -93,10 +94,13 @@ def test_config_rejects_invalid_candidate_limits(field, value):
         HybridRankingConfig(**{field: value})
 
 
+@pytest.mark.parametrize("field", ["alpha", "beta", "gamma"])
 @pytest.mark.parametrize("value", [-0.1, 1.1, float("nan"), float("inf"), True, "0.7"])
-def test_config_rejects_invalid_lambda(value):
-    with pytest.raises(ValueError, match="lambda_weight"):
-        HybridRankingConfig(lambda_weight=value)
+def test_config_rejects_invalid_weights(field, value):
+    kwargs = {"alpha": 0.5, "beta": 0.2, "gamma": 0.3}
+    kwargs[field] = value
+    with pytest.raises(ValueError, match=field):
+        HybridRankingConfig(**kwargs)
 
 
 @pytest.mark.parametrize("value", [0, -1, float("nan"), float("inf"), True, "1e-12"])
@@ -108,16 +112,16 @@ def test_config_rejects_invalid_epsilon(value):
 def test_config_defaults_and_immutability():
     config = HybridRankingConfig()
     assert (config.als_top_n, config.trend_top_m, config.output_top_k) == (20, 20, 20)
-    assert config.lambda_weight == 0.7
+    assert (config.alpha, config.beta, config.gamma) == (0.5, 0.2, 0.3)
     assert config.epsilon == 1e-12
-    assert config.algorithm_version == "hybrid-v1"
+    assert config.algorithm_version == "hybrid"
     with pytest.raises(FrozenInstanceError):
-        config.lambda_weight = 0.5
+        config.alpha = 0.6
 
 
 @pytest.mark.parametrize("user_id", [0, -1, None, True, 1.0])
 def test_invalid_requested_user_ids_are_rejected(user_id):
-    with pytest.raises(RankingContractError, match="request.user_id"):
+    with pytest.raises(RankingContractError, match="user_id"):
         rank([], TrendSnapshot(available=False), catalog_for(1), user_id=user_id)
 
 
@@ -158,7 +162,7 @@ def test_exact_union_merges_overlap_and_preserves_source_membership():
         als_rows([(1, 9.0), (2, 4.0)]),
         available_trends([(2, 1.0), (3, 0.5)]),
         catalog_for(1, 2, 3),
-        HybridRankingConfig(lambda_weight=0.5),
+        HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
     )
     rows = by_product(result)
     assert set(rows) == {1, 2, 3}
@@ -180,32 +184,34 @@ def test_als_only_when_trend_snapshot_is_unavailable():
     assert [row.product_id for row in result.recommendations] == [1, 2]
     assert result.metadata.mode == "als_fallback_trend_unavailable"
     assert result.metadata.reason == "snapshot_not_ready"
-    assert result.metadata.lambda_effective == 1.0
+    assert result.metadata.alpha_effective == 1.0
+    assert result.metadata.gamma_effective == 0.0
 
 
-def test_unavailable_trend_fallback_overrides_requested_zero_lambda():
+def test_unavailable_trend_fallback_overrides_requested_zero_als_weight():
     result = rank(
         als_rows([(1, 2.0), (2, 1.0)]),
         TrendSnapshot(available=False),
         catalog_for(1, 2),
-        HybridRankingConfig(lambda_weight=0.0),
+        HybridRankingConfig(alpha=0.0, beta=0.0, gamma=1.0),
     )
     assert [row.product_id for row in result.recommendations] == [1, 2]
     assert result.metadata.mode == "als_fallback_trend_unavailable"
-    assert result.metadata.lambda_requested == 0.0
-    assert result.metadata.lambda_effective == 1.0
+    assert result.metadata.alpha_requested == 0.0
+    assert result.metadata.alpha_effective == 1.0
 
 
-def test_trend_only_for_lambda_zero_even_when_user_is_warm():
+def test_trend_only_for_gamma_one_even_when_user_is_warm():
     result = rank(
         als_rows([(1, 2.0)]),
         available_trends([(2, 0.5), (3, 0.25)]),
         catalog_for(1, 2, 3),
-        HybridRankingConfig(lambda_weight=0.0),
+        HybridRankingConfig(alpha=0.0, beta=0.0, gamma=1.0),
     )
     assert [row.product_id for row in result.recommendations] == [2, 3]
-    assert result.metadata.mode == "lambda_0_trend_only"
-    assert result.metadata.lambda_effective == 0.0
+    assert result.metadata.mode == "trend_only"
+    assert result.metadata.alpha_effective == 0.0
+    assert result.metadata.gamma_effective == 1.0
 
 
 def test_warm_user_uses_hybrid_formula():
@@ -213,7 +219,7 @@ def test_warm_user_uses_hybrid_formula():
         als_rows([(1, 3.0), (2, 1.0)]),
         available_trends([(2, 0.5), (3, 0.25)]),
         catalog_for(1, 2, 3),
-        HybridRankingConfig(lambda_weight=0.5),
+        HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
     )
     rows = by_product(result)
     assert result.metadata.mode == "hybrid"
@@ -228,18 +234,19 @@ def test_warm_user_uses_hybrid_formula():
         assert rows[product_id].final_score == pytest.approx(expected_score, abs=1e-15)
 
 
-def test_cold_user_uses_valid_trend_source_with_effective_zero():
+def test_cold_user_uses_valid_trend_source_with_effective_zero_als():
     result = rank(
         [],
         available_trends([(2, 0.8), (3, 0.4)]),
         catalog_for(2, 3),
-        HybridRankingConfig(lambda_weight=0.9),
+        HybridRankingConfig(alpha=0.6, beta=0.3, gamma=0.1),
     )
     assert [row.product_id for row in result.recommendations] == [2, 3]
     assert result.metadata.mode == "cold_user_trend_only"
     assert result.metadata.reason == "user_has_no_als_recommendations"
-    assert result.metadata.lambda_requested == 0.9
-    assert result.metadata.lambda_effective == 0.0
+    assert result.metadata.alpha_requested == 0.6
+    assert result.metadata.alpha_effective == 0.0
+    assert result.metadata.gamma_effective == 1.0
     assert all(row.als_score is None and not row.from_als for row in result.recommendations)
 
 
@@ -258,20 +265,21 @@ def test_available_empty_trend_snapshot_has_distinct_empty_reason():
     assert result.metadata.reason == "trend_snapshot_empty"
 
 
-@pytest.mark.parametrize("lambda_weight", [0.0, 0.5, 0.7, 0.9, 1.0])
-def test_lambda_values_are_reported_and_applied(lambda_weight):
-    config = HybridRankingConfig(lambda_weight=lambda_weight)
+@pytest.mark.parametrize("alpha_weight", [0.0, 0.5, 0.7, 0.9, 1.0])
+def test_weight_profiles_are_reported_and_applied(alpha_weight):
+    gamma_weight = round(1.0 - alpha_weight, 10)
+    config = HybridRankingConfig(alpha=alpha_weight, beta=0.0, gamma=gamma_weight)
     result = rank(
         als_rows([(1, 3.0), (2, 2.0)]),
         available_trends([(2, 1.0), (3, 0.5)]),
         catalog_for(1, 2, 3),
         config,
     )
-    assert result.metadata.lambda_requested == lambda_weight
-    assert result.metadata.lambda_effective == lambda_weight
-    if lambda_weight == 0.0:
+    assert result.metadata.alpha_requested == alpha_weight
+    assert result.metadata.alpha_effective == alpha_weight
+    if alpha_weight == 0.0:
         assert {row.product_id for row in result.recommendations} == {2, 3}
-    elif lambda_weight == 1.0:
+    elif alpha_weight == 1.0:
         assert {row.product_id for row in result.recommendations} == {1, 2}
     else:
         assert {row.product_id for row in result.recommendations} == {1, 2, 3}
@@ -331,7 +339,7 @@ def test_trend_maximum_is_calculated_before_catalog_exclusion():
         als_rows([(1, 1.0)]),
         available_trends([(99, 1.0), (2, 0.5)]),
         catalog_for(1, 2),
-        HybridRankingConfig(lambda_weight=0.5),
+        HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
     )
     rows = by_product(result)
     assert rows[2].normalized_trend_score == pytest.approx(0.5 / (1.0 + 1e-12))
@@ -424,11 +432,30 @@ def test_real_zero_als_score_is_distinct_from_missing_als_membership():
         als_rows([(1, 0.0)]),
         available_trends([(2, 1.0)]),
         catalog_for(1, 2),
-        HybridRankingConfig(lambda_weight=0.5),
+        HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5),
     )
     rows = by_product(result)
     assert rows[1].als_score == 0.0 and rows[1].from_als is True
     assert rows[2].als_score is None and rows[2].from_als is False
+
+
+def test_three_way_hybrid_uses_global_pagerank_bounds():
+    catalog = [
+        ProductMetadata(1, "Product 1", pagerank=0.1),
+        ProductMetadata(2, "Product 2", pagerank=0.9),
+    ]
+    config = HybridRankingConfig(alpha=0.5, beta=0.2, gamma=0.3)
+    result = rank(
+        als_rows([(1, 1.0), (2, 1.0)]),
+        available_trends([(1, 1.0), (2, 1.0)]),
+        catalog,
+        config,
+        pagerank_bounds=(0.1, 1.7),
+    )
+    rows = by_product(result)
+    assert result.metadata.mode == "hybrid"
+    assert rows[1].normalized_pagerank_score == pytest.approx(0.0, abs=1e-12)
+    assert rows[2].normalized_pagerank_score == pytest.approx((0.9 - 0.1) / (1.7 - 0.1 + 1e-12), abs=1e-12)
 
 
 def test_stable_tie_break_uses_ascending_product_id():
@@ -478,7 +505,7 @@ def test_identical_inputs_produce_identical_results():
 def test_independent_responsiveness_oracle_changes_trend_driven_order():
     als = als_rows([(1, 3.0), (2, 2.0), (3, 1.0)])
     unchanged_als = list(als)
-    config = HybridRankingConfig(lambda_weight=0.5)
+    config = HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5)
 
     baseline = rank(
         als,

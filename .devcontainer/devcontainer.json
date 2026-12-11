@@ -1,0 +1,33 @@
+{
+  "name": "Instacart Big-Data Stack (Compose + Minikube)",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11-bookworm",
+  "hostRequirements": {
+    "cpus": 4,
+    "memory": "16gb"
+  },
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {
+      "version": "latest",
+      "dockerDashComposeVersion": "v2"
+    },
+    "ghcr.io/devcontainers/features/kubectl-helm-minikube:1": {
+      "version": "latest",
+      "helm": "none",
+      "minikube": "latest"
+    }
+  },
+  "forwardPorts": [18000, 8080, 9870],
+  "portsAttributes": {
+    "18000": {
+      "label": "Control Room UI & API",
+      "onAutoForward": "openPreview"
+    },
+    "8080": {
+      "label": "Spark Master UI"
+    },
+    "9870": {
+      "label": "HDFS NameNode UI"
+    }
+  },
+  "postCreateCommand": "pip install --no-cache-dir -r requirements.txt -r deploy/dashboard/requirements/api.txt && pip install --no-cache-dir ruff pytest"
+}

@@ -8,13 +8,11 @@ and reads only new records.
 
 from __future__ import annotations
 
-from __future__ import annotations
 from collections.abc import Sequence
-import os
 from pathlib import Path
 import re
-import shlex
 import subprocess
+import sys
 import argparse
 from datetime import datetime, timezone
 import json
@@ -68,52 +66,13 @@ def artifact_path(output: str) -> Path:
 
 
 def ensure_output(path: Path) -> None:
-    """Create an output directory the container is also able to write to."""
-    try:
-        path.mkdir(parents=True, exist_ok=True)
-        return
-    except PermissionError:
-        pass
-    container_path = Path("/workspace") / path.relative_to(ROOT)
-    command = (
-        f"mkdir -p {shlex.quote(str(container_path))} && "
-        f"chown {os.getuid()}:{os.getgid()} {shlex.quote(str(container_path))}"
-    )
-    run_command(
-        [
-            "docker", "compose", "--profile", "tools", "run", "--rm", "--no-deps",
-            "--entrypoint", "sh", "module3", "-c", command,
-        ]
-    )
+    """Create an output directory for a smoke run."""
+    path.mkdir(parents=True, exist_ok=True)
 
 
 def archive_checkpoint(checkpoint: Path, archived: Path) -> None:
     """Move a checkpoint aside so a new run can create its own."""
-    try:
-        checkpoint.rename(archived)
-        return
-    except PermissionError:
-        pass
-    checkpoint_container = Path("/workspace") / checkpoint.relative_to(ROOT)
-    archived_container = Path("/workspace") / archived.relative_to(ROOT)
-    command = (
-        f"mv {shlex.quote(str(checkpoint_container))} {shlex.quote(str(archived_container))} && "
-        f"chown -R {os.getuid()}:{os.getgid()} {shlex.quote(str(archived_container.parent))}"
-    )
-    run_command(
-        [
-            "docker", "compose", "--profile", "tools", "run", "--rm", "--no-deps",
-            "--entrypoint", "sh", "module3", "-c", command,
-        ]
-    )
-
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
-
-
-
+    checkpoint.rename(archived)
 
 
 def run_live(args: argparse.Namespace) -> int:
@@ -318,12 +277,6 @@ with MongoClient('mongodb://mongodb:27017/instacart') as client:
     return 0
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-
-
-
 def _progress(path: Path) -> list[dict]:
     with path.open(encoding="utf-8") as stream:
         return [json.loads(line) for line in stream if line.strip()]
@@ -377,7 +330,7 @@ def run_recovery(args: argparse.Namespace) -> int:
     )
     first_run = run_command(
         [
-            "python3",
+            sys.executable,
             "scripts/module3.py",
             "run",
             "--topic",
@@ -401,7 +354,7 @@ def run_recovery(args: argparse.Namespace) -> int:
     )
     second_run = run_command(
         [
-            "python3",
+            sys.executable,
             "scripts/module3.py",
             "run",
             "--topic",
@@ -435,7 +388,7 @@ def run_recovery(args: argparse.Namespace) -> int:
         raise RuntimeError(f"Unexpected recovery inputs: first={first_input}, second={second_input}")
     if first_query_id != second_query_id:
         raise RuntimeError(f"Checkpoint query id changed: {first_query_id} != {second_query_id}")
-    if min(second_batches) <= min(first_batches):
+    if min(second_batches) <= max(first_batches):
         raise RuntimeError(f"Batch numbering did not resume: {first_batches} -> {second_batches}")
 
     mongo_code = """

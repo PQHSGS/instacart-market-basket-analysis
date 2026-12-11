@@ -16,19 +16,21 @@ from pymongo.errors import OperationFailure
 from pymongo.monitoring import CommandListener
 from pymongo.uri_parser import parse_uri
 import pytest
-from pyspark.sql import SparkSession
 
-from src.module3.config import Config as Module3Config
-from src.module3.trend_bundle import build_document, write_trend_bundles
-from src.module4.config import Config as Module4Config
-from src.module4.sink_mongo import update_pair_readiness
-from src.module4.hybrid import publish_hybrid_recommendations, read_verified_trend_snapshot
-from src.module4.hybrid.data import READINESS_COLLECTION
-from src.module4.hybrid.trend_reader import TrendSnapshotIntegrityError
-from src.module4.dashboard.api import create_app
-from src.module4.dashboard.config import ApiConfig
-from src.module4.dashboard import readers
-from tests.dashboard_helpers import (
+pyspark = pytest.importorskip("pyspark")
+from pyspark.sql import SparkSession  # noqa: E402
+
+from src.module3.config import Config as Module3Config  # noqa: E402
+from src.module3.trend_bundle import build_document, write_trend_bundles  # noqa: E402
+from src.module4.config import Config as Module4Config  # noqa: E402
+from src.module4.sink_mongo import update_pair_readiness  # noqa: E402
+from src.module4.hybrid import publish_hybrid_recommendations, read_verified_trend_snapshot  # noqa: E402
+from src.module4.hybrid.data import READINESS_COLLECTION  # noqa: E402
+from src.module4.hybrid.trend_reader import TrendSnapshotIntegrityError  # noqa: E402
+from src.module4.dashboard.api import create_app  # noqa: E402
+from src.module4.dashboard.config import ApiConfig  # noqa: E402
+from src.module4.dashboard import readers  # noqa: E402
+from tests.dashboard_helpers import (  # noqa: E402
     BASE_TIME,
     GRAPH_VERSION,
     MODEL_VERSION,

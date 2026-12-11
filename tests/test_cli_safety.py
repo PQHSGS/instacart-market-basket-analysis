@@ -1,6 +1,7 @@
 """Offline CLI help, credential boundaries, and failure reporting contracts."""
 
 import builtins
+from contextlib import nullcontext
 import importlib
 import json
 from pathlib import Path
@@ -13,13 +14,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
+pytest.importorskip("pyspark")
+
 from scripts import compose_runner
+from src.common import runtime
 from src.common.runtime import redact_arguments, redact_sensitive_text, redact_uri, save_redacted_json
 from src.module2 import cli as module2
 from src.module3 import cli as module3
 from src.module3 import kafka_utils
 from src.module4 import cli as module4
 from src.module4 import tuning
+from src.module4.als import ALSParams
 from src.module4.sink_mongo import update_pair_readiness
 
 
@@ -150,8 +155,8 @@ def test_structured_evidence_redaction_preserves_values_and_does_not_mutate_inpu
 
 
 def install_module3(monkeypatch):
-    monkeypatch.setattr(module3, "git_revision", lambda *_: {"commit": "fixture", "dirty": False})
-    monkeypatch.setattr(module3, "code_digest", lambda: "fixture-digest")
+    monkeypatch.setattr(runtime, "git_revision", lambda *_: {"commit": "fixture", "dirty": False})
+    monkeypatch.setattr(runtime, "code_digest", lambda: "fixture-digest")
     monkeypatch.setattr(module3, "validate_kafka", lambda _: {"ok": True})
     monkeypatch.setattr(module3, "validate_mongo", lambda _: {"ok": True})
 
@@ -193,7 +198,7 @@ def test_mongo_validation_error_is_safe_and_client_is_closed(monkeypatch):
 
 
 def install_module4(monkeypatch):
-    monkeypatch.setattr(module4, "revision", lambda: {"commit": "fixture", "dirty": False})
+    monkeypatch.setattr(runtime, "git_revision", lambda *_args, **_kwargs: {"commit": "fixture", "dirty": False})
     monkeypatch.setattr(module4, "source_digest", lambda: "fixture-digest")
     monkeypatch.setattr(module4, "_runtime_metadata", lambda _: {})
     monkeypatch.setattr(module4, "read_inputs", lambda *_: {})
@@ -210,7 +215,7 @@ def test_module4_artifacts_redact_config_command_and_errors(tmp_path, monkeypatc
 
     def session(config, eventlog):
         configs.append(config)
-        assert_safe((eventlog.parent / "manifest.json").read_text())
+        assert_safe((eventlog.parent / "summary.json").read_text())
         if failure:
             raise RuntimeError(ERROR)
         return spark
@@ -267,15 +272,17 @@ def test_module4_malformed_uri_redaction_does_not_raise():
 @pytest.mark.parametrize("phase", ["pilot", "full", "baseline"])
 def test_als_tuning_failure_evidence_is_sanitized(tmp_path, monkeypatch, phase):
     frame = MagicMock()
-    for method in ("persist", "cache", "select", "distinct", "join"):
+    for method in ("persist", "cache", "select", "distinct", "join", "where"):
         getattr(frame, method).return_value = frame
     frame.count.return_value = 1
     monkeypatch.setattr(tuning, "build_prior_interactions", lambda _: frame)
     monkeypatch.setattr(tuning, "_sample_users", lambda *_: frame)
+    monkeypatch.setattr(tuning, "_training_frame", lambda *_: frame)
+    monkeypatch.setattr(tuning, "popularity_products", lambda *_: frame)
     monkeypatch.setattr(tuning, "global_popularity", lambda *_: frame)
     monkeypatch.setattr(tuning, "personal_frequency", lambda *_: frame)
     monkeypatch.setattr(tuning, "_metric_summary", lambda *_: {})
-    monkeypatch.setattr(tuning, "_trial_grid", lambda _: [module4.ALSParams()])
+    monkeypatch.setattr(tuning, "_trial_grid", lambda _: [ALSParams()])
     monkeypatch.setattr(tuning, "recommend_top_k", lambda *_: frame)
     model = MagicMock()
     model.userFactors.count.return_value = model.itemFactors.count.return_value = 1
@@ -323,28 +330,6 @@ def test_module3_primary_and_cleanup_errors_are_reported_safely(tmp_path, monkey
     assert "cleanup_errors" in report
     captured = capsys.readouterr()
     assert_safe(json.dumps(report) + captured.out + captured.err)
-    spark.stop.assert_called_once()
-
-
-@pytest.mark.parametrize("failure", ["read", "stop"])
-def test_user_feature_inspection_failure_is_safe(tmp_path, monkeypatch, capsys, failure):
-    install_module4(monkeypatch)
-    spark = MagicMock()
-    monkeypatch.setattr(module4, "session", lambda *_: spark)
-    if failure == "read":
-        monkeypatch.setattr(module4, "read_user_features", MagicMock(side_effect=RuntimeError(ERROR)))
-    else:
-        spark.stop.side_effect = RuntimeError(ERROR)
-        monkeypatch.setattr(module4, "read_user_features", lambda *_: {
-            "status": "available", "scope": "prior_only", "source": "fixture", "user_id": 1, "features": {},
-        })
-    assert module4.main(["user-features", "--user-id", "1", "--output", str(tmp_path), "--run-id", "fixture"]) == 1
-    captured = capsys.readouterr()
-    assert_safe(captured.out + captured.err)
-    assert "connection refused" in captured.out + captured.err
-    report = (tmp_path / "user-features" / "fixture" / "user_features.json").read_text()
-    assert json.loads(report)["status"] == "failed"
-    assert_safe(report)
     spark.stop.assert_called_once()
 
 
@@ -399,6 +384,7 @@ def test_module2_revision_fallback_and_failure_cleanup(tmp_path, monkeypatch, ca
 def test_stream_sink_callback_sanitizes_errors_before_spark_can_log_them(tmp_path, monkeypatch):
     from src.module3 import stream
 
+    config = module3.Config()
     writer = MagicMock()
     for method in ("outputMode", "option", "foreachBatch", "queryName", "trigger"):
         getattr(writer, method).return_value = writer
@@ -411,16 +397,21 @@ def test_stream_sink_callback_sanitizes_errors_before_spark_can_log_them(tmp_pat
     monkeypatch.setattr(stream, "from_kafka", lambda *_: None)
     monkeypatch.setattr(stream, "build_window_counts", lambda *_: SimpleNamespace(writeStream=writer))
     monkeypatch.setattr(stream, "ensure_checkpoint", lambda *_, **__: "file:///fixture/checkpoint")
+    collection = MagicMock()
+    collection.index_information.return_value = {}
+    client = {config.mongo_database: {config.mongo_collection: collection}}
+    monkeypatch.setattr(stream, "mongo_client", lambda _: nullcontext(client))
     monkeypatch.setattr(stream, "_foreach_batch", MagicMock(side_effect=RuntimeError(ERROR)))
     with pytest.raises(RuntimeError) as raised:
-        stream.run_stream(object(), module3.Config(), tmp_path, "fixture")
+        stream.run_stream(object(), config, tmp_path, "fixture")
     formatted = "".join(traceback.format_exception(raised.type, raised.value, raised.tb))
     assert_safe(formatted)
     assert "connection refused" in formatted
 
 
-def test_module4_log_output_uses_shared_redaction(capsys):
-    module4._log(ERROR)
-    captured = capsys.readouterr()
-    assert "connection refused" in captured.out
-    assert_safe(captured.out + captured.err)
+def test_module4_log_output_uses_shared_redaction():
+    safe_error = module4.safe_error_text(RuntimeError(ERROR))
+    safe_text = module4.redact_sensitive_text(ERROR)
+    assert "connection refused" in safe_error
+    assert "connection refused" in safe_text
+    assert_safe(safe_error + "\n" + safe_text)

@@ -1,5 +1,6 @@
 """No-service coverage of Spark progress pairing and the telemetry API contract."""
 
+from contextlib import nullcontext
 import importlib.util
 import json
 from pathlib import Path
@@ -23,9 +24,8 @@ from src.module3.metrics import (
 from src.module3.progress_log import CompletedBatchPublisher, progress_logger
 from src.module4.dashboard.api import create_app
 from src.module4.dashboard.config import ApiConfig
-from src.module4.dashboard.readers import InvalidSnapshot
-from src.module4.dashboard.readers import read_streaming_metrics
-from src.module4.dashboard.ui.api_client import _validate_response
+from src.module4.dashboard.readers import InvalidSnapshot, read_streaming_metrics
+from src.module4.dashboard.schemas import StreamingMetricsResponse
 
 
 def snapshot():
@@ -294,7 +294,7 @@ def _load_production_stream_module(monkeypatch):
     """Load run_stream while replacing only its Spark-dependent imports."""
     replacements = {
         "src.module3.parse": {"from_kafka": lambda *_args: None},
-        "src.module3.sink_mongo": {"write_mongo": lambda *_args: {}},
+        "src.module3.sink_mongo": {"ensure_indexes": lambda *_args: None, "write_mongo": lambda *_args: {}},
         "src.module3.trending": {
             "build_window_counts": lambda *_args: None,
             "rank_trending_batch": lambda *_args: None,
@@ -419,11 +419,19 @@ def run_production_stream_during_shutdown(
         topic="test-events",
         mongo_top_k_per_window=20,
         ttl_seconds=0,
+        mongodb_uri="mongodb://fake",
+        mongo_database="test",
+        mongo_collection="realtime_trending",
     )
     stream.from_kafka = lambda *_args: None
     stream.build_window_counts = lambda *_args: counts
     stream.ensure_checkpoint = lambda *_args, **_kwargs: "file:///tmp/test-checkpoint"
-    stream._foreach_batch = lambda _df, batch_id, _config, _sink_log: {
+    stream.mongo_client = lambda *_args, **_kwargs: nullcontext(
+        {"test": {"realtime_trending": object(), "realtime_trending_windows": object()}}
+    )
+    stream.ensure_sink_indexes = lambda *_args: None
+    stream.ensure_bundle_indexes = lambda *_args: None
+    stream._foreach_batch = lambda _df, batch_id, _config, _sink_log, **_kwargs: {
         "batch_id": batch_id,
         "ingestion_to_output_latency": dict(unavailable_latency),
     }
@@ -603,6 +611,9 @@ def test_publication_is_one_namespace_upsert_with_bounded_client(monkeypatch):
         def __exit__(self, *args):
             pass
 
+        def close(self):
+            pass
+
         def __getitem__(self, key):
             return self
 
@@ -726,7 +737,7 @@ def test_bson_round_trip_reaches_fastapi_and_existing_ui_validator():
         "mean": 3_000_000_001,
         "maximum": 3_000_000_002,
     }
-    assert _validate_response("streaming_metrics", body) == body
+    assert StreamingMetricsResponse.model_validate(body).model_dump(mode="json") == body
 
 
 @pytest.mark.parametrize("change", [
@@ -782,7 +793,7 @@ def test_valid_unavailable_zero_round_trips_through_reader_api_and_ui(sample_cou
         response = client.get("/api/v1/streaming/metrics", params={"source_namespace": "test/replay"})
     assert response.status_code == 200
     assert type(response.json()["metrics"]["ingestion_to_output_latency"]["sample_count"]) is int
-    assert _validate_response("streaming_metrics", response.json()) == response.json()
+    assert StreamingMetricsResponse.model_validate(response.json()).model_dump(mode="json") == response.json()
 
 
 @pytest.mark.parametrize(
@@ -842,15 +853,6 @@ def test_invalid_unavailable_latency_fails_bson_reader_api_and_ui(malformation):
     assert "private" not in response.text.lower()
     assert "mongodb://" not in response.text.lower()
 
-    ui_response = {
-        "available": True,
-        "source_namespace": "test/replay",
-        "metrics": malformed_metrics,
-        "observed_at": document["captured_at"],
-    }
-    with pytest.raises((TypeError, ValueError, OverflowError)):
-        _validate_response("streaming_metrics", ui_response)
-
 
 @pytest.mark.parametrize("document,status", [(None, 200), (snapshot(), 200), ({"invalid": True}, 502)])
 def test_read_api_is_allowlisted_bounded_and_client_validated(document, status):
@@ -862,7 +864,7 @@ def test_read_api_is_allowlisted_bounded_and_client_validated(document, status):
         response = client.get("/api/v1/streaming/metrics", params={"source_namespace": "test/replay"})
         assert response.status_code == status
         if status == 200:
-            _validate_response("streaming_metrics", response.json())
+            StreamingMetricsResponse.model_validate(response.json())
         assert database.queries[0][0] == {"_id": "test/replay"}
         assert 0 < database.queries[0][2]["max_time_ms"] <= 5000
 
@@ -873,3 +875,127 @@ def test_database_failure_is_sanitized():
         response = client.get("/api/v1/streaming/metrics", params={"source_namespace": "test/replay"})
     assert response.status_code == 503
     assert "private detail" not in response.text
+
+
+def test_spark_state_operators_dedup_and_watermark_telemetry_survives_bson():
+    doc = build_snapshot(
+        {
+            "id": "query-chaos",
+            "batchId": 4,
+            "numInputRows": 660,
+            "inputRowsPerSecond": 132.0,
+            "processedRowsPerSecond": 240.0,
+            "durationMs": {"triggerExecution": 2750, "addBatch": 2400},
+            "eventTime": {"watermark": "2026-12-08T05:00:00.000Z"},
+            "observedMetrics": {"record_quality": {"input_records": 660, "valid_records": 658, "invalid_records": 2}},
+            "stateOperators": [
+                {"numRowsTotal": 1400, "numRowsRemoved": 320, "numRowsDroppedByWatermark": 115, "memoryUsedBytes": 2048000, "customMetrics": {}},
+                {"numRowsTotal": 600, "numRowsRemoved": 0, "numRowsDroppedByWatermark": 5, "memoryUsedBytes": 512000, "customMetrics": {"numDroppedDuplicateRows": 60}},
+            ],
+            "sources": [{"endOffset": {"instacart-purchase-events": {"0": 400, "1": 380}}}],
+        },
+        {
+            "batch_id": 4,
+            "finalized_rows": 20,
+            "bundles_created": 1,
+            "ingestion_to_output_latency": summarize_ingestion_to_output(
+                {"count": 20, "sum": 20 * 1_792_348_795_000, "min": 1_792_348_790_000, "max": 1_792_348_799_000},
+                1_792_348_800_000,
+            ),
+        },
+        source_namespace="test/replay",
+        source_scope="live",
+        run_id="run-chaos",
+    )
+    wire = BSONDatabase(doc)
+    res = read_streaming_metrics(wire, "test/replay", max_time_ms=5000)
+    m = res["metrics"]
+    assert m["dedup_dropped_rows"] == 60
+    assert m["watermark_dropped_rows"] == 120
+    assert m["invalid_records"] == 2
+    assert m["valid_records"] == 658
+    assert m["state_rows_total"] == 1400
+    assert m["trigger_execution_ms"] == 2750
+    assert m["event_time_watermark"] == "2026-12-08T05:00:00.000Z"
+    assert m["kafka_end_offsets"] == {"instacart-purchase-events": {"0": 400, "1": 380}}
+
+
+def test_dlq_routing_classifies_poison_and_forwards_bounded_samples(monkeypatch):
+    import sys
+    import types
+    from types import SimpleNamespace
+    from src.module3.dlq import classify_event_payload, extract_kafka_offset_ranges, route_poison_to_dlq
+
+    assert classify_event_payload(b'{"event_id":"e1","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":1,"event_time_iso":"2026-12-09T00:00:00"}')[0] is True
+    assert classify_event_payload(b'{"event_id":"e2","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":1,"event_time_iso":"2026-12-09T00:00:00"}')[1] == "invalid_product_id"
+    assert classify_event_payload(b"not-json")[1] == "invalid_json"
+
+    starts, ends = extract_kafka_offset_ranges(
+        {"sources": [{"startOffset": {"t": {"0": 10}}, "endOffset": {"t": {"0": 12}}}]},
+        "t",
+    )
+    assert starts == {"0": 10} and ends == {"0": 12}
+
+    sent = []
+
+    class FakeTP:
+        def __init__(self, topic, partition):
+            self.topic = topic
+            self.partition = partition
+
+    class FakeConsumer:
+        def __init__(self, **kwargs):
+            pass
+
+        def assign(self, tps):
+            self.tps = tps
+
+        def seek(self, tp, off):
+            self.off = off
+
+        def __iter__(self):
+            return iter([
+                SimpleNamespace(partition=0, offset=10, value=b'{"event_id":"ok","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":0,"event_time_iso":"2026-12-09T00:00:00"}'),
+                SimpleNamespace(partition=0, offset=11, value=b'{"event_id":"bad","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":0,"event_time_iso":"2026-12-09T00:00:00"}'),
+            ])
+
+        def close(self):
+            pass
+
+    class FakeProducer:
+        def __init__(self, **kwargs):
+            pass
+
+        def send(self, topic, value=None):
+            sent.append((topic, value))
+
+        def flush(self, timeout=None):
+            pass
+
+        def close(self):
+            pass
+
+    fake_kafka = types.ModuleType("kafka")
+    fake_kafka.KafkaConsumer = FakeConsumer
+    fake_kafka.KafkaProducer = FakeProducer
+    fake_kafka.TopicPartition = FakeTP
+    monkeypatch.setitem(sys.modules, "kafka", fake_kafka)
+
+    count, samples = route_poison_to_dlq("kafka:9092", "t", "instacart.events.dlq", starts, ends)
+    assert count == 1
+    assert len(sent) == 1 and sent[0][0] == "instacart.events.dlq"
+    assert samples[0]["reason"] == "invalid_product_id"
+    assert samples[0]["offset"] == 11
+
+    dlq_doc = build_snapshot(
+        {"id": "query-dlq", "batchId": 5, "numInputRows": 2, "inputRowsPerSecond": 1.0, "processedRowsPerSecond": 2.0,
+         "observedMetrics": {"record_quality": {"valid_records": 1, "invalid_records": 1}}},
+        {"batch_id": 5, "finalized_rows": 0, "bundles_created": 0,
+         "ingestion_to_output_latency": {"status": "unavailable", "reason": "no_valid_ingestion_timestamps_in_finalized_output", "sample_count": 0}},
+        source_namespace="test/replay", source_scope="live", run_id="run-dlq",
+        dlq_events=1, dlq_recent_samples=samples,
+    )
+    wire = BSONDatabase(dlq_doc)
+    read_back = read_streaming_metrics(wire, "test/replay", max_time_ms=5000)["metrics"]
+    assert read_back["session_totals"]["dlq_events"] == 1
+    assert read_back["dlq_recent_samples"][0]["topic"] == "instacart.events.dlq"

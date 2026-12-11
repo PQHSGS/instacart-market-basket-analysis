@@ -20,12 +20,9 @@ from src.module4.dashboard.readers import (
     TREND_SELECTION_INDEX_NAME,
     TrendSnapshotIndexUnavailable,
     TrendSnapshotQueryError,
-    ALSModelNotFound,
-    ALSSnapshotChanged,
-    InvalidALSSnapshot,
-    read_als_snapshot,
     read_hybrid_snapshot,
     read_trend_snapshot,
+    serve_live_hybrid_inspector,
 )
 from tests.dashboard_helpers import BASE_TIME, NAMESPACE, make_snapshot
 
@@ -139,19 +136,27 @@ class Collection:
                 and as_utc(row["window_end"]) <= cutoff_utc
             ]
         else:
-            def matches(row):
-                for key, value in query.items():
-                    if isinstance(value, dict) and "$in" in value:
-                        if row.get(key) not in value["$in"]:
-                            return False
-                    elif row.get(key) != value:
-                        return False
-                return True
-
-            rows = [deepcopy(row) for row in self.documents if matches(row)]
+            rows = [deepcopy(row) for row in self.documents if self._matches(row, query)]
         cursor = Cursor(rows)
         self.cursors.append(cursor)
         return cursor
+
+    @staticmethod
+    def _matches(row, query):
+        for key, value in query.items():
+            if isinstance(value, dict):
+                if "$in" in value and row.get(key) not in value["$in"]:
+                    return False
+                if "$ne" in value and row.get(key) == value["$ne"]:
+                    return False
+            elif row.get(key) != value:
+                return False
+        return True
+
+    def count_documents(self, query, **kwargs):
+        if self.fail_find:
+            raise OSError("mongodb://private-user:secret@private-host")
+        return sum(1 for row in self.documents if self._matches(row, query))
 
     def __getattr__(self, name):
         if name in {"insert_one", "insert_many", "update_one", "replace_one", "delete_one", "delete_many", "drop", "rename", "create_index"}:
@@ -188,6 +193,8 @@ class ALSDatabase:
             "module4_snapshot_readiness": Collection([pointer] if pointer else (), "module4_snapshot_readiness"),
             "user_recommendations": Collection(recommendations, "user_recommendations"),
             "product_graph_metrics": Collection(products, "product_graph_metrics"),
+            "batch_product_metrics": Collection((), "batch_product_metrics"),
+            "realtime_trending_windows": Collection((), "realtime_trending_windows"),
         }
         self.collections["module4_snapshot_readiness"].find_one_hook = on_readiness
 
@@ -207,56 +214,6 @@ def _als_products():
         {"product_id": 501, "product_name": "Banana", "graph_version": "graph-v42", "run_id": "run-42"},
         {"product_id": 502, "product_name": "Apple", "graph_version": "graph-v42", "run_id": "run-42"},
     ]
-
-
-def test_als_reader_selects_active_version_and_returns_ranked_rows_read_only():
-    database = ALSDatabase(recommendations=_als_rows(), products=_als_products())
-
-    result = read_als_snapshot(database, 71, model_version="als-v42", limit=1)
-
-    assert result["status"] == "available"
-    assert result["model_version"] == "als-v42"
-    assert result["has_more"] is True
-    assert result["recommendations"] == [
-        {"product_id": 501, "product_name": "Banana", "als_rank": 1, "als_score": 0.95}
-    ]
-    rows_collection = database.collections["user_recommendations"]
-    assert rows_collection.find_calls[0][0] == {
-        "model_version": "als-v42", "run_id": "run-42", "user_id": 71
-    }
-    assert rows_collection.cursors[0].hint_value == "uq_model_user_rank"
-    assert rows_collection.cursors[0].limit_value == 21
-    assert not any(collection.write_calls for collection in database.collections.values())
-
-
-def test_als_reader_distinguishes_empty_user_result_and_unavailable_model():
-    database = ALSDatabase(recommendations=(), products=())
-    result = read_als_snapshot(database, 909)
-    assert result["status"] == "empty"
-    assert result["recommendation_count"] == 0
-    assert result["recommendations"] == []
-    with pytest.raises(ALSModelNotFound):
-        read_als_snapshot(database, 909, model_version="old-model")
-    with pytest.raises(ALSModelNotFound):
-        read_als_snapshot(ALSDatabase(readiness=False), 909)
-
-
-def test_als_reader_detects_active_pointer_change_and_duplicate_rows():
-    database = ALSDatabase(recommendations=_als_rows(), products=_als_products())
-    readiness = database.collections["module4_snapshot_readiness"]
-
-    def change_pointer(read_count):
-        if read_count == 2:
-            readiness.documents[0]["model_version"] = "als-next"
-
-    readiness.find_one_hook = change_pointer
-    with pytest.raises(ALSSnapshotChanged):
-        read_als_snapshot(database, 71)
-
-    duplicate = _als_rows()
-    duplicate[1]["als_rank"] = duplicate[0]["als_rank"]
-    with pytest.raises(InvalidALSSnapshot):
-        read_als_snapshot(ALSDatabase(recommendations=duplicate, products=_als_products()), 71)
 
 
 def test_reads_top_twenty_exact_user_and_version_with_limit_and_closes_cursor():
@@ -301,7 +258,7 @@ def test_ready_empty_snapshot_is_successful_and_does_not_fabricate_rows():
     assert result["recommendations"] == []
     assert result["reason"]
     assert result["generated_at"] is None
-    assert result["ranking_config"]["lambda_requested"] is None
+    assert result["ranking_config"]["alpha_requested"] == 0.55
 
 
 def test_missing_pointer_is_not_found_without_active_pointer_lookup():
@@ -410,7 +367,7 @@ def test_modality_nullability_and_nonfinite_score_are_validated():
 
 def test_rows_must_share_ranking_parameters_and_publisher_generation_time():
     _, pointer, rows, _ = make_snapshot()
-    rows[1]["lambda_requested"] = 0.9
+    rows[1]["alpha_requested"] = 0.9
     with pytest.raises(InvalidSnapshot):
         read_hybrid_snapshot(Database(pointer, rows), 71)
 
@@ -742,3 +699,44 @@ def test_trend_mongo_failure_is_a_query_failure_not_missing():
     with pytest.raises(Exception) as error:
         read_trend_snapshot(database, source_namespace=NAMESPACE, as_of_event_time=BASE_TIME)
     assert type(error.value).__name__ == "TrendSnapshotQueryError"
+
+
+def test_serve_live_hybrid_caches_pagerank_bounds_and_normalizes_custom_weights():
+    db = ALSDatabase(
+        recommendations=[
+            {"user_id": 71, "product_id": 501, "als_rank": 1, "als_score": 0.9, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
+            {"user_id": 71, "product_id": 502, "als_rank": 2, "als_score": 0.5, "model_version": "als-v42", "run_id": "run-42", "ranker_model": "unified_logreg"},
+        ],
+        products=[
+            {"_id": "graph-v42__501", "graph_version": "graph-v42", "run_id": "run-42", "product_id": 501, "product_name": "Banana", "department": "produce", "pagerank": 0.2, "weighted_degree": 10},
+            {"_id": "graph-v42__502", "graph_version": "graph-v42", "run_id": "run-42", "product_id": 502, "product_name": "Apple", "department": "produce", "pagerank": 0.8, "weighted_degree": 20},
+        ],
+    )
+    first = serve_live_hybrid_inspector(
+        db,
+        user_id=71,
+        source_namespace=NAMESPACE,
+        mode="hybrid",
+        alpha=0.7,
+        beta=0.2,
+        gamma=0.1,
+    )
+    assert first["trend_available"] is False
+    assert first["weights"] == {
+        "model": pytest.approx(0.7778),
+        "graph": pytest.approx(0.2222),
+        "trend": 0.0,
+    }
+    calls_after_first = len(db.collections["product_graph_metrics"].find_calls)
+    pagerank_sorts_first = [c for c in db.collections["product_graph_metrics"].cursors if c.sort_keys and c.sort_keys[0][0] == "pagerank"]
+    assert len(pagerank_sorts_first) == 2
+
+    serve_live_hybrid_inspector(
+        db,
+        user_id=71,
+        source_namespace=NAMESPACE,
+        mode="batch_only",
+    )
+    pagerank_sorts_second = [c for c in db.collections["product_graph_metrics"].cursors if c.sort_keys and c.sort_keys[0][0] == "pagerank"]
+    assert len(pagerank_sorts_second) == 2
+    assert len(db.collections["product_graph_metrics"].find_calls) == calls_after_first + 1

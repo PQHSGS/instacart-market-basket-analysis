@@ -6,13 +6,15 @@ from pathlib import Path
 import re
 
 from ..common.runtime import positive_int
+from ..common.spark import ICEBERG_CATALOG, ICEBERG_NAMESPACE, iceberg_table_name
+
 TABLES = {
     "orders": "orders",
     "prior": "order_products_prior",
     "train": "order_products_train",
-    "products": "dimensions/products",
-    "aisles": "dimensions/aisles",
-    "departments": "dimensions/departments",
+    "products": "products",
+    "aisles": "aisles",
+    "departments": "departments",
     "interactions": "interactions",
 }
 
@@ -29,6 +31,8 @@ class Config:
     executor_memory: str = "1g"
     executor_cores: int = 2
     total_cores: int = 2
+    catalog: str = ICEBERG_CATALOG
+    namespace: str = ICEBERG_NAMESPACE
 
     def __post_init__(self) -> None:
         for name, value in (("shuffle_partitions", self.shuffle_partitions), ("repetitions", self.repetitions), ("warmups", self.warmups)):
@@ -47,14 +51,12 @@ class Config:
             raise ValueError("total cores must be divisible by executor cores")
 
     def table(self, name: str) -> str:
-        """Resolve a curated table by its logical key in TABLES."""
-        return self.root.rstrip("/") + "/curated/" + TABLES[name]
+        """Resolve a curated Iceberg table FQN by its logical key in TABLES."""
+        return iceberg_table_name(TABLES[name], namespace=self.namespace, catalog=self.catalog)
 
-    def features(self, kind: str = "user_features") -> str:
-        """Return the feature handoff path consumed by downstream stages."""
-        if kind not in {"user_features", "user_behavior_features", "product_features", "user_product_features"}:
-            raise ValueError(f"Unknown feature kind: {kind}")
-        return self.root.rstrip("/") + f"/features/{kind}"
+    def features(self) -> str:
+        """Return the Iceberg feature table FQN consumed by downstream stages."""
+        return iceberg_table_name("user_features", namespace=self.namespace, catalog=self.catalog)
 
     @classmethod
     def environment(cls, **overrides) -> "Config":
@@ -64,7 +66,12 @@ class Config:
         return cls(**values)
 
 
-def session(config: Config, event_dir: Path | None = None):
+def session(
+    config: Config,
+    event_dir: Path | None = None,
+    *,
+    controlled_benchmarks: bool = False,
+):
     """Create the Module 2 Spark session."""
     from ..common.spark import build_session
 
@@ -75,4 +82,5 @@ def session(config: Config, event_dir: Path | None = None):
         total_cores=config.total_cores,
         executor_memory=config.executor_memory,
         executor_cores=config.executor_cores,
+        controlled_benchmarks=controlled_benchmarks,
     )

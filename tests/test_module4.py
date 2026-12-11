@@ -5,7 +5,7 @@
 import pytest
 
 pyspark = pytest.importorskip("pyspark")
-from src.module4.als import ALSParams, fit_model, load_model, recommend_top_k, recommend_with_fallback, save_model
+from src.module4.als import ALSParams, fit_model, load_model, recommend_top_k, save_model
 from src.module4.config import Config, session
 from src.module4.data import build_prior_interactions, validate_inputs
 from src.module4.evaluation import evaluate_at_k, personal_frequency, ranking_metrics
@@ -14,8 +14,8 @@ from src.module4.split import make_internal_holdout
 
 
 @pytest.fixture(scope="module")
-def spark():
-    spark = session(Config(master="local[2]", shuffle_partitions=2))
+def spark(tmp_path_factory):
+    spark = session(Config(root=tmp_path_factory.mktemp("lakehouse").as_uri(), master="local[2]", shuffle_partitions=2))
     spark.sparkContext.setLogLevel("WARN")
     yield spark
     spark.stop()
@@ -59,6 +59,8 @@ def test_validation_and_internal_split_are_leakage_safe(tables):
     assert split["summary"]["eligible_users"] == 1
     assert split["summary"]["order_sets_disjoint"] is True
     assert split["validation_truth"].collect()[0].ground_truth == [1, 3]
+    for key in ("training", "validation", "validation_truth"):
+        split[key].unpersist(blocking=False)
 
 
 def test_ranking_metrics_use_k_denominator_and_tie_break(spark):
@@ -72,6 +74,8 @@ def test_ranking_metrics_use_k_denominator_and_tie_break(spark):
     assert result["recall_at_k"] == pytest.approx(0.75)
     assert result["map_at_k"] > 0
     assert result["catalog_coverage"] == 2
+    assert 0.0 <= result["popularity_gini"] <= 1.0
+    assert 0.0 <= result["normalized_entropy"] <= 1.0
 
 
 def test_internal_holdout_preserves_exact_baskets_and_releases_owned_cache(spark):
@@ -91,6 +95,8 @@ def test_internal_holdout_preserves_exact_baskets_and_releases_owned_cache(spark
     assert {row.user_id: row.ground_truth for row in split["validation_truth"].collect()} == {
         1: [2, 3], 3: [5],
     }
+    for key in ("training", "validation", "validation_truth"):
+        split[key].unpersist(blocking=False)
     assert spark.sparkContext._jsc.getPersistentRDDs().size() == cache_before
     with pytest.raises(ValueError, match="official train order leaked"):
         make_internal_holdout(prior, spark.createDataFrame([(30,)], "order_id int"))
@@ -134,11 +140,14 @@ def test_recommend_top_k_resolves_score_ties_before_cutting_membership(spark):
             )
             return users.select("user_id").join(recs, "user_id")
 
-    cache_before = spark.sparkContext._jsc.getPersistentRDDs().size()
+    spark.catalog.clearCache()
+    # Spark keeps weak references to persisted RDDs. Retain the baseline snapshot
+    # so model factors from earlier tests stay live while checking this call.
+    cache_before = spark.sparkContext._jsc.getPersistentRDDs()
     result = recommend_top_k(EqualScoreModel(), spark.createDataFrame([(1,)], "user_id int"), 2)
     assert [row.product_id for row in result.orderBy("als_rank").collect()] == [1, 2]
     result.unpersist(blocking=True)
-    assert spark.sparkContext._jsc.getPersistentRDDs().size() == cache_before
+    assert set(spark.sparkContext._jsc.getPersistentRDDs()) == set(cache_before)
 
 
 def test_graph_invariants_and_pagerank_include_isolated_vertex(spark, tables):
@@ -207,8 +216,6 @@ def test_metrics_reject_duplicate_predictions(spark, duplicate):
 
 
 def test_als_save_reload_seed_repeatability_and_cold_user_fallback(spark, tables, tmp_path):
-    from pyspark.sql import functions as F
-
     prior = tables["prior"].join(tables["orders"], "order_id")
     interactions = build_prior_interactions(prior)
     params = ALSParams(rank=2, max_iter=2)
@@ -231,8 +238,6 @@ def test_als_save_reload_seed_repeatability_and_cold_user_fallback(spark, tables
     ]
     assert [r.als_score for r in actual] == pytest.approx([r.als_score for r in expected], abs=1e-6)
     assert [(r.user_id, r.product_id) for r in replay] == [(r.user_id, r.product_id) for r in expected]
-    fallback = recommend_with_fallback(restored, users, interactions, 2)
-    assert fallback.where(F.col("user_id") == 99).count() == 2
     personal = personal_frequency(interactions, users, 3)
     assert personal.groupBy("user_id", "product_id").count().where("count > 1").count() == 0
     assert personal.where("user_id = 99").count() == 3
@@ -260,28 +265,23 @@ def test_data_contract_rejects_corruption_before_training(tables, corruption):
         validate_inputs(invalid)
 
 
-def test_staged_receipt_checks_real_parquet_hash_and_count(spark, tmp_path):
-    import json
-    from src.module2.fixtures import create_fixture
+def test_staged_receipt_checks_real_iceberg_snapshot_and_count(spark, tmp_path):
+    from src.module2.fixtures import create_fixture, ingest_fixture
     from src.module4.config import Config
     from src.module4.data import read_inputs, validate_source_receipts
 
     root = create_fixture(tmp_path / "source")
     config = Config(root=root.as_uri())
+    ingest_fixture(spark, root)
     frames = read_inputs(spark, config)
     receipt = validate_source_receipts(spark, config, frames)
+    assert receipt["source_scope"] == "iceberg_acid_snapshot"
     assert receipt["inputs"]["order_products_prior"]["rows"] == 24
-    path = root / "curated/_sources.json"
-    source = json.loads(path.read_text())
-    source["orders"]["rows"] += 1
-    path.write_text(json.dumps(source))
-    with pytest.raises(ValueError, match="row count"):
-        validate_source_receipts(spark, config, frames)
-    source["orders"]["rows"] -= 1
-    source["orders"]["sha256"] = "0" * 64
-    path.write_text(json.dumps(source))
-    with pytest.raises(ValueError, match="SHA-256"):
-        validate_source_receipts(spark, config, frames)
+    assert isinstance(receipt["inputs"]["order_products_prior"]["snapshot_id"], int)
+
+    mismatch_frames = dict(frames, orders=frames["orders"].limit(1))
+    with pytest.raises(ValueError, match="total-records"):
+        validate_source_receipts(spark, config, mismatch_frames)
 
 
 def test_graphframes_failure_is_not_replaced_with_fallback(spark, monkeypatch):

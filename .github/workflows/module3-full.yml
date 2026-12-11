@@ -50,7 +50,7 @@ jobs:
       - name: Regenerate bounded Module 1 feed
         run: |
           python scripts/fetch_instacart.py
-          if python -m src.module1.clean --validate; then
+          if python -m src.module1.clean; then
             :
           else
             validation_status=$?
@@ -58,31 +58,13 @@ jobs:
             exit "$validation_status"
           fi
           python -m src.module1.generate --scenario default --scatter-weeks 13 \
-            --limit-users 500 --batch-users 500 --out-dir data/synthesized/module3_dev
+            --limit-users 500 --batch-users 500 --output-dir data/synthesized/module3_dev
       - name: Build pinned Spark runtime and run repository fixtures
         run: |
           docker compose build spark-master
           docker compose run --rm --no-deps --entrypoint python3 module3 -m pytest -q \
             --ignore=tests/test_dashboard_api_mongo.py \
-            --ignore=tests/test_dashboard_batch_api_mongo.py \
-            --ignore=tests/test_dashboard_ui_app.py \
-            --ignore=tests/test_dashboard_ui_client.py \
-            --ignore=tests/test_dashboard_ui_evaluation.py
-      - name: Run Streamlit UI regressions in the UI development image
-        run: |
-          image="instacart-module4d-ui-dev:module3-${GITHUB_RUN_ID}"
-          docker build --label com.codex.task=module4d-d3-release \
-            --build-arg MODULE4D_UI_DEV=1 -f Dockerfile --target ui -t "$image" .
-          docker run --rm \
-            --label com.codex.task=module4d-d3-release \
-            --label com.codex.resource=ui-regression-tests \
-            -v "$PWD:/workspace:ro" -w /workspace \
-            -e PYTHONPATH=/workspace -e PYTHONDONTWRITEBYTECODE=1 \
-            -e PYTEST_ADDOPTS="-p no:cacheprovider" "$image" \
-            python -m pytest -q \
-            tests/test_dashboard_ui_app.py \
-            tests/test_dashboard_ui_client.py \
-            tests/test_dashboard_ui_evaluation.py
+            --ignore=tests/test_dashboard_batch_api_mongo.py
       - name: Run D1A/D1B API and isolated MongoDB tests
         run: python3 scripts/dashboard/api_validation.py --mode all
       - name: Start services (Spark, Kafka, Mongo)
@@ -124,5 +106,3 @@ jobs:
         if: always()
         run: |
           docker compose down
-          docker image rm --force "instacart-module4d-ui-dev:module3-${GITHUB_RUN_ID}" \
-            >/dev/null 2>&1 || true

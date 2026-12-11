@@ -14,35 +14,35 @@ from typing import Any
 MAX_EVIDENCE_BYTES = 256 * 1024
 EVIDENCE_SPECS = {
     "module2-full-analytics": {
-        "path": "src/module4/dashboard/assets/analytics.json",
+        "path": "docs/assets/analytics.json",
         "title": "Module 2 full public dataset analytics",
         "kind": "analytics",
         "classification": "full_public_dataset",
         "source_label": "Module 2 archived full-data analytics",
     },
     "module2-full-hardening-benchmarks": {
-        "path": "src/module4/dashboard/assets/current-hardening-2026-10-03.json",
+        "path": "docs/assets/current-hardening-2026-10-03.json",
         "title": "Module 2 full-data hardening benchmark",
         "kind": "benchmarks",
         "classification": "full_public_dataset_isolated_runtime_validation",
         "source_label": "Module 2 archived benchmark run 2026-10-03",
     },
     "module4a-full-als-evaluation": {
-        "path": "src/module4/dashboard/assets/evaluation.json",
+        "path": "docs/assets/evaluation.json",
         "title": "Module 4A full-data ALS and baseline evaluation",
         "kind": "als_evaluation",
         "classification": "official_train_evaluation",
         "source_label": "Module 4A archived official-train evaluation",
     },
     "module4c-c8a-responsiveness": {
-        "path": "src/module4/dashboard/assets/c8a-receipt.json",
+        "path": "docs/assets/c8a-receipt.json",
         "title": "Module 4C C8A controlled responsiveness receipt",
         "kind": "synthetic_responsiveness",
         "classification": "controlled_synthetic_experiment",
         "source_label": "Module 4C archived C8A synthetic responsiveness experiment",
     },
     "module4c-c8b-streaming-demo": {
-        "path": "src/module4/dashboard/assets/c8b-receipt.json",
+        "path": "docs/assets/c8b-receipt.json",
         "title": "Module 4C C8B bounded streaming demonstration receipt",
         "kind": "synthetic_streaming_demo",
         "classification": "bounded_synthetic_kafka_spark_demonstration",
@@ -339,6 +339,9 @@ def _metric_record(record: Any, k: int) -> dict[str, Any]:
             if name in record
             else None
         )
+    for optional_rate in ("popularity_gini", "normalized_entropy"):
+        if record.get(optional_rate) is not None:
+            output[optional_rate] = _number(record[optional_rate], f"evaluation.{optional_rate}", minimum=0, maximum=1)
     if "catalog_coverage" in record:
         output["catalog_coverage"] = _integer(record["catalog_coverage"], "evaluation.catalog_coverage")
     if "users_with_no_recommendations" in record:
@@ -362,7 +365,7 @@ def _evaluation_group(value: Any, group_name: str) -> dict[str, Any]:
         users = _integer(cohort.get("users"), f"{cohort_name}.users", minimum=1)
         definition = _text(cohort.get("definition"), f"{cohort_name}.definition") if "definition" in cohort else None
         metrics_in = cohort.get("metrics")
-        if not isinstance(metrics_in, dict) or set(metrics_in) != set(_MODEL_KEYS):
+        if not isinstance(metrics_in, dict) or not set(_MODEL_KEYS).issubset(metrics_in):
             raise InvalidEvidence(f"{cohort_name} model metrics are incomplete")
         metrics_out = {}
         for model_name in _MODEL_KEYS:
@@ -745,3 +748,130 @@ def evidence_registry(root: str | Path) -> list[dict[str, Any]]:
             item.update(available=True, status="available", sha256=artifact.digest)
         registry.append(item)
     return registry
+
+
+def read_control_room_benchmarks(root: str | Path) -> dict[str, Any]:
+    """Load verified live or archived Spark/Pandas/Graph/Streaming benchmark JSON artifacts."""
+    base = Path(root).expanduser().resolve()
+    artifacts: dict[str, Any] = {}
+
+    def _safe_load(path: Path, max_bytes: int = 8 * 1024 * 1024) -> Any | None:
+        if not path.is_file() or path.stat().st_size > max_bytes:
+            return None
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            return None
+
+    def _dir_bytes(path: Path, suffix: str) -> int:
+        if not path.is_dir():
+            return 0
+        return sum(p.stat().st_size for p in path.iterdir() if p.is_file() and p.name.endswith(suffix))
+
+    archived_loaded = _safe_load(base / "docs" / "assets" / "current-hardening-2026-10-03.json")
+    if isinstance(archived_loaded, dict):
+        if isinstance(archived_loaded.get("benchmarks"), dict) and "join_benchmark" not in archived_loaded:
+            bm = archived_loaded["benchmarks"]
+            rows_p = int(bm.get("partition_filter_rows") or 0)
+            run_id = ((archived_loaded.get("execution") or {}).get("run_id")) or "archived"
+            archived_loaded = {
+                "run_dir": run_id,
+                "join_benchmark": {
+                    "broadcast_hash": {"median_seconds": float(bm.get("broadcast_hash_join_median_seconds") or 0.0)},
+                    "sort_merge": {"median_seconds": float(bm.get("sort_merge_join_median_seconds") or 0.0)},
+                },
+                "partition_pruning": {
+                    "partition_filter": {"median_seconds": float(bm.get("partition_filter_median_seconds") or 0.0), "matched_rows": rows_p},
+                    "date_filter": {"median_seconds": float(bm.get("date_filter_median_seconds") or 0.0)},
+                    "full_scan": {"median_seconds": float(bm.get("full_scan_median_seconds") or 0.0)},
+                },
+                "cache_benchmark": {
+                    "cached_reuse": {"median_seconds": float(bm.get("cached_reuse_median_seconds") or 0.0)},
+                    "uncached": {"median_seconds": float(bm.get("uncached_median_seconds") or 0.0)},
+                },
+            }
+        artifacts["archived_benchmarks"] = archived_loaded
+
+    raw_bytes = _dir_bytes(base / "data" / "raw", ".csv")
+    clean_bytes = _dir_bytes(base / "data" / "clean", ".parquet")
+    synth_events = base / "data" / "synthesized" / "latest" / "events.parquet"
+    synth_manifest = _safe_load(base / "data" / "synthesized" / "latest" / "manifest.json")
+    if raw_bytes > 0 and clean_bytes > 0:
+        artifacts["storage_compression"] = {
+            "raw_csv_mb": round(raw_bytes / (1024 * 1024), 2),
+            "clean_parquet_mb": round(clean_bytes / (1024 * 1024), 2),
+            "compression_ratio": round(raw_bytes / max(clean_bytes, 1), 2),
+            "synthesized_events_mb": round(synth_events.stat().st_size / (1024 * 1024), 2) if synth_events.is_file() else None,
+        }
+    if synth_manifest is not None:
+        artifacts["ingestion_manifest"] = synth_manifest
+
+    m4_run_dir: str | None = None
+    m4_dir = base / "results" / "module4"
+    if m4_dir.is_dir():
+        candidates = sorted(
+            [p for p in m4_dir.iterdir() if p.is_dir() and (p / "performance.json").is_file()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if candidates:
+            latest = candidates[0]
+            m4_run_dir = latest.name
+            for name, filename in (
+                ("live_module4_performance", "performance.json"),
+                ("live_module4_graph_validation", "graph_validation.json"),
+                ("live_module4_graph_trials", "graph_trials.json"),
+                ("live_module4_spark_metrics", "spark_event_metrics.json"),
+                ("live_module4_mongo_validation", "mongo_validation.json"),
+            ):
+                loaded = _safe_load(latest / filename)
+                if loaded is not None:
+                    artifacts[name] = (
+                        {"run_dir": latest.name, **loaded}
+                        if isinstance(loaded, dict)
+                        else {"run_dir": latest.name, "trials": loaded}
+                    )
+            m4_summary = _safe_load(latest / "summary.json")
+            if isinstance(m4_summary, dict):
+                als_section = m4_summary.get("als") or {}
+                if isinstance(als_section.get("split_summary"), dict):
+                    artifacts["live_module4_split"] = {"run_dir": latest.name, **als_section["split_summary"]}
+                if isinstance(als_section.get("ranker"), dict):
+                    artifacts["live_module4_ranker"] = {"run_dir": latest.name, **als_section["ranker"]}
+                if isinstance(als_section.get("evaluation"), dict):
+                    artifacts["live_module4_evaluation"] = {"run_dir": latest.name, **als_section["evaluation"]}
+                if isinstance(m4_summary.get("checkpoint"), dict):
+                    artifacts["live_module4_checkpoint"] = {"run_dir": latest.name, **m4_summary["checkpoint"]}
+
+    m1_dir = base / "results" / "module1"
+    if m1_dir.is_dir():
+        m1_candidates = sorted(
+            [p for p in m1_dir.iterdir() if p.is_dir() and (p / "iceberg_commit.json").is_file()],
+            key=lambda p: (1 if (m4_run_dir and p.name == m4_run_dir) else 0, p.stat().st_mtime),
+            reverse=True,
+        )
+        if m1_candidates:
+            commit_doc = _safe_load(m1_candidates[0] / "iceberg_commit.json")
+            if isinstance(commit_doc, dict):
+                artifacts["live_lakehouse_snapshots"] = {"run_dir": m1_candidates[0].name, **commit_doc}
+
+    m2_dir = base / "results" / "module2"
+    if m2_dir.is_dir():
+        candidates = sorted(
+            [p for p in m2_dir.iterdir() if p.is_dir() and (p / "summary.json").is_file()],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        m2_runs: list[tuple[int, int, Path, dict[str, Any]]] = []
+        for p in candidates:
+            s = _safe_load(p / "summary.json")
+            a = _safe_load(p / "analytics.json")
+            if s is not None:
+                matches_m4 = 1 if (m4_run_dir and p.name == m4_run_dir) else 0
+                interactions = int(((a or {}).get("counts") or {}).get("interactions") or 0)
+                m2_runs.append((matches_m4, interactions, p, s))
+        if m2_runs:
+            _, _, best_p, best_s = max(m2_runs, key=lambda item: (item[0], item[1], item[2].stat().st_mtime))
+            artifacts["live_module2_benchmarks"] = {"run_dir": best_p.name, **best_s}
+
+    return artifacts

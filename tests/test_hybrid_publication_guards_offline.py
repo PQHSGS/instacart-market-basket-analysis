@@ -58,7 +58,7 @@ def _load_hybrid_test_subjects():
 USER_ID = 7
 AS_OF = datetime(2026, 10, 16, 12, 0, tzinfo=timezone.utc)
 PROCESSING_TIME = datetime(2026, 10, 17, 8, 0, tzinfo=timezone.utc)
-NAMESPACE = "instacart-k8s-demo-v1"
+NAMESPACE = "instacart-k8s-demo"
 RUN_ID = "module4-run-offline"
 MODEL_VERSION = "als-offline-v1"
 GRAPH_VERSION = "graph-offline-v1"
@@ -274,7 +274,7 @@ class HybridPublicationGuardTests(unittest.TestCase):
             changed_namespace = _prepare(
                 _trend(
                     scores={1: 1.0, 2: 0.0}, as_of=changed_as_of + timedelta(minutes=1),
-                    namespace="instacart-k8s-demo-v1-other", digest="e" * 64,
+                    namespace="instacart-k8s-demo-other", digest="e" * 64,
                 ),
                 as_of=changed_as_of + timedelta(minutes=1),
             )

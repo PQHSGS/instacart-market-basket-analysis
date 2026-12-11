@@ -1,8 +1,4 @@
-"""Operational commands for the Module 4D dashboard: demo, fixtures and validation.
-
-The bounded Module 4C experiment harnesses live in `scripts/experiments/`;
-they are separate from the dashboard tools that ship in the API image.
-"""
+"""Operational commands for the Module 4D dashboard: demo, fixtures and validation."""
 
 from __future__ import annotations
 

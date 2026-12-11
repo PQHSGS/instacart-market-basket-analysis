@@ -99,29 +99,6 @@ services:
       com.codex.task: module4d-d3-release
       com.codex.resource: fastapi-readonly-api
 
-  module4d-ui:
-    image: instacart-module4d-demo-ui:${MODULE4D_DEMO_TAG:?generate a private demo env file first}
-    build:
-      context: ../..
-      dockerfile: Dockerfile
-      target: ui
-      labels:
-        com.codex.task: module4d-d3-release
-    environment:
-      MODULE4D_API_BASE_URL: http://module4d-api:8000
-      MODULE4D_TREND_SOURCE_NAMESPACES: ${MODULE4D_DEMO_TREND_NAMESPACE:?}
-      STREAMLIT_BROWSER_GATHER_USAGE_STATS: "false"
-      STREAMLIT_SERVER_HEADLESS: "true"
-    ports:
-      - 127.0.0.1:${MODULE4D_DEMO_UI_HOST_PORT:-18501}:8501
-    depends_on:
-      module4d-api:
-        condition: service_healthy
-    networks: [module4d-frontend]
-    labels:
-      com.codex.task: module4d-d3-release
-      com.codex.resource: streamlit-dashboard
-
 networks:
   module4d-database:
     labels:
@@ -130,4 +107,4 @@ networks:
   module4d-frontend:
     labels:
       com.codex.task: module4d-d3-release
-      com.codex.resource: isolated-api-ui-network
+      com.codex.resource: isolated-api-web-network

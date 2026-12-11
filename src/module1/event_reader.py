@@ -7,7 +7,7 @@ runs and by ``merge_fan_in * reader_batch_rows`` while merging.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 import heapq
 import json
 from pathlib import Path
@@ -65,15 +65,35 @@ def manifest_declares_sorted(event_path: Path) -> bool:
     return manifest.get("event_sort_order") == [name for name, _ in SORT_FIELDS]
 
 
+def _resolve_columns(
+    parquet: pq.ParquetFile,
+    columns: Sequence[str] | None,
+    *,
+    require_sort_fields: bool,
+) -> list[str]:
+    selected = list(SCHEMA_FIELDS) if columns is None else list(dict.fromkeys(columns))
+    if not selected:
+        raise ValueError("columns must not be empty")
+    if require_sort_fields:
+        missing_sort = sorted(name for name, _ in SORT_FIELDS if name not in selected)
+        if missing_sort:
+            raise ValueError(f"Requested columns must include sort fields: {missing_sort}")
+    missing = sorted(set(selected) - set(parquet.schema_arrow.names))
+    if missing:
+        raise ValueError(f"Event feed is missing required columns: {missing}")
+    return selected
+
+
 def _iter_parquet_rows(
     path: Path,
     *,
     batch_rows: int,
+    columns: Sequence[str],
     limit: int | None = None,
 ) -> Iterator[dict]:
     emitted = 0
     parquet = pq.ParquetFile(path)
-    for batch in parquet.iter_batches(batch_size=batch_rows, columns=SCHEMA_FIELDS):
+    for batch in parquet.iter_batches(batch_size=batch_rows, columns=list(columns)):
         for row in batch.to_pylist():
             if limit is not None and emitted >= limit:
                 return
@@ -100,8 +120,8 @@ def _write_rows(path: Path, rows: Iterator[dict], schema: pa.Schema, batch_rows:
     return count
 
 
-def _merged_rows(paths: list[Path], reader_batch_rows: int) -> Iterator[dict]:
-    iterators = [_iter_parquet_rows(path, batch_rows=reader_batch_rows) for path in paths]
+def _merged_rows(paths: list[Path], reader_batch_rows: int, columns: Sequence[str]) -> Iterator[dict]:
+    iterators = [_iter_parquet_rows(path, batch_rows=reader_batch_rows, columns=columns) for path in paths]
     yield from heapq.merge(*iterators, key=event_sort_key)
 
 
@@ -110,15 +130,14 @@ def _create_sorted_runs(
     temp_dir: Path,
     chunk_rows: int,
     stats: dict,
+    columns: Sequence[str] | None = None,
 ) -> tuple[list[Path], pa.Schema]:
     parquet = pq.ParquetFile(event_path)
-    missing = sorted(set(SCHEMA_FIELDS) - set(parquet.schema_arrow.names))
-    if missing:
-        raise ValueError(f"Event feed is missing required columns: {missing}")
-    schema = pa.schema([parquet.schema_arrow.field(name) for name in SCHEMA_FIELDS])
+    selected = _resolve_columns(parquet, columns, require_sort_fields=True)
+    schema = pa.schema([parquet.schema_arrow.field(name) for name in selected])
     runs = []
     for index, batch in enumerate(
-        parquet.iter_batches(batch_size=chunk_rows, columns=SCHEMA_FIELDS)
+        parquet.iter_batches(batch_size=chunk_rows, columns=selected)
     ):
         table = pa.Table.from_batches([batch]).sort_by(SORT_FIELDS)
         run_path = temp_dir / f"run-0-{index:06d}.parquet"
@@ -138,6 +157,7 @@ def iter_ordered_events(
     merge_fan_in: int = 32,
     reader_batch_rows: int = 1_024,
     stats: dict | None = None,
+    columns: Sequence[str] | None = None,
 ) -> Iterator[dict]:
     """Yield events in deterministic chronological order with bounded memory.
 
@@ -167,7 +187,8 @@ def iter_ordered_events(
     )
 
     if input_sorted:
-        for row in _iter_parquet_rows(event_path, batch_rows=reader_batch_rows, limit=limit):
+        selected = _resolve_columns(pq.ParquetFile(event_path), columns, require_sort_fields=False)
+        for row in _iter_parquet_rows(event_path, batch_rows=reader_batch_rows, columns=selected, limit=limit):
             metrics["source_rows"] += 1
             metrics["emitted_rows"] += 1
             yield row
@@ -175,7 +196,7 @@ def iter_ordered_events(
 
     temp_dir = Path(tempfile.mkdtemp(prefix="instacart_event_sort_"))
     try:
-        runs, schema = _create_sorted_runs(event_path, temp_dir, chunk_rows, metrics)
+        runs, schema = _create_sorted_runs(event_path, temp_dir, chunk_rows, metrics, columns=columns)
         metrics["initial_runs"] = len(runs)
         if not runs:
             return
@@ -189,7 +210,7 @@ def iter_ordered_events(
                 merged_path = temp_dir / f"run-{pass_number}-{group_index:06d}.parquet"
                 _write_rows(
                     merged_path,
-                    _merged_rows(group, reader_batch_rows),
+                    _merged_rows(group, reader_batch_rows, schema.names),
                     schema,
                     chunk_rows,
                 )
@@ -200,7 +221,7 @@ def iter_ordered_events(
             metrics["merge_passes"] = pass_number
 
         emitted = 0
-        for row in _merged_rows(runs, reader_batch_rows):
+        for row in _merged_rows(runs, reader_batch_rows, schema.names):
             if limit is not None and emitted >= limit:
                 break
             emitted += 1

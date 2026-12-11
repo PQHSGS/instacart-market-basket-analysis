@@ -52,25 +52,6 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   namespace: __K8S_RENDER_REQUIRED__
-  name: allow-ui-to-api
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: module4d-api
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: module4d-ui
-      ports:
-        - protocol: TCP
-          port: 8000
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  namespace: __K8S_RENDER_REQUIRED__
   name: allow-api-egress
 spec:
   podSelector:
@@ -85,22 +66,3 @@ spec:
       ports:
         - protocol: TCP
           port: 27017
----
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  namespace: __K8S_RENDER_REQUIRED__
-  name: allow-ui-egress
-spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: module4d-ui
-  policyTypes: [Egress]
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: module4d-api
-      ports:
-        - protocol: TCP
-          port: 8000

@@ -11,11 +11,18 @@ import os
 from pathlib import Path
 import re
 
-# Re-exported so `from .config import parse_bool` keeps working for callers
-# that treat the Module 3 configuration module as the owner of the flag.
-from ..common.runtime import env_int, finite_number, parse_bool, positive_int
+from ..common.runtime import (
+    REPOSITORY_ROOT,
+    config_section,
+    env_int,
+    finite_number,
+    parse_bool,
+    positive_int,
+    read_yaml_mapping,
+)
 
 DEFAULT_TOPIC = "instacart-purchase-events"
+DEFAULT_DLQ_TOPIC = "instacart.events.dlq"
 DEFAULT_MONGO_TOP_K = 20
 DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60
 MAX_TREND_BUNDLE_TOP_K = 20
@@ -34,8 +41,8 @@ def _interval_microseconds(value: str, field: str) -> int:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be a fixed-length Spark interval")
     text = value.strip()
-    if text.lower().startswith("interval ") and field != "window_short":
-        text = text[len("interval "):].strip()
+    if text.lower().startswith("interval "):
+        raise ValueError(f"{field} must omit the 'interval' keyword prefix")
     position = 0
     total = Decimal(0)
     while position < len(text):
@@ -76,12 +83,17 @@ class Config:
     shuffle_partitions: int = 8
     repetitions: int = 3
     warmups: int = 1
+    spark_total_cores: int = 2
+    spark_executor_cores: int = 1
+    spark_executor_memory: str = "768m"
 
     # Kafka source
     bootstrap_servers: str = "kafka:29092"
     topic: str = DEFAULT_TOPIC
+    dlq_topic: str = DEFAULT_DLQ_TOPIC
     starting_offsets: str = "earliest"
     fail_on_data_loss: bool = True
+    max_offsets_per_trigger: int | None = None
 
     # Event-time windows (Proposal §19)
     window_short: str = "30 minutes"
@@ -102,9 +114,6 @@ class Config:
     mongo_collection: str = "realtime_trending"
     mongo_top_k_per_window: int = DEFAULT_MONGO_TOP_K
     ttl_seconds: int = DEFAULT_TTL_SECONDS
-    checkpoint_dir: str = "checkpoint"
-    # Kept in the public config/report schema. Actual checkpoint paths are
-    # owned by run_stream(checkpoint_root=...) and ensure_checkpoint().
 
     # Optional immutable finalized-window bundle publication.
     publish_trend_bundles: bool = False
@@ -112,8 +121,20 @@ class Config:
     trend_source_scope: str = "unknown_or_mixed"
 
     def __post_init__(self) -> None:
-        for name, value in (("shuffle_partitions", self.shuffle_partitions), ("repetitions", self.repetitions), ("warmups", self.warmups)):
+        if self.max_offsets_per_trigger is not None:
+            positive_int(self.max_offsets_per_trigger, "max_offsets_per_trigger")
+        for name, value in (
+            ("shuffle_partitions", self.shuffle_partitions),
+            ("repetitions", self.repetitions),
+            ("warmups", self.warmups),
+            ("spark_total_cores", self.spark_total_cores),
+            ("spark_executor_cores", self.spark_executor_cores),
+        ):
             positive_int(value, name)
+        if not isinstance(self.spark_executor_memory, str) or not re.fullmatch(
+            r"[1-9][0-9]*[mgMG]", self.spark_executor_memory
+        ):
+            raise ValueError("spark_executor_memory must be a positive Spark memory size")
         if self.repetitions < 3:
             raise ValueError("Require positive partitions, >=3 measured runs and >=1 warm-up")
         if not isinstance(self.root, str) or not self.root.strip() or "\x00" in self.root or self.root.rstrip("/") in ("", "hdfs:", "file:"):
@@ -131,6 +152,8 @@ class Config:
         positive_int(self.mongo_top_k_per_window, "mongo_top_k_per_window")
         if not isinstance(self.topic, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,249}", self.topic) or self.topic in {".", ".."}:
             raise ValueError("topic must be a valid Kafka topic name")
+        if not isinstance(self.dlq_topic, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,249}", self.dlq_topic) or self.dlq_topic in {".", ".."}:
+            raise ValueError("dlq_topic must be a valid Kafka topic name")
         if not isinstance(self.bootstrap_servers, str) or not self.bootstrap_servers.strip() or "\x00" in self.bootstrap_servers:
             raise ValueError("Kafka topic and bootstrap servers are required")
         if not isinstance(self.mongodb_uri, str) or not self.mongodb_uri.strip() or "\x00" in self.mongodb_uri:
@@ -177,6 +200,31 @@ class Config:
                 )
 
     @classmethod
+    def from_pipeline_config(cls, path: Path | None = None, **overrides) -> "Config":
+        """Load streaming window, trigger, and Spark resource defaults from config/pipeline.yaml."""
+        yaml_path = path if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
+        section = config_section(read_yaml_mapping(yaml_path), "streaming")
+        yaml_values: dict[str, object] = {}
+        for key in (
+            "dlq_topic",
+            "window_short",
+            "window_long",
+            "slide",
+            "watermark",
+            "trigger_interval",
+            "spark_executor_memory",
+        ):
+            if key in section:
+                yaml_values[key] = str(section[key])
+        for key in ("spark_total_cores", "spark_executor_cores"):
+            if key in section:
+                yaml_values[key] = int(section[key])
+        if "mongo_top_k" in section:
+            yaml_values["mongo_top_k_per_window"] = int(section["mongo_top_k"])
+        yaml_values.update(overrides)
+        return cls.environment(**yaml_values)
+
+    @classmethod
     def environment(cls, **overrides) -> "Config":
         """Parse environment defaults, apply explicit overrides, then validate."""
         values = {
@@ -185,6 +233,7 @@ class Config:
             "bootstrap_servers": os.environ.get(
                 "KAFKA_BOOTSTRAP_SERVERS", cls.bootstrap_servers
             ),
+            "dlq_topic": os.environ.get("KAFKA_DLQ_TOPIC", cls.dlq_topic),
             "mongodb_uri": os.environ.get("MONGODB_URI", cls.mongodb_uri),
             "trend_source_namespace": os.environ.get(
                 "MODULE3_TREND_SOURCE_NAMESPACE", cls.trend_source_namespace
@@ -213,12 +262,18 @@ def session(config: Config, event_dir: Path | None = None):
     """Create the Module 3 Spark session."""
     from ..common.spark import build_session
 
+    extra_config = {
+        "spark.sql.streaming.metricsEnabled": "true",
+        "spark.sql.streaming.stateStore.providerClass": (
+            "org.apache.spark.sql.execution.streaming.state.RocksDBStateStoreProvider"
+        ),
+    }
     return build_session(
         config,
         event_dir,
         app_name="instacart-module3",
-        total_cores=2,
-        executor_memory="1g",
-        executor_cores=2,
-        extra_config={"spark.sql.streaming.metricsEnabled": "true"},
+        total_cores=config.spark_total_cores,
+        executor_memory=config.spark_executor_memory,
+        executor_cores=config.spark_executor_cores,
+        extra_config=extra_config,
     )

@@ -45,9 +45,12 @@ spec:
             - name: POD_NAME
               valueFrom:
                 fieldRef: {fieldPath: metadata.name}
+            - name: SPARK_DRIVER_HOST
+              valueFrom:
+                fieldRef: {fieldPath: status.podIP}
           resources:
-            requests: {cpu: "2", memory: 4Gi, ephemeral-storage: 512Mi}
-            limits: {cpu: "2", memory: 6Gi, ephemeral-storage: 2Gi}
+            requests: {cpu: "1", memory: 1536Mi, ephemeral-storage: 512Mi}
+            limits: {cpu: "2", memory: 3Gi, ephemeral-storage: 2Gi}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

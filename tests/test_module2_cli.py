@@ -28,8 +28,9 @@ def cli_runtime(monkeypatch):
         check_output=Mock(side_effect=FileNotFoundError("git unavailable")),
         CalledProcessError=subprocess.CalledProcessError,
     ))
-    spark = Mock(spec=["version", "_jvm", "sparkContext", "stop"])
+    spark = Mock(spec=["version", "_jvm", "sparkContext", "conf", "catalog", "stop"])
     spark.version = "3.5.5"
+    spark.conf.get.return_value = ""
     spark._jvm.java.lang.System.getProperty.return_value = "17.0.14"
     spark.sparkContext.getConf.return_value.getAll.return_value = [
         ("spark.master", "local[2]"),
@@ -55,7 +56,7 @@ def test_validate_records_revision_and_environment(tmp_path, monkeypatch, cli_ru
         runtime.subprocess, "check_output", Mock(side_effect=[commit + "\n", " M file\n" if dirty else ""])
     )
     revision = Mock(wraps=runtime.git_revision)
-    monkeypatch.setattr(cli, "git_revision", revision)
+    monkeypatch.setattr(runtime, "git_revision", revision)
 
     assert cli.main(["validate", "--output", str(tmp_path), "--run-id", "revision-test"]) == 0
 
@@ -194,3 +195,49 @@ def test_existing_run_output_is_preserved(tmp_path, cli_runtime):
 
     assert summary.read_text() == "existing report\n"
     cli.session.assert_not_called()
+
+
+def test_stats_uses_canonical_config_features_handoff(tmp_path, monkeypatch, cli_runtime):
+    written: list[tuple[str, str]] = []
+    iceberg_written: list[tuple[str, str]] = []
+
+    class _FakeWriter:
+        def mode(self, mode_name: str):
+            return SimpleNamespace(parquet=lambda path: written.append((mode_name, path)))
+
+    class _FakeIcebergWriter:
+        def __init__(self, target: str):
+            self.target = target
+
+        def using(self, fmt: str):
+            assert fmt == "iceberg"
+            return SimpleNamespace(createOrReplace=lambda: iceberg_written.append(("iceberg", self.target)))
+
+    def _frame():
+        frame = Mock(spec=["write", "writeTo", "unpersist"])
+        frame.write = _FakeWriter()
+        frame.writeTo = lambda target: _FakeIcebergWriter(target)
+        return frame
+
+    outputs = {
+        name: _frame()
+        for name in (
+            "user_features",
+            "batch_product_metrics",
+            "department_metrics",
+            "department_daily_trends",
+            "department_hour_metrics",
+        )
+    }
+    monkeypatch.setattr(cli, "analyze", Mock(return_value=({"ok": True}, outputs)))
+    monkeypatch.setattr(cli, "tag_features", Mock(side_effect=lambda frame, *_args: frame))
+    monkeypatch.setattr(cli, "read_iceberg_snapshots", Mock(return_value=[{"snapshot_id": 101}]))
+
+    assert cli.main(["stats", "--skip-serving", "--output", str(tmp_path), "--run-id", "stats-test"]) == 0
+
+    report = json.loads((tmp_path / "stats-test" / "summary.json").read_text())
+    expected_features = cli.Config().features()
+    assert report["status"] == "passed"
+    assert report["analytics"]["user_features"] == expected_features
+    assert report["analytics"]["user_features_snapshot"] == {"snapshot_id": 101}
+    assert ("iceberg", expected_features) in iceberg_written

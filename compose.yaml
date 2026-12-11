@@ -89,6 +89,7 @@ services:
       - "127.0.0.1:8080:8080"
     volumes:
       - .:/workspace
+      - stream_checkpoint_data:/run/checkpoints
     depends_on:
       namenode:
         condition: service_healthy
@@ -107,9 +108,30 @@ services:
       target: spark
     image: instacart-spark:3.5.5
     hostname: spark-worker
-    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "2g", "spark://spark-master:7077"]
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "3584m", "spark://spark-master:7077"]
     volumes:
       - .:/workspace
+      - stream_checkpoint_data:/run/checkpoints
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8081/json/')"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  spark-worker-2:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: spark
+    image: instacart-spark:3.5.5
+    hostname: spark-worker-2
+    entrypoint: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "--cores", "2", "--memory", "3584m", "spark://spark-master:7077"]
+    volumes:
+      - .:/workspace
+      - stream_checkpoint_data:/run/checkpoints
     depends_on:
       spark-master:
         condition: service_healthy
@@ -121,7 +143,7 @@ services:
 
   mongodb:
     image: mongo:7.0.16
-    command: ["mongod", "--wiredTigerCacheSizeGB", "0.25"]
+    command: ["mongod", "--wiredTigerCacheSizeGB", "1.5"]
     volumes:
       - mongodb_data:/data/db
     healthcheck:
@@ -160,9 +182,10 @@ services:
       MODULE3_ROOT: hdfs://namenode:8020/instacart
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       MONGODB_URI: mongodb://mongodb:27017/instacart
-      PYSPARK_SUBMIT_ARGS: --conf spark.driver.host=module3 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
+      PYSPARK_SUBMIT_ARGS: --driver-memory 1g --conf spark.driver.host=module3 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
     volumes:
       - .:/workspace
+      - stream_checkpoint_data:/run/checkpoints
     depends_on:
       spark-worker:
         condition: service_healthy
@@ -182,7 +205,7 @@ services:
       MODULE4_ROOT: hdfs://namenode:8020/instacart
       MONGODB_URI: mongodb://mongodb:27017/instacart
       MODULE4_MONGO_TEST_URI: mongodb://mongodb:27017
-      PYSPARK_SUBMIT_ARGS: --driver-memory 1g --conf spark.ui.showConsoleProgress=false --conf spark.driver.host=module4 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
+      PYSPARK_SUBMIT_ARGS: --driver-memory 2048m --conf spark.ui.showConsoleProgress=false --conf spark.driver.host=module4 --conf spark.driver.bindAddress=0.0.0.0 pyspark-shell
     volumes:
       - .:/workspace
     depends_on:
@@ -193,3 +216,4 @@ volumes:
   namenode_data:
   datanode_data:
   mongodb_data:
+  stream_checkpoint_data:

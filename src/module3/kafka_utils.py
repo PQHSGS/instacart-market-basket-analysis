@@ -138,7 +138,7 @@ def validate_kafka(config: Any) -> dict:
                 ),
                 None,
             )
-            if topic_info is None:
+            if topic_info is None or topic_info.get("error_code", 0) != 0:
                 info["error"] = "topic not found"
                 return info
             partition_count = len(topic_info.get("partitions", []))

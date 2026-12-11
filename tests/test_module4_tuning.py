@@ -3,6 +3,7 @@
 from dataclasses import asdict
 from itertools import count
 import json
+import sys
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call
 
@@ -14,15 +15,15 @@ from src.module4.config import Config
 
 
 def test_trial_grid_preserves_order_parameters_and_prefixes(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     grid = tuning._trial_grid()
     assert [(p.rank, p.reg_param, p.alpha, p.max_iter, p.strength_col) for p in grid] == [
-        (32, 0.1, 10.0, 10, "strength_raw"),
+        (32, 0.1, 10.0, 10, "strength_log"),
         (16, 0.01, 10.0, 5, "strength_raw"),
-        (16, 0.05, 10.0, 10, "strength_raw"),
-        (32, 0.05, 10.0, 10, "strength_raw"),
-        (32, 0.1, 40.0, 10, "strength_raw"),
-        (64, 0.1, 10.0, 10, "strength_raw"),
+        (16, 0.05, 10.0, 10, "strength_log"),
+        (32, 0.05, 10.0, 10, "strength_log"),
+        (32, 0.1, 40.0, 10, "strength_log"),
+        (64, 0.1, 10.0, 10, "strength_log"),
         (16, 0.1, 10.0, 15, "strength_log"),
         (32, 0.05, 40.0, 10, "strength_log"),
         (64, 0.1, 40.0, 10, "strength_log"),
@@ -35,13 +36,13 @@ def test_trial_grid_preserves_order_parameters_and_prefixes(tmp_path, monkeypatc
 
 
 def test_yaml_trial_is_first_and_duplicate_candidates_are_removed(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     (tmp_path / "config").mkdir()
     (tmp_path / "config/pipeline.yaml").write_text(
-        "models:\n  als:\n    rank: 16\n    max_iter: 5\n    reg_param: 0.01\n    alpha: 10\n"
+        "models:\n  als:\n    rank: 16\n    max_iter: 5\n    reg_param: 0.01\n    alpha: 10\n    strength_col: strength_raw\n"
     )
     grid = tuning._trial_grid()
-    assert grid[0] == ALSParams(rank=16, max_iter=5, reg_param=0.01)
+    assert grid[0] == ALSParams(rank=16, max_iter=5, reg_param=0.01, strength_col="strength_raw")
     assert len(grid) == 11
     assert len({tuple(asdict(params).items()) for params in grid}) == 11
     assert grid[1] == ALSParams(rank=16, reg_param=0.05)
@@ -61,6 +62,12 @@ def test_trial_order_prioritizes_recall_precision_runtime_then_input_order():
 
 @pytest.fixture
 def experiment(monkeypatch, tmp_path):
+    if "pyspark" not in sys.modules:
+        monkeypatch.setitem(
+            sys.modules,
+            "pyspark",
+            SimpleNamespace(StorageLevel=SimpleNamespace(MEMORY_AND_DISK="MEMORY_AND_DISK")),
+        )
     cleanup = []
 
     def frame(name, rows):
@@ -90,7 +97,7 @@ def experiment(monkeypatch, tmp_path):
     monkeypatch.setattr(tuning, "time", SimpleNamespace(perf_counter=lambda: next(ticks) / 1000))
     models, predictions = [], []
 
-    def fit(source, selected, seed, blocks):
+    def fit(source, selected, seed, blocks, **_kwargs):
         model = MagicMock()
         model.source = source
         model.params = selected
@@ -119,7 +126,12 @@ def experiment(monkeypatch, tmp_path):
     monkeypatch.setattr(tuning, "recommend_top_k", recommendations)
     baseline = frame("baseline", 4)
     baseline.metrics = {"recall_at_k": 0.05, "precision_at_k": 0.01}
+    fallback_frame = MagicMock(name="fallback")
+    fallback_frame.cache.return_value = fallback_frame
+    fallback_frame.where.return_value = fallback_frame
     global_baseline = MagicMock(return_value=baseline)
+    monkeypatch.setattr(tuning, "popularity_products", MagicMock(return_value=fallback_frame))
+    monkeypatch.setattr(tuning, "_training_frame", MagicMock(return_value=MagicMock()))
     monkeypatch.setattr(tuning, "global_popularity", global_baseline)
     monkeypatch.setattr(tuning, "personal_frequency", MagicMock(return_value=baseline))
 
@@ -131,7 +143,7 @@ def experiment(monkeypatch, tmp_path):
     ranking = MagicMock(side_effect=metrics)
     monkeypatch.setattr(tuning, "ranking_metrics", ranking)
     return SimpleNamespace(
-        split={"training": object(), "validation_truth": truth}, config=Config(seed=7),
+        split={"training": MagicMock(name="split_training"), "validation_truth": truth}, config=Config(seed=7),
         path=tmp_path / "trials.json", params=params, training=training, truth=truth, users=users,
         pilot_training=pilot_training, pilot_truth=pilot_truth, full_users=full_users,
         models=models, predictions=predictions, fit=fit_model, recommend=recommendations,
@@ -161,8 +173,12 @@ def test_tuning_selects_full_holdout_winner_and_preserves_evidence_and_cleanup(e
     experiment.builds.assert_called_once_with(experiment.split["training"])
     experiment.sampling.assert_called_once_with(experiment.truth, 2, 7)
     assert experiment.fit.call_args_list == [
-        call(experiment.pilot_training, params, 7, 4) for params in experiment.params
-    ] + [call(experiment.training, experiment.params[index], 7, 4) for index in (2, 1, 3)]
+        call(experiment.pilot_training, params, 7, experiment.config.als_blocks, validate_interactions=False)
+        for params in experiment.params
+    ] + [
+        call(experiment.training, experiment.params[index], 7, experiment.config.als_blocks, validate_interactions=False)
+        for index in (2, 1, 3)
+    ]
     context = experiment.pilot_training.sparkSession.sparkContext
     assert [args.args[0] for args in context.setJobGroup.call_args_list] == [
         "module4.als.pilot_baseline", *[f"module4.als.pilot.{i}" for i in range(1, 5)],
@@ -195,12 +211,12 @@ def test_tuning_failure_and_empty_states_preserve_selection_and_owned_cache_clea
     if scenario == "empty":
         experiment.users.count.return_value = 0
     else:
-        def fit(source, params, seed, blocks):
+        def fit(source, params, seed, blocks, **kwargs):
             if scenario == "pilot" or source is experiment.training and (
                 scenario == "full" or params.rank == 32
             ):
                 raise RuntimeError("synthetic fit failure")
-            return original_fit(source, params, seed, blocks)
+            return original_fit(source, params, seed, blocks, **kwargs)
         experiment.fit.side_effect = fit
     result = run(experiment)
     assert result["status"] == status

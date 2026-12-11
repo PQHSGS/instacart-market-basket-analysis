@@ -19,7 +19,6 @@ from src.module3.config import Config, session
 from src.module3.progress_log import ensure_checkpoint
 from src.module3.parse import (
     KAFKA_EVENT_SCHEMA,
-    parse_json_events,
     parse_json_records,
     read_kafka_source,
 )
@@ -40,6 +39,7 @@ def _evt(product_id, event_time_epoch_ms):
         "event_time_epoch_ms": event_time_epoch_ms,
         "event_time_iso": "2024-01-01T00:00:00Z",
         "ingestion_time_epoch_ms": event_time_epoch_ms,
+        "event_type": "purchase",
     }
 
 
@@ -68,8 +68,6 @@ def make_events_dataframe(spark, rows=None):
     )
     return spark.createDataFrame(rows_with_time, schema=schema)
 from src.module3.trending import (
-    _window_agg,
-    build_trending,
     build_window_counts,
     rank_trending_batch,
     select_top_k,
@@ -118,6 +116,11 @@ def spark_session(tmp_path_factory):
     spark = session(config, directory / "events")
     yield spark
     spark.stop()
+
+
+def test_event_fixture_matches_kafka_event_schema():
+    """Guard against fixture/schema drift (the schema gained event_type once)."""
+    assert set(_evt(1, 0)) == {field.name for field in KAFKA_EVENT_SCHEMA.fields}
 
 
 def test_kafka_event_schema_round_trip(spark_session):
@@ -175,7 +178,11 @@ def test_poison_pill_product_id_falls_to_null_and_drops(spark_session):
         [(payload,) for payload in payloads],
         StructType([StructField("json_str", StringType())]),
     )
-    parsed = parse_json_events(raw)
+    parsed = (
+        parse_json_records(raw)
+        .where("is_valid")
+        .drop("raw_payload", "invalid_reason", "is_valid")
+    )
     assert parsed.count() == 1
     assert parsed.collect()[0].event_id == "ok_1"
 
@@ -214,20 +221,6 @@ def test_domain_validation_labels_poison_reasons(spark_session):
     } <= reasons
 
 
-def test_window_short_aggregation_counts(spark_session):
-    """30 minute windows at 5 minute slide: assert expected counts on fixture rows."""
-    events = make_events_dataframe(spark_session)
-    short = _window_agg(events, "30 minutes", "5 minutes", "purchase_count_short")
-    start = datetime(2024, 1, 1, 0, 0)
-    end = datetime(2024, 1, 1, 0, 30)
-    matching = {
-        row.product_id: row.purchase_count_short
-        for row in short.collect()
-        if row.window_start == start and row.window_end == end
-    }
-    assert matching == {1: 2, 2: 1, 3: 2}
-
-
 def test_fixture_does_not_mutate_global_schema(spark_session):
     original_names = KAFKA_EVENT_SCHEMA.fieldNames()
     make_events_dataframe(spark_session)
@@ -258,10 +251,15 @@ def test_duplicate_event_id_contributes_once(spark_session):
     ).collect()
 
 
+def _build_trending(events, cfg: Config):
+    """Compose window counting, ranking, and top-k selection for fixture tests."""
+    return select_top_k(rank_trending_batch(build_window_counts(events, cfg), cfg), cfg)
+
+
 def test_trend_score_normalization_bounded(spark_session):
     """Normalized scores lie in [0, 1] across the fixture."""
     events = make_events_dataframe(spark_session)
-    trend = build_trending(events, Config.environment(shuffle_partitions=2))
+    trend = _build_trending(events, Config.environment(shuffle_partitions=2))
     rows = trend.collect()
     assert rows, "Trending produced no rows; fixture should yield at least one window"
     for r in rows:
@@ -272,7 +270,7 @@ def test_trend_score_normalization_bounded(spark_session):
 def test_trend_rank_unique_within_window(spark_session):
     """Top rank 1 exists per window_end; ranks 1..N distinct within each window."""
     events = make_events_dataframe(spark_session)
-    trend = build_trending(events, Config.environment(shuffle_partitions=2))
+    trend = _build_trending(events, Config.environment(shuffle_partitions=2))
     by_window = {}
     for r in trend.collect():
         by_window.setdefault(r.window_end, []).append(r.trend_rank)
@@ -301,9 +299,27 @@ def test_degenerate_normalization_and_rank_tie_break(spark_session):
     )
     ranked = rank_trending_batch(counts, Config.environment(shuffle_partitions=2)).collect()
     assert [(row.product_id, row.trend_score, row.trend_rank) for row in ranked] == [
-        (1, 0.0, 1),
-        (2, 0.0, 2),
+        (1, pytest.approx(1.0), 1),
+        (2, pytest.approx(1.0), 2),
     ]
+
+
+def test_velocity_trend_ranks_surging_item_above_flat_staple(spark_session):
+    rows = [
+        # Flat evergreen staple: 100 in 30m, 400 in 120m (rate ratio ~1.0x)
+        (datetime(2024, 1, 1, 0, 0), datetime(2024, 1, 1, 2, 0), 10, 100, 400),
+        # Surging product: 60 in 30m, 80 in 120m (rate ratio ~3.0x)
+        (datetime(2024, 1, 1, 0, 0), datetime(2024, 1, 1, 2, 0), 20, 60, 80),
+        # Single-purchase noise: 1 in 30m, 1 in 120m
+        (datetime(2024, 1, 1, 0, 0), datetime(2024, 1, 1, 2, 0), 30, 1, 1),
+    ]
+    counts = spark_session.createDataFrame(
+        rows,
+        "window_start timestamp, window_end timestamp, product_id long, "
+        "purchase_count_30m long, purchase_count_120m long",
+    )
+    ranked = rank_trending_batch(counts, Config.environment(shuffle_partitions=2)).orderBy("trend_rank").collect()
+    assert [row.product_id for row in ranked] == [20, 10, 30]
 
 
 def test_top_k_is_applied_after_full_population_ranking(spark_session):
@@ -321,7 +337,7 @@ def test_top_k_is_applied_after_full_population_ranking(spark_session):
     ranked = rank_trending_batch(counts, config)
     top = select_top_k(ranked, config).orderBy("trend_rank").collect()
     assert [(row.product_id, row.trend_rank) for row in top] == [(1, 1), (2, 2)]
-    assert top[1].trend_score == pytest.approx(4 / 9)
+    assert 0.0 < top[1].trend_score < top[0].trend_score <= 1.0
 
 
 def test_top_k_validation_and_deterministic_document_identity():
@@ -425,6 +441,9 @@ def test_mongo_upsert_is_idempotent_for_top_k(spark_session, monkeypatch):
 
         def __getitem__(self, _name):
             return Database()
+
+        def close(self):
+            return None
 
     import pymongo
 

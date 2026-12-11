@@ -5,14 +5,26 @@ import os
 from pathlib import Path
 import re
 
-from ..common.runtime import env_float, env_int, finite_number, positive_int
+from ..common.runtime import (
+    REPOSITORY_ROOT,
+    config_section,
+    env_float,
+    env_int,
+    finite_number,
+    positive_int,
+    read_yaml_mapping,
+)
+from ..common.spark import ICEBERG_CATALOG, ICEBERG_NAMESPACE, iceberg_table_name
 
 
 TABLES = {
     "orders": "orders",
     "prior": "order_products_prior",
     "train": "order_products_train",
-    "products": "dimensions/products",
+    "products": "products",
+    "aisles": "aisles",
+    "departments": "departments",
+    "user_features": "user_features",
 }
 
 
@@ -20,22 +32,23 @@ TABLES = {
 class Config:
     root: str = "hdfs://namenode:8020/instacart"
     master: str = "local[2]"
-    shuffle_partitions: int = 8
+    shuffle_partitions: int = 24
     seed: int = 42
     recommendation_k: int = 20
     graph_min_edge_weight: int = 2
     graph_reset_probability: float = 0.15
     graph_max_iter: int = 10
-    graph_backend: str = "graphframes"
-    graph_top_products: int | None = None
-    executor_memory: str = "1g"
+    executor_memory: str = "2560m"
     executor_cores: int = 2
-    total_cores: int = 2
-    als_blocks: int = 4
+    total_cores: int = 4
+    driver_memory: str = "1536m"
+    als_blocks: int = 16
     mongodb_uri: str = "mongodb://localhost:27017/instacart"
     mongo_database: str = "instacart"
     mongo_recommendation_collection: str = "user_recommendations"
     mongo_graph_collection: str = "product_graph_metrics"
+    catalog: str = ICEBERG_CATALOG
+    namespace: str = ICEBERG_NAMESPACE
 
     def __post_init__(self):
         if not isinstance(self.root, str) or not self.root.strip() or "\x00" in self.root or self.root.rstrip("/") in ("", "hdfs:", "file:"):
@@ -53,14 +66,10 @@ class Config:
         reset_probability = finite_number(self.graph_reset_probability, "graph_reset_probability")
         if not 0.0 < reset_probability < 1.0:
             raise ValueError("graph_reset_probability must be between 0 and 1")
-        if self.graph_backend != "graphframes":
-            raise ValueError("graph_backend must be graphframes")
-        if self.graph_top_products is not None:
-            positive_int(self.graph_top_products, "graph_top_products")
-            if self.graph_top_products < 2:
-                raise ValueError("graph_top_products must be at least two")
         if not isinstance(self.executor_memory, str) or not re.fullmatch(r"[1-9][0-9]*[mgMG]", self.executor_memory):
             raise ValueError("executor_memory must be an explicit positive Spark memory size")
+        if not isinstance(self.driver_memory, str) or not re.fullmatch(r"[1-9][0-9]*[mgMG]", self.driver_memory):
+            raise ValueError("driver_memory must be an explicit positive Spark memory size")
         if not isinstance(self.mongodb_uri, str) or not self.mongodb_uri.strip() or "\x00" in self.mongodb_uri:
             raise ValueError("mongodb_uri must not be empty")
         if not self.mongo_database:
@@ -75,25 +84,46 @@ class Config:
 
     def table(self, name: str) -> str:
         try:
-            relative = TABLES[name]
+            table_name = TABLES[name]
         except KeyError as exc:
             raise ValueError(f"Unknown Module 4 table: {name}") from exc
-        return self.root.rstrip("/") + "/curated/" + relative
+        return iceberg_table_name(table_name, namespace=self.namespace, catalog=self.catalog)
 
     def model_path(self, model_version: str) -> str:
         return self.root.rstrip("/") + "/models/als/" + model_version
 
-    def features(self) -> str:
-        """Return the optional Module 2 user-feature handoff path."""
-        return self.root.rstrip("/") + "/features/user_features"
+    @classmethod
+    def from_pipeline_config(cls, path: Path | None = None, **overrides):
+        """Load Module 4 model and graph defaults from config/pipeline.yaml."""
+        yaml_path = path if path is not None else REPOSITORY_ROOT / "config" / "pipeline.yaml"
+        root_cfg = read_yaml_mapping(yaml_path)
+        als_cfg = config_section(root_cfg, "models", "als")
+        graph_cfg = config_section(root_cfg, "models", "graph")
+        synth_cfg = config_section(root_cfg, "synthesis")
+        profile_cfg = root_cfg.get("profiles", {}).get("full", {})
+        yaml_values: dict[str, object] = {
+            "seed": int(synth_cfg["seed"]),
+            "recommendation_k": int(als_cfg["recommendation_k"]),
+            "als_blocks": int(als_cfg.get("als_blocks", cls.als_blocks)),
+            "shuffle_partitions": int(als_cfg.get("shuffle_partitions", cls.shuffle_partitions)),
+            "executor_memory": str(profile_cfg.get("executor_memory", cls.executor_memory)),
+            "driver_memory": str(profile_cfg.get("driver_memory", cls.driver_memory)),
+            "executor_cores": int(profile_cfg.get("executor_cores", cls.executor_cores)),
+            "total_cores": int(profile_cfg.get("total_cores", cls.total_cores)),
+            "graph_min_edge_weight": int(graph_cfg["min_edge_weight"]),
+            "graph_reset_probability": float(graph_cfg["reset_probability"]),
+            "graph_max_iter": int(graph_cfg["max_iter"]),
+        }
+        yaml_values.update(overrides)
+        return cls.environment(**yaml_values)
 
     @classmethod
     def environment(cls, **overrides):
         values = {
             "root": os.environ.get("MODULE4_ROOT", cls.root),
             "master": os.environ.get("SPARK_MASTER", cls.master),
-            "graph_backend": os.environ.get("MODULE4_GRAPH_BACKEND", cls.graph_backend),
             "executor_memory": os.environ.get("MODULE4_EXECUTOR_MEMORY", cls.executor_memory),
+            "driver_memory": os.environ.get("MODULE4_DRIVER_MEMORY", cls.driver_memory),
             "mongodb_uri": os.environ.get("MONGODB_URI", cls.mongodb_uri),
             "mongo_database": os.environ.get("MODULE4_MONGO_DATABASE", cls.mongo_database),
             "mongo_recommendation_collection": cls.mongo_recommendation_collection,
@@ -104,7 +134,6 @@ class Config:
             ("seed", "MODULE4_SEED", cls.seed), ("recommendation_k", "MODULE4_RECOMMENDATION_K", cls.recommendation_k),
             ("graph_min_edge_weight", "MODULE4_GRAPH_MIN_EDGE_WEIGHT", cls.graph_min_edge_weight),
             ("graph_max_iter", "MODULE4_GRAPH_MAX_ITER", cls.graph_max_iter),
-            ("graph_top_products", "MODULE4_GRAPH_TOP_PRODUCTS", cls.graph_top_products),
             ("executor_cores", "MODULE4_EXECUTOR_CORES", cls.executor_cores),
             ("total_cores", "MODULE4_TOTAL_CORES", cls.total_cores), ("als_blocks", "MODULE4_ALS_BLOCKS", cls.als_blocks),
         ):
@@ -124,7 +153,9 @@ def session(config: Config, event_dir: Path | None = None):
         config,
         event_dir,
         app_name="instacart-module4",
+        extra_config={"spark.sql.autoBroadcastJoinThreshold": "-1"},
         total_cores=config.total_cores,
         executor_memory=config.executor_memory,
         executor_cores=config.executor_cores,
+        driver_memory=config.driver_memory,
     )

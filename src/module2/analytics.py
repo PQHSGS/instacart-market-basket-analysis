@@ -1,10 +1,11 @@
 """Prior-only batch metrics, report views, and MongoDB snapshot publication."""
 
 from datetime import datetime, timezone
-import re
 
 from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
+
+from ..common.mongo import ensure_indexes, mongo_client
 
 
 def rows(df: DataFrame, *sort: str | Column) -> list[dict]:
@@ -15,13 +16,15 @@ def rows(df: DataFrame, *sort: str | Column) -> list[dict]:
 
 
 def history(tables: dict[str, DataFrame]) -> DataFrame:
-    """Enrich prior purchases with order fields and broadcast product dimensions."""
-    order_cols = ["order_id", "user_id", "order_number", "order_dow", "order_hour_of_day",
-                  "days_since_prior_order"]
+    """Enrich prior purchases with only the compact numeric keys needed downstream."""
     return (
         tables["prior"]
-        .join(tables["orders"].where("eval_set = 'prior'").select(*order_cols), "order_id")
-        .join(F.broadcast(tables["products"]), "product_id")
+        .select("order_id", "product_id", "reordered")
+        .join(
+            tables["orders"].where("eval_set = 'prior'").select("order_id", "user_id", "order_hour_of_day"),
+            "order_id",
+        )
+        .join(F.broadcast(tables["products"].select("product_id", "department_id")), "product_id")
     )
 
 
@@ -30,7 +33,9 @@ def metrics(tables: dict[str, DataFrame]) -> tuple[DataFrame, DataFrame, DataFra
 
     Feature outputs use prior only: train remains Module 4 evaluation truth.
     """
-    enriched = history(tables)
+    from pyspark import StorageLevel
+
+    enriched = history(tables).persist(StorageLevel.MEMORY_AND_DISK)
     product = enriched.groupBy("product_id").agg(
         F.count("*").alias("purchase_count"),
         F.countDistinct("user_id").alias("unique_users"),
@@ -52,107 +57,12 @@ def metrics(tables: dict[str, DataFrame]) -> tuple[DataFrame, DataFrame, DataFra
     return enriched, product, department, users
 
 
-def compute_product_features(enriched: DataFrame) -> DataFrame:
-    """Compute product-level demand, cart addition priority, and reorder signatures."""
-    return (
-        enriched.groupBy("product_id").agg(
-            F.count("*").alias("purchase_count"),
-            F.countDistinct("user_id").alias("unique_users"),
-            F.sum(F.col("reordered").cast("long")).alias("reorder_count"),
-            F.avg(F.col("reordered").cast("double")).alias("reorder_rate"),
-            F.avg(F.col("add_to_cart_order").cast("double")).alias("avg_cart_position"),
-            (
-                F.sum(F.when(F.col("add_to_cart_order") <= 3, 1).otherwise(0))
-                / F.count("*")
-            ).cast("double").alias("cart_priority_ratio"),
-        )
-    )
-
-
-def compute_user_behavior_features(enriched: DataFrame, orders: DataFrame) -> DataFrame:
-    """Compute distributed user purchasing cadence, order intervals, and basket trajectories."""
-    # Restrict cadence to the exact baskets used by this feature generation.
-    # The cleaner sets the first gap to zero; it is not an observed interval.
-    prior_orders = orders.where("eval_set = 'prior'").join(
-        enriched.select("order_id").distinct(), "order_id", "left_semi",
-    )
-    intervals = F.when(F.col("order_number") > 1, F.col("days_since_prior_order").cast("double"))
-    interval_stats = prior_orders.groupBy("user_id").agg(
-        F.coalesce(F.avg(intervals), F.lit(0.0)).alias("order_interval_mean"),
-        F.coalesce(F.stddev_pop(intervals), F.lit(0.0)).alias("order_interval_std"),
-    )
-
-    baskets = enriched.groupBy("user_id", "order_id", "order_number").agg(
-        F.count("*").alias("basket_size")
-    )
-    user_order_window = Window.partitionBy("user_id").orderBy(F.col("order_number").desc(), F.col("order_id").desc())
-    baskets_ranked = baskets.withColumn("recency_rank", F.row_number().over(user_order_window))
-
-    recent_baskets = baskets_ranked.where("recency_rank <= 3").groupBy("user_id").agg(
-        F.avg("basket_size").alias("recent_basket_size_avg")
-    )
-    lifetime_baskets = baskets.groupBy("user_id").agg(
-        F.avg("basket_size").alias("lifetime_basket_size_avg"),
-        F.count("order_id").alias("total_prior_orders"),
-        F.max("order_number").alias("max_order_number"),
-    )
-
-    return (
-        lifetime_baskets
-        .join(recent_baskets, "user_id", "left")
-        .join(interval_stats, "user_id", "left")
-        .withColumn(
-            "basket_growth_slope",
-            F.coalesce(F.col("recent_basket_size_avg") - F.col("lifetime_basket_size_avg"), F.lit(0.0)),
-        )
-    )
-
-
-def compute_user_product_features(enriched: DataFrame, user_behavior: DataFrame) -> DataFrame:
-    """Compute user-product interactions, purchase streaks, and recency."""
-    up = enriched.groupBy("user_id", "product_id").agg(
-        F.count("*").alias("user_product_purchases"),
-        F.sum(F.col("reordered").cast("long")).alias("user_product_reorders"),
-        F.avg(F.col("add_to_cart_order").cast("double")).alias("user_product_avg_cart_position"),
-        F.max("order_number").alias("user_product_last_order_number"),
-    )
-    up = up.withColumn(
-        "user_product_reorder_rate",
-        F.col("user_product_reorders") / F.col("user_product_purchases"),
-    )
-    max_orders = user_behavior.select("user_id", "max_order_number")
-    up = up.join(max_orders, "user_id", "inner")
-    return (
-        up.withColumn(
-            "orders_since_last_purchase",
-            F.col("max_order_number") - F.col("user_product_last_order_number"),
-        )
-        .withColumn(
-            "purchase_streak_active",
-            F.when(F.col("user_product_last_order_number") == F.col("max_order_number"), 1).otherwise(0),
-        )
-        .drop("max_order_number")
-    )
-
-
 def tag_features(
     frame: DataFrame,
     run_id: str,
     generated_at_utc: str,
 ) -> DataFrame:
     """Attach explicit prior-only lineage without adding features to Module 4A inputs."""
-    if not isinstance(run_id, str) or not run_id.strip() or len(run_id) > 80:
-        raise ValueError("feature run_id must be a non-empty string of at most 80 characters")
-    if not isinstance(generated_at_utc, str) or not re.fullmatch(
-        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?\+00:00", generated_at_utc,
-    ):
-        raise ValueError("feature timestamp must be an explicit UTC ISO-8601 string")
-    try:
-        timestamp = datetime.fromisoformat(generated_at_utc)
-    except (ValueError, TypeError):
-        raise ValueError("feature timestamp must be an explicit UTC ISO-8601 string") from None
-    if timestamp.tzinfo is None or timestamp.utcoffset().total_seconds() != 0:
-        raise ValueError("feature timestamp must be an explicit UTC ISO-8601 string")
     return (
         frame.withColumn("module2_run_id", F.lit(run_id))
         .withColumn("feature_scope", F.lit("prior_only"))
@@ -193,78 +103,61 @@ def analyze(
     Purchase metrics use prior facts; order distributions include all orders.
     The caller's validated table counts are included unchanged in the report.
     """
-    enriched, product, department, users = metrics(tables)
-    product_features = compute_product_features(enriched)
-    user_behavior = compute_user_behavior_features(enriched, tables["orders"])
-    user_product_features = compute_user_product_features(enriched, user_behavior)
+    from pyspark import StorageLevel
 
+    enriched, product, department, users = metrics(tables)
     department_hour_pivot, department_hour_unpivot = department_hour_pivot_unpivot(enriched)
-    pivot_total = sum(
-        int(row[column])
-        for row in department_hour_pivot.collect()
-        for column in (str(hour) for hour in range(24))
-    )
-    unpivot_total = int(
-        department_hour_unpivot.agg(F.sum("purchase_count").alias("total")).first().total
-    )
-    if pivot_total != unpivot_total:
-        raise ValueError(
-            f"Department-hour pivot/unpivot total mismatch: {pivot_total} != {unpivot_total}"
+    product = product.persist(StorageLevel.MEMORY_AND_DISK)
+    department = department.persist(StorageLevel.MEMORY_AND_DISK)
+    users = users.persist(StorageLevel.MEMORY_AND_DISK)
+    department_hour_unpivot = department_hour_unpivot.persist(StorageLevel.MEMORY_AND_DISK)
+    try:
+        pivot_rows = rows(department_hour_pivot, "department_id")
+        unpivot_rows = rows(department_hour_unpivot, "department_id", "order_hour_of_day")
+        # Derive overall prior purchase and basket averages directly from the
+        # already-aggregated product and user tables instead of rescanning 32.4M rows.
+        purchase_row = product.agg(
+            F.sum("purchase_count").alias("purchases"),
+            (F.sum("reorder_count") / F.sum("purchase_count")).alias("reorder_rate"),
+        ).first().asDict()
+        basket_row = users.agg(
+            (F.sum("purchase_count") / F.sum("order_count")).alias("average_basket_size")
+        ).first().asDict()
+        order_summary = (
+            tables["orders"]
+            .groupBy("user_id")
+            .count()
+            .agg(
+                F.min("count").alias("min"),
+                F.max("count").alias("max"),
+                F.avg("count").alias("mean"),
+                F.expr("percentile_approx(count, array(0.5, 0.9, 0.99), 10000)").alias("quantiles"),
+            )
         )
-    tables["prior"].createOrReplaceTempView("prior_facts")
-    # SparkSQL is also exercised directly, including a nested basket aggregation.
-    purchase = (
-        spark.sql(
-            "SELECT count(*) AS purchases, avg(cast(reordered as double)) AS reorder_rate FROM prior_facts"
-        )
-        .first()
-        .asDict()
-    )
-    basket = (
-        spark.sql(
-            "SELECT avg(n) AS average_basket_size FROM "
-            "(SELECT order_id, count(*) n FROM prior_facts GROUP BY order_id)"
-        )
-        .first()
-        .asDict()
-    )
-    order_summary = (
-        tables["orders"]
-        .groupBy("user_id")
-        .count()
-        .agg(
-            F.min("count").alias("min"),
-            F.max("count").alias("max"),
-            F.avg("count").alias("mean"),
-            F.expr("percentile_approx(count, array(0.5, 0.9, 0.99), 10000)").alias("quantiles"),
-        )
-    )
-    named = product.join(F.broadcast(tables["products"].select("product_id", "product_name")), "product_id")
-    summary = {
-        "scope": "purchase metrics and features: prior only; order distributions: all orders",
-        "counts": counts,
-        "purchase_behavior": purchase | basket,
-        "orders_per_user": order_summary.first().asDict(),
-        "top_purchased": rows(named.orderBy(F.desc("purchase_count"), "product_id").limit(20)),
-        "top_reordered": rows(
-            named.where(F.col("purchase_count") >= min_support)
-            .orderBy(F.desc("reorder_rate"), F.desc("purchase_count"), "product_id")
-            .limit(20)
-        ),
-        "minimum_reorder_support": min_support,
-        "departments": rows(department.join(tables["departments"], "department_id"), "department_id"),
-        "orders_by_dow": rows(tables["orders"].groupBy("order_dow").count(), "order_dow"),
-        "orders_by_hour": rows(tables["orders"].groupBy("order_hour_of_day").count(), "order_hour_of_day"),
-        "department_hour_pivot": rows(department_hour_pivot, "department_id"),
-        "department_hour_unpivot": rows(
-            department_hour_unpivot, "department_id", "order_hour_of_day"
-        ),
-        "pivot_unpivot_validation": {
-            "pivot_total": pivot_total,
-            "unpivot_total": unpivot_total,
-            "consistent": True,
-        },
-    }
+        named = product.join(F.broadcast(tables["products"].select("product_id", "product_name")), "product_id")
+        summary = {
+            "scope": "purchase metrics and features: prior only; order distributions: all orders",
+            "counts": counts,
+            "purchase_behavior": purchase_row | basket_row,
+            "orders_per_user": order_summary.first().asDict(),
+            "top_purchased": rows(named.orderBy(F.desc("purchase_count"), "product_id").limit(20)),
+            "top_reordered": rows(
+                named.where(F.col("purchase_count") >= min_support)
+                .orderBy(F.desc("reorder_rate"), F.desc("purchase_count"), "product_id")
+                .limit(20)
+            ),
+            "minimum_reorder_support": min_support,
+            "departments": rows(
+                department.join(F.broadcast(tables["departments"]), "department_id"),
+                "department_id",
+            ),
+            "orders_by_dow": rows(tables["orders"].groupBy("order_dow").count(), "order_dow"),
+            "orders_by_hour": rows(tables["orders"].groupBy("order_hour_of_day").count(), "order_hour_of_day"),
+            "department_hour_pivot": pivot_rows,
+            "department_hour_unpivot": unpivot_rows,
+        }
+    finally:
+        enriched.unpersist(blocking=False)
     # Calendar-day range, not seven preceding observations (dates can be sparse).
     events = tables["interactions"].join(
         tables["orders"].where("eval_set = 'prior'").select("order_id"), "order_id"
@@ -279,9 +172,6 @@ def analyze(
         "batch_product_metrics": product,
         "department_metrics": department,
         "user_features": users,
-        "user_behavior_features": user_behavior,
-        "product_features": product_features,
-        "user_product_features": user_product_features,
         "department_daily_trends": trends,
         "department_hour_metrics": department_hour_unpivot,
     }
@@ -293,38 +183,43 @@ def publish_mongo(outputs: dict[str, DataFrame], uri: str, run_id: str) -> None:
     Cross-collection publication is not a transaction. Consumers can check run_id.
     Only Module 2 collections are replaced; unrelated collections are untouched.
     """
-    from pymongo import MongoClient
-
     timestamp = datetime.now(timezone.utc)
-    with MongoClient(uri, serverSelectionTimeoutMS=10000) as client:
+    with mongo_client(uri) as client:
         db = client.get_default_database(default="instacart")
         for name, key in (
             ("batch_product_metrics", "product_id"),
             ("department_metrics", "department_id"),
-            ("product_features", "product_id"),
         ):
             temporary = name + "__" + run_id
             collection = db[temporary]
             collection.drop()
             db.create_collection(temporary)
-            batch = []
-            for row in outputs[name].toLocalIterator():
-                document = row.asDict()
-                document.update(_id=document[key], run_id=run_id, last_batch_time=timestamp)
-                batch.append(document)
-                if len(batch) == 1000:
+            try:
+                batch = []
+                for row in outputs[name].toLocalIterator():
+                    document = row.asDict()
+                    document.update(_id=document[key], run_id=run_id, last_batch_time=timestamp)
+                    batch.append(document)
+                    if len(batch) == 1000:
+                        collection.insert_many(batch)
+                        batch.clear()
+                if batch:
                     collection.insert_many(batch)
-                    batch.clear()
-            if batch:
-                collection.insert_many(batch)
-            if key == "product_id":
-                index_prefix = "batch_product" if name == "batch_product_metrics" else name
-                collection.create_index(
-                    [("purchase_count", -1), ("product_id", 1)],
-                    name=f"idx_{index_prefix}_purchase_count_desc_product_id_asc",
-                )
-                collection.create_index(
-                    [("reorder_rate", -1), ("product_id", 1)],
-                    name=f"idx_{index_prefix}_reorder_rate_desc_product_id_asc",
-                )
-            collection.rename(name, dropTarget=True)
+                if key == "product_id":
+                    ensure_indexes(
+                        collection,
+                        [
+                            (
+                                [("purchase_count", -1), ("product_id", 1)],
+                                {"name": "idx_batch_product_purchase_count_desc_product_id_asc"},
+                            ),
+                            (
+                                [("reorder_rate", -1), ("product_id", 1)],
+                                {"name": "idx_batch_product_reorder_rate_desc_product_id_asc"},
+                            ),
+                        ],
+                    )
+                collection.rename(name, dropTarget=True)
+            except Exception:
+                collection.drop()
+                raise

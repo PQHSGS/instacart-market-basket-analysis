@@ -1,12 +1,14 @@
 """Single-user orchestration for the verified Module 4C serving path."""
 
 from __future__ import annotations
-from ...common.runtime import aware_utc_millisecond
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from src.common.mongo import mongo_client
+from src.common.runtime import aware_utc_millisecond
 from src.module3.trend_bundle import BUNDLE_COLLECTION_NAME
 from src.module4.config import Config as Module4Config
 
@@ -73,7 +75,6 @@ class HybridServingResult:
     idempotent: bool
 
 
-
 def _validate_request(
     config: Module4Config,
     user_id: Any,
@@ -98,9 +99,7 @@ def _validate_request(
     if not isinstance(ranking_config, HybridRankingConfig):
         raise HybridServingRequestError("ranking_config must be a HybridRankingConfig")
     event_time = aware_utc_millisecond(as_of_event_time, "as_of_event_time", error=HybridServingRequestError)
-    if max_event_age is not None and (
-        not isinstance(max_event_age, timedelta) or max_event_age < timedelta(0)
-    ):
+    if max_event_age is not None and (not isinstance(max_event_age, timedelta) or max_event_age < timedelta(0)):
         raise HybridServingRequestError("max_event_age must be a nonnegative timedelta or None")
     processing_time = (
         None
@@ -114,12 +113,8 @@ def _validate_trend_result(result: Any, requested_namespace: str) -> TrendSnapsh
     if not isinstance(result, TrendSnapshotReadResult):
         raise HybridServingContractError("C5 did not return a TrendSnapshotReadResult")
     if not isinstance(result.status, str) or result.status not in _SUPPORTED_TREND_STATUSES:
-        raise HybridServingContractError(
-            f"C5 returned unsupported trend availability status {result.status!r}"
-        )
-    if type(result.available) is not bool:
-        raise HybridServingContractError("C5 trend availability must be a boolean")
-    if result.available is not (result.status == "available"):
+        raise HybridServingContractError(f"C5 returned unsupported trend availability status {result.status!r}")
+    if type(result.available) is not bool or result.available is not (result.status == "available"):
         raise HybridServingContractError("C5 trend status and availability disagree")
     if result.source_namespace != requested_namespace:
         raise HybridServingContractError("C5 returned a different trend source namespace")
@@ -130,17 +125,12 @@ def _validate_trend_result(result: Any, requested_namespace: str) -> TrendSnapsh
     return result
 
 
-def _validate_publication(
-    publication: Any,
-    prepared: PreparedHybridSnapshot,
-) -> HybridPublicationResult:
+def _validate_publication(publication: Any, prepared: PreparedHybridSnapshot) -> HybridPublicationResult:
     if not isinstance(publication, HybridPublicationResult):
         raise HybridServingPublicationError("C6 did not return a HybridPublicationResult")
     expected_pointer_id = f"hybrid:{prepared.user_id}"
     if publication.status not in _READY_PUBLICATION_STATUSES:
-        raise HybridServingPublicationError(
-            f"C6 returned non-ready publication status {publication.status!r}"
-        )
+        raise HybridServingPublicationError(f"C6 returned non-ready publication status {publication.status!r}")
     if (
         publication.user_id != prepared.user_id
         or publication.serving_version != prepared.serving_version
@@ -150,16 +140,8 @@ def _validate_publication(
         or publication.reason != prepared.reason
         or publication.pointer_id != expected_pointer_id
     ):
-        raise HybridServingPublicationError(
-            "C6 publication identity does not match the prepared user snapshot"
-        )
+        raise HybridServingPublicationError("C6 publication identity does not match the prepared user snapshot")
     return publication
-
-
-def _mongo_client(config: Module4Config) -> Any:
-    from pymongo import MongoClient
-
-    return MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=10000)
 
 
 def serve_hybrid_user(
@@ -174,34 +156,20 @@ def serve_hybrid_user(
     client: Any | None = None,
     trend_collection: Any | None = None,
 ) -> HybridServingResult:
-    """Capture, rank, prepare and publish recommendations for one user.
-
-    ``as_of_event_time`` is required and never defaults to wall-clock time.
-    C3 owns its accepted short publication-lock scope; C6 owns final A/B
-    generation verification and the per-user readiness pointer promotion.
-    """
+    """Capture, rank, prepare and publish recommendations for one user."""
     event_time, processing_time = _validate_request(
-        config,
-        user_id,
-        source_namespace,
-        as_of_event_time,
-        ranking_config,
-        max_event_age,
-        processing_time_utc,
+        config, user_id, source_namespace, as_of_event_time, ranking_config, max_event_age, processing_time_utc
     )
 
-    owned_client = None
-    serving_client = client
-    if trend_collection is None and serving_client is None:
-        owned_client = _mongo_client(config)
-        serving_client = owned_client
-
-    try:
-        if trend_collection is None:
-            trend_collection = serving_client[config.mongo_database][BUNDLE_COLLECTION_NAME]
+    with (mongo_client(config.mongodb_uri) if client is None else nullcontext(client)) as serving_client:
+        active_trend_collection = (
+            serving_client[config.mongo_database][BUNDLE_COLLECTION_NAME]
+            if trend_collection is None
+            else trend_collection
+        )
         trend_result = _validate_trend_result(
             read_verified_trend_snapshot(
-                trend_collection,
+                active_trend_collection,
                 source_namespace=source_namespace,
                 as_of_event_time=event_time,
                 max_event_age=max_event_age,
@@ -211,14 +179,13 @@ def serve_hybrid_user(
         )
 
         prospective_ids = (
-            tuple(row.product_id for row in trend_result.trend_recommendations)
-            if trend_result.available
-            else ()
+            tuple(row.product_id for row in trend_result.trend_recommendations) if trend_result.available else ()
         )
         captured = capture_verified_user_sources(
             config,
             user_id,
             prospective_trend_product_ids=prospective_ids,
+            client=serving_client,
         )
         if not isinstance(captured, CapturedUserSources):
             raise HybridServingContractError("C3 did not return CapturedUserSources")
@@ -230,6 +197,7 @@ def serve_hybrid_user(
             captured.product_catalog,
             captured.source_context,
             ranking_config,
+            pagerank_bounds=captured.pagerank_bounds,
         )
         prepared = prepare_hybrid_snapshot(
             captured,
@@ -247,8 +215,7 @@ def serve_hybrid_user(
             )
         except Exception as exc:
             raise HybridServingPublicationError(
-                f"C6 publication failed for user {user_id} and serving version "
-                f"{prepared.serving_version}"
+                f"C6 publication failed for user {user_id} and serving version {prepared.serving_version}"
             ) from exc
         publication = _validate_publication(publication, prepared)
 
@@ -283,9 +250,6 @@ def serve_hybrid_user(
             generated_at=publication.generated_at,
             idempotent=publication.idempotent,
         )
-    finally:
-        if owned_client is not None:
-            owned_client.close()
 
 
 __all__ = [

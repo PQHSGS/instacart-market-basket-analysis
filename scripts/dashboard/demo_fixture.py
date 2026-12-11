@@ -30,7 +30,6 @@ from pyspark.sql.types import (
     TimestampType,
 )
 
-from src.module2.analytics import compute_product_features, tag_features
 from src.module2.analytics import metrics as module2_metrics
 from src.module2.analytics import publish_mongo as publish_module2
 from src.module3.config import Config as Module3Config
@@ -57,10 +56,9 @@ NAMESPACE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}\Z")
 WARM_USER_ID = 601
 FALLBACK_USER_ID = 602
 EMPTY_USER_ID = 603
-UNKNOWN_USER_ID = 9999
-SOURCE_RUN_ID = "module4d-demo-source-001"
-MODEL_VERSION = "module4d-demo-als-v1"
-GRAPH_VERSION = "module4d-demo-graph-v1"
+SOURCE_RUN_ID = "demo-run-1"
+MODEL_VERSION = "demo-als"
+GRAPH_VERSION = "demo-graph"
 SCOPE = "synthetic-demonstration-window"
 
 
@@ -120,22 +118,16 @@ def _seed_batch(spark: SparkSession, admin_uri: str, database_name: str) -> dict
         ],
         ["product_id", "department_id", "product_name"],
     )
-    enriched, product_metrics, department_metrics, _user_metrics = module2_metrics(
+    _enriched, product_metrics, department_metrics, _user_metrics = module2_metrics(
         {"prior": prior, "orders": orders, "products": products}
     )
-    admin_uri_for_publish = admin_uri
-    if parse_uri(admin_uri_for_publish).get("database") != database_name:
-        raise RuntimeError("Module 2 publisher URI must select the isolated demo database")
-    run_id = "module4d-demo-batch-001"
+    run_id = "demo-batch-1"
     publish_module2(
         {
             "batch_product_metrics": product_metrics,
             "department_metrics": department_metrics,
-            "product_features": tag_features(
-                compute_product_features(enriched), run_id, datetime.now(timezone.utc).isoformat(),
-            ),
         },
-        admin_uri_for_publish,
+        admin_uri,
         run_id,
     )
     return {"run_id": run_id, "products": 4, "departments": 3, "scope": "prior-only item purchases"}
@@ -196,10 +188,6 @@ def _seed_trends(spark: SparkSession, database: Any, namespace: str, now: dateti
     )
     if report.bundles_created != 2:
         raise RuntimeError(f"expected two new finalized trend bundles, got {report.bundles_created}")
-    database[BUNDLE_COLLECTION_NAME].create_index(
-        [("source_namespace", 1), ("window_end", -1)],
-        name=TREND_SELECTION_INDEX_NAME,
-    )
     bundles = list(database[BUNDLE_COLLECTION_NAME].find({"source_namespace": namespace}).sort("window_end", 1))
     if len(bundles) != 2 or len({bundle["content_sha256"] for bundle in bundles}) != 2:
         raise RuntimeError("Module 3 writer did not publish two distinct hashed finalized bundles")
@@ -225,13 +213,13 @@ def _seed_ab(spark: SparkSession, admin_client: MongoClient, database_name: str)
         recommendation_k=20,
     )
     recommendation_rows = [
-        (user_id, 1001 + (user_id - WARM_USER_ID) * 20 + rank - 1, float(21 - rank), rank)
+        (user_id, 1001 + (user_id - WARM_USER_ID) * 20 + rank - 1, float(21 - rank), rank, "unified_logreg")
         for user_id in (WARM_USER_ID, FALLBACK_USER_ID)
         for rank in range(1, 21)
     ]
     recommendation_frame = spark.createDataFrame(
         recommendation_rows,
-        ["user_id", "product_id", "als_score", "als_rank"],
+        ["user_id", "product_id", "als_score", "als_rank", "ranker_model"],
     )
     graph_rows = [
         (product_id, f"Fixture product {product_id}", 4, 15, product_id / 100_000.0)
@@ -290,7 +278,7 @@ def _publish_hybrid(
         user_id=WARM_USER_ID,
         source_namespace=namespace,
         as_of_event_time=as_of,
-        ranking_config=HybridRankingConfig(lambda_weight=0.7),
+        ranking_config=HybridRankingConfig.from_pipeline_config(),
         processing_time_utc=processing_time,
         client=admin_client,
     )
@@ -299,7 +287,7 @@ def _publish_hybrid(
         user_id=WARM_USER_ID,
         source_namespace=namespace,
         as_of_event_time=as_of,
-        ranking_config=HybridRankingConfig(lambda_weight=0.7),
+        ranking_config=HybridRankingConfig.from_pipeline_config(),
         processing_time_utc=processing_time,
         client=admin_client,
     )
@@ -313,7 +301,7 @@ def _publish_hybrid(
         user_id=FALLBACK_USER_ID,
         source_namespace=namespace,
         as_of_event_time=fallback_as_of,
-        ranking_config=HybridRankingConfig(lambda_weight=0.7),
+        ranking_config=HybridRankingConfig.from_pipeline_config(),
         processing_time_utc=processing_time,
         client=admin_client,
     )
@@ -322,7 +310,7 @@ def _publish_hybrid(
         user_id=EMPTY_USER_ID,
         source_namespace=namespace,
         as_of_event_time=fallback_as_of,
-        ranking_config=HybridRankingConfig(lambda_weight=0.7),
+        ranking_config=HybridRankingConfig.from_pipeline_config(),
         processing_time_utc=processing_time,
         client=admin_client,
     )
@@ -434,7 +422,6 @@ def seed() -> dict[str, Any]:
         appname="module4d-demo-fixture-admin",
     )
     database_owned = False
-    user_created = False
     spark = None
     try:
         client.admin.command("ping")
@@ -465,7 +452,6 @@ def seed() -> dict[str, Any]:
             pwd=reader_password,
             roles=[{"role": "read", "db": database_name}],
         )
-        user_created = True
         readonly_uri = (
             f"mongodb://{reader_name}:{reader_password}@module4d-mongo:27017/"
             f"{database_name}?authSource={database_name}"
@@ -495,11 +481,6 @@ def seed() -> dict[str, Any]:
             "credentials_reported": False,
         }
     except Exception:
-        if user_created:
-            try:
-                client[database_name].command("dropUser", reader_name)
-            except Exception:
-                pass
         if database_owned:
             client.drop_database(database_name)
         raise

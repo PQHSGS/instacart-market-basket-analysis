@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -9,7 +10,7 @@ import pytest
 from src.module1.config import SyntheticConfig
 from src.module1 import clean as raw_clean
 from src.module1.event_reader import SCHEMA_FIELDS, event_sort_key, iter_ordered_events
-from src.module1.generate import expand_events, finalize, prepare_orders
+from src.module1.generate import expand_events, finalize, main as generate_main, prepare_orders
 from src.module1.producer import main as producer_main, publish_rows
 from src.module1 import producer as replay
 
@@ -198,7 +199,7 @@ def test_cart_sequence_checks_internal_gaps(tmp_path, last_position):
 
 
 def test_kubernetes_synthetic_fixture_passes_all_cleaning_gates(tmp_path, monkeypatch):
-    from scripts.k8s.fixture_data import write_fixture
+    from scripts.k8s.common import write_fixture
     data_dir = tmp_path / "data"
     write_fixture(data_dir / "raw")
     monkeypatch.setattr("sys.argv", ["clean", "--data-dir", str(data_dir)])
@@ -375,9 +376,15 @@ def test_raw_gap_rejects_missing_scalars_with_a_diagnostic(tmp_path, row, missin
     with pytest.raises(raw_clean.RawInputValidationError) as failure:
         raw_clean._validate_raw_tables(tables)
 
-    assert failure.value.diagnostics == (
-        f"orders.csv row {row + 2}: days_since_prior_order must be blank or a finite number in [0, 30]",
-    )
+    if row == 0:
+        assert failure.value.diagnostics == (
+            "orders.csv row 2: days_since_prior_order must be blank or a finite number in [0, 30]",
+            "orders.csv row 2: days_since_prior_order must be blank for order_number 1",
+        )
+    else:
+        assert failure.value.diagnostics == (
+            f"orders.csv row {row + 2}: days_since_prior_order must be blank or a finite number in [0, 30]",
+        )
 
 
 @pytest.mark.parametrize(
@@ -418,7 +425,7 @@ def test_raw_gap_six_file_cleaning_publishes_expected_values_and_schema(tmp_path
     raw_before = {path.name: path.read_bytes() for path in raw_dir.iterdir()}
     output = tmp_path / "clean"
     monkeypatch.setattr(
-        "sys.argv", ["clean", "--data-dir", str(data_dir), "--output-dir", str(output), "--validate"]
+        "sys.argv", ["clean", "--data-dir", str(data_dir), "--output-dir", str(output)]
     )
 
     assert raw_clean.main() == 0
@@ -478,6 +485,8 @@ def test_clean_publication_rejects_raw_input_overlap_without_touching_sources(tm
 
 
 def test_clean_publication_rejects_symlink_aliases(tmp_path):
+    if os.name == "nt":
+        pytest.skip("directory symlinks require POSIX or Windows Developer Mode")
     data_dir = tmp_path / "data"
     raw_dir = data_dir / "raw"
     raw_dir.mkdir(parents=True)
@@ -603,6 +612,27 @@ def test_sorted_input_limit_stops_source_iteration(tmp_path):
     assert stats["source_rows"] == stats["emitted_rows"] == 2
 
 
+def test_generate_sort_by_event_time_preserves_partition_columns(tmp_path):
+    orders, prior, products = _generation_fixture()
+    clean_dir = tmp_path / "clean"
+    out_dir = tmp_path / "out"
+    clean_dir.mkdir()
+    orders.to_parquet(clean_dir / "orders.parquet", index=False)
+    prior.to_parquet(clean_dir / "order_products__prior.parquet", index=False)
+    prior.iloc[0:0].to_parquet(clean_dir / "order_products__train.parquet", index=False)
+    products.to_parquet(clean_dir / "products.parquet", index=False)
+
+    assert generate_main(
+        ["--data-dir", str(clean_dir), "--output-dir", str(out_dir), "--sort-by-event-time"]
+    ) == 0
+
+    table = pq.read_table(out_dir / "events.parquet")
+    assert table["synthetic_date"].null_count == 0
+    assert table["order_number"].null_count == 0
+    rows = table.select(["event_time_epoch_ms", "user_id", "order_id", "add_to_cart_order", "event_id"]).to_pylist()
+    assert rows == sorted(rows, key=event_sort_key)
+
+
 class _Future:
     def __init__(self, error=None):
         self.error = error
@@ -646,7 +676,6 @@ def test_delivery_acknowledgement_accounting_success_and_failure():
         replay_speed=0,
         target_events_per_second=0,
         start_delay_seconds=0,
-        injections={},
     )
     assert (success["attempted_events"], success["acked_events"], success["failed_events"]) == (
         3,
@@ -661,7 +690,6 @@ def test_delivery_acknowledgement_accounting_success_and_failure():
         replay_speed=0,
         target_events_per_second=0,
         start_delay_seconds=0,
-        injections={},
     )
     assert (failed["attempted_events"], failed["acked_events"], failed["failed_events"]) == (
         3,
@@ -669,42 +697,6 @@ def test_delivery_acknowledgement_accounting_success_and_failure():
         1,
     )
     assert "delivery failed" in failed["failure_samples"][0]
-
-
-def _publish_with_injections(injections):
-    producer = _Producer()
-    publish_rows(
-        producer,
-        _event_rows()[2:3],
-        topic="events",
-        replay_speed=0,
-        target_events_per_second=0,
-        start_delay_seconds=0,
-        injections=injections,
-    )
-    return [value for _topic, _key, value in producer.sent]
-
-
-def test_duplicate_injection_reuses_source_event_id():
-    messages = _publish_with_injections({"dup": 1.0})
-    assert len(messages) == 2
-    assert messages[0]["event_id"] == messages[1]["event_id"] == "e2"
-
-
-def test_late_injection_has_older_time_and_deterministic_distinct_id():
-    first = _publish_with_injections({"late": 1.0})
-    second = _publish_with_injections({"late": 1.0})
-    assert len(first) == len(second) == 2
-    assert first[1]["event_id"] == second[1]["event_id"] == "e2__late_1"
-    assert first[1]["event_id"] != first[0]["event_id"]
-    assert first[1]["event_time_epoch_ms"] < first[0]["event_time_epoch_ms"]
-
-
-def test_duplicate_and_late_injections_remain_distinguishable():
-    original, duplicate, late = _publish_with_injections({"dup": 1.0, "late": 1.0})
-    assert duplicate["event_id"] == original["event_id"]
-    assert late["event_id"] == "e2__late_1"
-    assert late["event_id"] != duplicate["event_id"]
 
 
 def test_producer_returns_nonzero_and_writes_receipt_on_delivery_failure(tmp_path):
@@ -763,8 +755,7 @@ class _LifecycleProducer(_Producer):
 
 
 def _publish(producer, rows, **overrides):
-    options = dict(topic="events", replay_speed=0, target_events_per_second=0,
-                   start_delay_seconds=0, injections={})
+    options = dict(topic="events", replay_speed=0, target_events_per_second=0, start_delay_seconds=0)
     return publish_rows(producer, rows, **(options | overrides))
 
 

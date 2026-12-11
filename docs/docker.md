@@ -9,8 +9,7 @@ and script directory map.
 | Target | Base | Runtime and copied repository resources |
 |---|---|---|
 | `spark` | Spark 3.5.5 / Java 17 / Python 3.10 | Pipeline and Spark tests; dependency manifests and verified Kafka/GraphFrames jars |
-| `api` | Internal `spark` stage | FastAPI/C5/C6 and fixture validation; Python sources/tests, selected scripts, five curated reports |
-| `ui` | Python 3.14 slim | Streamlit 1.65.0; only UI Python code and its two manifests; UID/GID 10001 |
+| `api` | Internal `spark` stage | FastAPI/C5/C6, self-contained 3-tab Web Control Room, and fixture validation; Python sources/tests, selected scripts, curated reports |
 | `browser` | Playwright Python 1.63.0 noble | Separate Chromium E2E runtime; browser manifest and accepted E2E script; `pwuser` |
 | `k8s-runner` | Internal `spark` stage | Bounded Module 4 API/runtime sources, registered evidence files, and Kubernetes API-readiness probe; UID/GID 10001 |
 | `pipeline` | Internal `spark` stage | Module 1–4 pipeline sources, Kubernetes tasks, evidence fixtures and runtime inventory; UID/GID 10001 |
@@ -18,14 +17,10 @@ and script directory map.
 The external base digests are unchanged:
 
 - Spark: `sha256:96dc2bada923824300e1ece564389258934655ba6f463d6daff8753ff0c639ce`.
-- UI: `sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170`.
 - Browser: `sha256:72bd171a9ffc2b4b59532aaa6210e21014d07093120dc25528870c0b840da1f0`.
 - Demo MongoDB 7.0.16: `sha256:c630c59342c1493d50345136df2af14a76b9e827dd5316bfabee07a0880a5f3a`.
 
-API inherits Spark for the accepted C5 imports and fixture validation. Starting
-FastAPI does not create a Spark session. UI and browser build independently of
-Spark. `MODULE4D_UI_DEV=1` adds the existing pinned pytest dependency to `ui`
-for tests; the default runtime retains its accepted dependencies and command.
+API inherits Spark for the accepted C5 imports and fixture validation, and serves the self-contained 3-tab HTML/JS Web Control Room at `/`. Starting FastAPI does not create a Spark session. Browser builds independently of Spark.
 
 ## Build each image
 
@@ -34,10 +29,7 @@ Always select a target explicitly from the repository root:
 ```bash
 docker build -f Dockerfile --target spark -t instacart-spark:3.5.5 .
 docker build -f Dockerfile --target api -t instacart-module4d-api:local .
-docker build -f Dockerfile --target ui -t instacart-module4d-ui:local .
 docker build -f Dockerfile --target browser -t instacart-module4d-browser:local .
-docker build -f Dockerfile --target ui --build-arg MODULE4D_UI_DEV=1 \
-  -t instacart-module4d-ui-dev:local .
 ```
 
 Main `compose.yaml` selects `spark` for master and worker and retains the
@@ -111,29 +103,27 @@ existing source CSVs. Keep and inspect any existing files before fetching.
 Clean first, then generate one feed at a time. The cleaner requires all six
 inputs, validates raw domains/keys/relationships and contiguous cart positions,
 and rejects inconsistent weekday reconstruction before publishing. It replaces
-only a recognized owned output directory after staging all outputs. Its
-`--validate` option prints statistics; mandatory validation runs without it.
+only a recognized owned output directory after staging all outputs. Mandatory validation runs on every clean execution.
 Generation reuses its selected output directory and replaces the feed file and
 manifest there; retain any existing feed before selecting the same path.
 
 ```bash
-python3 -m src.module1.clean --validate
+python3 -m src.module1.clean
 
 # Historical feed presets: 1 week, 1 month (4 weeks), or 3 months (13 weeks).
 python3 -m src.module1.generate --scenario default --scatter-weeks 1 \
-  --out-dir data/synthesized/scatter_1w
+  --output-dir data/synthesized/scatter_1w
 python3 -m src.module1.generate --scenario default --scatter-weeks 4 \
-  --out-dir data/synthesized/scatter_1m
+  --output-dir data/synthesized/scatter_1m
 python3 -m src.module1.generate --scenario default --scatter-weeks 13 \
-  --out-dir data/synthesized/scatter_3m
+  --output-dir data/synthesized/scatter_3m
 ```
 
 Generation reads `data/clean/`, defaults to seed 42 and 20,000 users per
 processing batch, and writes `events.parquet` and `manifest.json` in each
 selected output directory. The manifest records the seed/configuration, span,
 daily counts, and monotonicity result. Generation is deterministic for the
-same source and seed regardless of `--batch-users`. `--list-scenarios` prints
-the supported presets:
+same source and seed regardless of `--batch-users`.
 
 The feed, the cleaned tables and the staged interactions are written with
 Zstandard Parquet. On the full 33.8M event feed that is about 40% smaller
@@ -197,52 +187,27 @@ python3 -m src.module1.producer --feed data/synthesized/scatter_3m \
 
 # Fault injection belongs only on a controlled test topic/feed:
 python3 -m src.module1.producer --feed data/synthesized/scatter_3m \
-  --topic instacart-module1-fault-test --limit-events 20000 --replay-speed 0 \
-  --inject "late:0.05,dup:0.02,burst:2,poison:1" \
-  --receipt results/module1/fault-test-receipt.json
+  --topic instacart-module1-replay --limit-events 20000 --replay-speed 0 \
+  --receipt results/module1/replay-receipt.json
 ```
 
-`late` and `dup` values are probabilities; `burst` is the number of extra sends
-at each 500-record interval; `poison` is a count of malformed initial records.
-Duplicate sends retain an event ID, while injected late records get distinct
-IDs and older synthetic event times. Replay writes to the selected Kafka topic;
-the optional receipt is local. Do not inject faults into a shared production or
-acceptance topic. `scripts/module1.py all` also exists, but its staging step
-starts HDFS with `--remove-orphans`; the direct commands above make each write
-boundary explicit.
+Replay writes deterministic purchase events to the selected Kafka topic; the
+optional receipt is local. For interactive late/duplicate/malformed scenario
+injection into live Kafka + Spark Structured Streaming, use the Control Room API
+(`POST /api/v1/stream/trigger`) or Web UI Tab 2. Do not inject synthetic faults
+into a shared acceptance topic. `scripts/module1.py all` also exists, but its
+staging step starts HDFS with `--remove-orphans`; the direct commands above
+make each write boundary explicit.
 
-## Temporal split export and descriptive feature contracts
+## Descriptive feature contracts
 
-`python3 -m src.module1.split` reads the three curated orders/prior/train Parquet
-files and writes a fresh `data/clean/split_80_20/` directory. Set
-`temporal_split.train_ratio` in `config/pipeline.yaml`; `--pipeline-config`,
-`--clean-dir`, and `--output-dir` select explicit input/output locations.
-Existing output directories are refused. The manifest is written after all
-Parquet outputs; an export without its manifest is incomplete.
-
-The split sorts labeled orders by user and order number. It rounds the requested
-fraction of each user's observed order count (ties to even), retaining at least
-one training and one evaluation order where possible. Official `eval_set=train`
-baskets always stay in evaluation, so the actual ratio can differ. Official
-unlabeled `eval_set=test` orders are excluded and counted. Singleton prior users
-have training only; users with only official train truth are cold-start test
-users. Duplicate identities, unknown purchase orders, incorrect source provenance,
-and a failing chronology audit stop publication. The manifest records input and
-output SHA-256 hashes, row counts, actual ratios, and overlap/chronology checks.
-
-This is a standalone export. Modules 2/4 continue reading their existing curated
-inputs; Module 4 keeps its last-prior-order internal validation and official-train
-final evaluation. The export has no common absolute-time cutoff across users and
-does not establish leakage-safe Hybrid trend evaluation.
-
-Module 2 additionally writes `user_behavior_features`, `product_features`, and
-`user_product_features` alongside `user_features` under `<root>/features/`.
-All four carry `module2_run_id`, `feature_scope=prior_only`, and an explicit UTC
-`generated_at_utc`, including the new run-local exports and MongoDB
-`product_features`. MongoDB batch metrics retain their existing index contract.
-These features are descriptive and are not ALS or Hybrid fitting/ranking inputs.
-Do not use full-prior aggregates for an earlier temporal or internal-validation
-cutoff; regenerate all aggregates from the selected training baskets first.
+Module 2 writes `user_features` under `<root>/features/` carrying `module2_run_id`,
+`feature_scope=prior_only`, and an explicit UTC `generated_at_utc`. MongoDB
+`batch_product_metrics` and `department_metrics` retain their existing index
+contract. These descriptive aggregates are not ALS fitting inputs. Do not use
+full-prior aggregates for an earlier internal-validation cutoff; the Stage-2
+ranker (`src.module4.ranker`) recomputes all history, cadence, and graph
+features strictly inside each fold.
 
 Cadence uses distinct history basket identities and excludes the artificial
 first-order zero interval; a user without observed intervals receives zero mean
@@ -408,10 +373,10 @@ each run still writes artifacts and checkpoints under `/instacart` and
 
 ```bash
 run_tag="diagnostic-$(date -u +%Y%m%dT%H%M%SZ)"
-python3 scripts/module4.py validate --scope staged_curated
-python3 scripts/module4.py als --scope staged_curated \
+python3 scripts/module4.py validate --scope staged
+python3 scripts/module4.py als --scope staged \
   --run-id "$run_tag-als" --skip-serving
-python3 scripts/module4.py graph --scope staged_curated \
+python3 scripts/module4.py graph --scope staged \
   --run-id "$run_tag-graph" --skip-serving
 ```
 
@@ -420,7 +385,7 @@ IDs in the selected MongoDB database:
 
 ```bash
 publish_tag="pair-$(date -u +%Y%m%dT%H%M%SZ)"
-python3 scripts/module4.py all --scope staged_curated \
+python3 scripts/module4.py all --scope staged \
   --run-id "$publish_tag" --model-version "als-$publish_tag" \
   --graph-version "graph-$publish_tag"
 ```
@@ -428,10 +393,8 @@ python3 scripts/module4.py all --scope staged_curated \
 For a bounded fixture flow, use the repository helper. It creates a unique
 HDFS fixture root and MongoDB database, runs first publication and same-version
 replay, reads the snapshots back, and removes only those run-scoped resources.
-It still needs healthy services and the pinned Spark image. The CLI's
-`staged_fixture` label alone does not bound data; point it only at the fixture
-handoff. `staged_curated` reads the configured curated dataset and may be a
-full-data workload. The `full_data` scope requires
+It still needs healthy services and the pinned Spark image. `--scope staged`
+reads the configured curated dataset, whereas `full_data` requires
 `data/raw/source-receipt.json` plus the complete verified HDFS input.
 
 ```bash
@@ -480,7 +443,7 @@ python -m pip install -r requirements.txt
 
 # Fetch only when data/raw/ has no source CSVs; the fetcher refuses overwrite.
 python3 scripts/fetch_instacart.py
-python3 -m src.module1.clean --validate
+python3 -m src.module1.clean
 docker compose build spark-master spark-worker
 docker compose up -d --wait namenode datanode mongodb spark-master spark-worker
 docker compose exec -T namenode hdfs dfsadmin -safemode wait
@@ -535,37 +498,44 @@ above is a current operator reference, not a reconstruction of those artifacts.
 Historical measurements and their limits are summarized in [project status](progress.md#historical-findings-and-evidence-limits). Never use `docker compose down -v` or remove these
 volumes as routine cleanup.
 
-## Start and stop the synthetic dashboard
+## Start and stop the dashboard demo
 
-The isolated `deploy/dashboard/compose.demo.yaml` selects `api` and `ui`. Its
-build context is `../..`, resolved from the Compose file directory to the
-repository root. It does not mount main pipeline volumes or the repository:
+Two demo flows are supported via `scripts/dashboard/demo.py`:
+
+### 1. Full Live Stack (Kafka + Spark Streaming + Live MongoDB)
+
+Starts the Compose data plane (`kafka`, `namenode`, `datanode`, `spark-master`, `spark-worker`, `mongodb`), stages a 2,000-user Instacart slice to HDFS, runs Module 2 & 4 snapshot publication into live MongoDB while preserving your `results/` benchmark artifacts, starts Spark Structured Streaming in the background, and launches the Web Control Room:
+
+```bash
+python3 scripts/dashboard/demo.py live-up
+# Open http://127.0.0.1:18000/
+python3 scripts/dashboard/demo.py live-down
+```
+
+### 2. Isolated Synthetic Sandbox
+
+The isolated `deploy/dashboard/compose.demo.yaml` runs tmpfs MongoDB + `api` with zero dependency on HDFS or Kafka:
 
 ```bash
 python3 scripts/dashboard/demo.py up
-# Open http://127.0.0.1:18501 and retain the printed run ID.
+# Open http://127.0.0.1:18000/ and retain the printed run ID.
 python3 scripts/dashboard/demo.py down RUN_ID
 ```
 
 Replace `RUN_ID` with the 12-hex identifier printed by `up`.
 
-Startup builds images, creates a unique MongoDB database, publishes valid
-synthetic snapshots, starts FastAPI and Streamlit, and compares HTTP responses
-with persisted data and curated evidence. One small `local[1]` Spark session
-derives synthetic batch metrics during setup.
+Startup builds the `api` image, creates a unique MongoDB database, publishes valid
+synthetic snapshots, starts FastAPI (serving both REST endpoints and the Web Control Room UI), and compares HTTP responses
+with persisted data and curated evidence.
 
 Credentials are generated in a mode-0600 file under `/tmp`. The fixture
 administrator provisions C6, finalized-trend, and batch-ranking indexes and
 creates a database-scoped `read` user. API and validator receive only that
-reader; Streamlit receives API settings. MongoDB uses tmpfs with no host port;
-API and UI bind to loopback. Separate database and frontend networks keep
-Streamlit isolated from MongoDB.
+reader. MongoDB uses tmpfs with no host port; the API binds to loopback (`127.0.0.1:18000`).
 
 Shutdown removes only that named demo project, its private environment file,
-and its tagged API/UI images. Startup failure invokes the same scoped cleanup;
-failed shutdown retains the private file for retry. The demo is synthetic and
-uses disposable tmpfs; it does not use the default project Compose services or
-their persistent volumes.
+and its tagged API image. Startup failure invokes the same scoped cleanup;
+failed shutdown retains the private file for retry. The synthetic sandbox uses disposable tmpfs; it does not touch persistent Compose volumes.
 
 ## Run the API and dashboard against existing data
 
@@ -593,23 +563,14 @@ the `spark` stage for the accepted C5 imports and fixture validation described
 above.
 
 The API process may also set `MODULE4D_APP_ROOT` to the application or
-repository root containing `src/module4/dashboard/assets/`; the default is the packaged source
+repository root containing `docs/assets/`; the default is the packaged source
 root and is normally `/workspace` in the API image. Do not set it to the
-`src/module4/dashboard/assets/` directory itself. `/health` is process liveness only and does
+`docs/assets/` directory itself. `/health` is process liveness only and does
 not establish that MongoDB or any source collection is available. Never put
 the MongoDB URI in the UI process, browser configuration, request URL, or
 source control.
 
-For an existing-data dashboard, install the separately pinned UI runtime and
-point it only at the loopback API:
-
-```bash
-python3 -m pip install -r deploy/dashboard/requirements/ui.txt
-export MODULE4D_API_BASE_URL=http://127.0.0.1:8000
-export MODULE4D_TREND_SOURCE_NAMESPACES='<same-exact-namespace-allowlist>'
-streamlit run src/module4/dashboard/ui/app.py \
-  --server.address 127.0.0.1 --server.port 8501
-```
+For an existing-data dashboard, the FastAPI service itself serves the 3-tab Web Control Room at `http://127.0.0.1:8000/` when running locally (and `http://127.0.0.1:18000/` in Docker/demo mode). Optional Kafka trigger settings (`MODULE4D_KAFKA_BOOTSTRAP`, `MODULE4D_KAFKA_TOPIC`) enable live burst injection from Tab 2.
 
 For a local academic demonstration, keep both host bindings on `127.0.0.1`.
 Network-accessible deployment requires authentication/authorization, TLS, and
@@ -773,8 +734,9 @@ python3 -m src.module4.hybrid.cli serve-user \
   --mongo-database "$MONGO_DATABASE"
 ```
 
-The cutoff must include a timezone. Optional `--lambda-weight` defaults to
-`0.7`; `--max-event-age-seconds` is also optional and has no default limit.
+The cutoff must include a timezone. Optional `--alpha`, `--beta`, `--gamma`,
+and `--output-top-k` override `models.hybrid` from `config/pipeline.yaml`, and
+`--max-event-age-seconds` is optional with no default limit.
 Set the URI and database variables through a protected publisher environment.
 The service checks A/B readiness internally. It captures the source context
 and ranks candidates, publishes immutable recommendation rows, and may promote
@@ -784,30 +746,6 @@ read-only MongoDB credentials. An event-time cutoff alone does not establish
 prior-only source provenance or make a quality evaluation leakage-safe; the
 ordinary event feed can include both prior and train events. See the
 [Module 4C contract](module4-plan.md#module4c-spec).
-
-## Module 4C controlled streaming demo
-
-The original C8B report and procedure are absent. The existing
-`scripts/experiments/module4c_streaming_demo.py` harness implements a bounded
-synthetic experiment, not a production or full-data workflow. Inspect its
-`--help` and the remaining [curated receipt](../src/module4/dashboard/assets/c8b-receipt.json)
-before planning an isolated run; the receipt is not a complete reproduction log. It
-requires the pinned Kafka 3.7.0, MongoDB 7.0.16, and `instacart-spark:3.5.5`
-images to be present locally and refuses to pull or build them. It creates an
-internal task-labeled network, a temporary KRaft broker, tmpfs-only MongoDB,
-and a unique database; it publishes no ports, mounts no project volumes, and
-does not connect to the default Compose project. The repository bind mount is
-read-only; only that run's unique `results/module4c-streaming-demo/<run-id>/`
-directory is writable.
-
-The cleanup verifier inspects exact task/run labels, container mounts, network,
-and the Kafka image's anonymous volumes before removing run-owned resources.
-If cleanup fails, inspect the run's `docker-cleanup.json` and listed IDs; do
-not use a global prune or remove shared/named volumes. The historical C8B
-report predates the anonymous-volume correction, so its cleanup flag is not
-proof that those volumes were removed. The curated receipt preserves that
-limitation. Original command logs and full historical observations are not
-available here; do not infer a new successful run from the harness or receipt.
 
 ## Build context and image safety
 
@@ -905,7 +843,6 @@ Start the isolated demo above, then run Chromium through host loopback:
 
 ```bash
 docker run --rm --network host --ipc=host \
-  -e MODULE4D_BROWSER_UI_URL=http://127.0.0.1:18501 \
   -e MODULE4D_BROWSER_API_URL=http://127.0.0.1:18000 \
   -e MODULE4D_DEMO_TREND_NAMESPACE=module4d-demo \
   instacart-module4d-browser:local

@@ -6,12 +6,25 @@ from ...common.runtime import stored_utc
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import math
 from numbers import Real
+from pathlib import Path
 import re
+import time
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from src.module3.trend_bundle import BUNDLE_COLLECTION_NAME
+from .cluster_http import query_spark_master_json
+from src.module4.hybrid.config import (
+    ALSRecommendation,
+    HybridRankingConfig,
+    ProductMetadata,
+    TrendSnapshot,
+    VerifiedSourceContext,
+)
+from src.module4.hybrid.ranking import rank_hybrid_recommendations
 from src.module4.hybrid.trend_reader import (
     TrendSnapshotIntegrityError,
     TrendSnapshotQueryError,
@@ -27,7 +40,6 @@ GRAPH_METRICS_COLLECTION = "product_graph_metrics"
 TREND_BUNDLE_COLLECTION = BUNDLE_COLLECTION_NAME
 SERVING_SCHEMA_VERSION = 1
 MAX_RECOMMENDATIONS = 20
-MAX_ALS_RECOMMENDATIONS = 20
 MAX_PRODUCT_NAME_CHARS = 4096
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 _POINTER_FIELDS = {
@@ -46,6 +58,12 @@ _POINTER_FIELDS = {
     "trend_content_sha256",
     "as_of_event_time",
     "algorithm_version",
+    "alpha_requested",
+    "beta_requested",
+    "gamma_requested",
+    "alpha_effective",
+    "beta_effective",
+    "gamma_effective",
     "mode",
     "reason",
     "input_content_sha256",
@@ -66,14 +84,20 @@ _ROW_FIELDS = {
     "product_name",
     "als_score",
     "trend_score",
+    "pagerank_score",
     "normalized_als_score",
+    "normalized_pagerank_score",
     "normalized_trend_score",
     "final_score",
     "rank",
     "from_als",
     "from_trend",
-    "lambda_requested",
-    "lambda_effective",
+    "alpha_requested",
+    "beta_requested",
+    "gamma_requested",
+    "alpha_effective",
+    "beta_effective",
+    "gamma_effective",
     "mode",
     "reason",
     "source_run_id",
@@ -122,22 +146,6 @@ class DatabaseReadFailure(SnapshotReadError):
 
 class TrendSnapshotIndexUnavailable(SnapshotReadError):
     """The administrator-provisioned index required by C5 selection is absent."""
-
-
-class ALSModelNotFound(SnapshotReadError):
-    """No active ALS model, or the requested model is not the active snapshot."""
-
-
-class ALSModelNotReady(SnapshotReadError):
-    """The active A/B pointer does not confirm a complete ALS publication."""
-
-
-class ALSSnapshotChanged(SnapshotReadError):
-    """The active A/B generation changed while ALS rows were being read."""
-
-
-class InvalidALSSnapshot(SnapshotReadError):
-    """Stored ALS recommendation rows violate the Module 4A contract."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +235,18 @@ def _validated_pointer(document: Any, user_id: int) -> _ValidatedPointer:
     for field in ("als_top_n", "trend_top_m", "output_top_k"):
         if type(document.get(field)) is not int or not 1 <= document[field] <= MAX_RECOMMENDATIONS:
             raise SnapshotNotReady(f"per-user readiness pointer {field} is invalid")
+    for field in (
+        "alpha_requested",
+        "beta_requested",
+        "gamma_requested",
+        "alpha_effective",
+        "beta_effective",
+        "gamma_effective",
+    ):
+        try:
+            normalized[field] = _finite_number(document.get(field), field, minimum=0.0, maximum=1.0)
+        except InvalidSnapshot as exc:
+            raise SnapshotNotReady(f"per-user readiness pointer {field} is invalid") from exc
     if expected_rows > document["output_top_k"]:
         raise SnapshotNotReady("per-user readiness pointer expected_rows exceeds output_top_k")
     try:
@@ -289,6 +309,12 @@ def _validate_rows(
         "serving_version": document["serving_version"],
         "algorithm_version": document["algorithm_version"],
         "user_id": user_id,
+        "alpha_requested": document["alpha_requested"],
+        "beta_requested": document["beta_requested"],
+        "gamma_requested": document["gamma_requested"],
+        "alpha_effective": document["alpha_effective"],
+        "beta_effective": document["beta_effective"],
+        "gamma_effective": document["gamma_effective"],
         "mode": document["mode"],
         "reason": document["reason"],
         "source_run_id": document["source_run_id"],
@@ -308,8 +334,6 @@ def _validate_rows(
     trend_scopes: set[str | None] = set()
     trend_starts: set[datetime | None] = set()
     generated_times: set[datetime] = set()
-    requested_lambdas: set[float] = set()
-    effective_lambdas: set[float] = set()
 
     for row in rows:
         if not isinstance(row, Mapping) or set(row) != _ROW_FIELDS:
@@ -367,14 +391,23 @@ def _validate_rows(
         elif trend_score is not None or normalized_trend != 0.0:
             raise InvalidSnapshot("trend score fields violate modality nullability")
         _finite_number(row.get("final_score"), "final_score", minimum=0.0, maximum=1.0)
-        requested_lambda = _finite_number(
-            row.get("lambda_requested"), "lambda_requested", minimum=0.0, maximum=1.0
+        pagerank_score = row.get("pagerank_score")
+        if pagerank_score is not None:
+            _finite_number(pagerank_score, "pagerank_score", minimum=0.0)
+        normalized_pagerank = _finite_number(
+            row.get("normalized_pagerank_score"), "normalized_pagerank_score", minimum=0.0, maximum=1.0
         )
-        effective_lambda = _finite_number(
-            row.get("lambda_effective"), "lambda_effective", minimum=0.0, maximum=1.0
-        )
-        requested_lambdas.add(requested_lambda)
-        effective_lambdas.add(effective_lambda)
+        if pagerank_score is None and normalized_pagerank != 0.0:
+            raise InvalidSnapshot("normalized_pagerank_score must be zero when pagerank_score is null")
+        for weight_field in (
+            "alpha_requested",
+            "beta_requested",
+            "gamma_requested",
+            "alpha_effective",
+            "beta_effective",
+            "gamma_effective",
+        ):
+            _finite_number(row.get(weight_field), weight_field, minimum=0.0, maximum=1.0)
         for field in ("als_top_n", "trend_top_m", "output_top_k"):
             if type(row.get(field)) is not int or not 1 <= row[field] <= MAX_RECOMMENDATIONS:
                 raise InvalidSnapshot(f"stored recommendation {field} is invalid")
@@ -409,18 +442,14 @@ def _validate_rows(
         normalized["trend_score"] = float(trend_score) if trend_score is not None else None
         normalized["normalized_als_score"] = normalized_als
         normalized["normalized_trend_score"] = normalized_trend
+        normalized["pagerank_score"] = float(pagerank_score) if pagerank_score is not None else None
+        normalized["normalized_pagerank_score"] = normalized_pagerank
         normalized["final_score"] = float(row["final_score"])
         validated.append(normalized)
 
     if sorted(ranks) != list(range(1, expected + 1)):
         raise InvalidSnapshot("stored recommendation ranks are not contiguous from 1")
-    if (
-        len(trend_scopes) != 1
-        or len(trend_starts) != 1
-        or len(generated_times) != 1
-        or len(requested_lambdas) != 1
-        or len(effective_lambdas) != 1
-    ):
+    if len(trend_scopes) != 1 or len(trend_starts) != 1 or len(generated_times) != 1:
         raise InvalidSnapshot("stored recommendation provenance differs across rows")
     if next(iter(generated_times)) != document["updated_at"]:
         raise InvalidSnapshot("stored recommendation generated_at differs from pointer updated_at")
@@ -440,181 +469,6 @@ def _close_cursor(cursor: Any) -> None:
             cursor.close()
         except Exception:
             pass
-
-
-def _active_als_identity(document: Any) -> tuple[str, str, str]:
-    if not isinstance(document, Mapping):
-        raise ALSModelNotReady("active A/B readiness document is missing")
-    if document.get("_id") != "active" or document.get("status") != "ready" or document.get("ready") is not True:
-        raise ALSModelNotReady("active A/B readiness does not identify a ready model")
-    if document.get("recommendation_published") is not True or document.get("graph_published") is not True:
-        raise ALSModelNotReady("active A/B readiness does not confirm both published snapshots")
-    if document.get("single_writer_policy") != "module4_publication_lock" or document.get("error"):
-        raise ALSModelNotReady("active A/B readiness violates the publication contract")
-    values = []
-    for field in ("run_id", "model_version", "graph_version"):
-        value = document.get(field)
-        if (
-            not isinstance(value, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", value)
-            or ".." in value
-        ):
-            raise ALSModelNotReady(f"active A/B readiness has an invalid {field}")
-        values.append(value)
-    return tuple(values)
-
-
-def _read_bounded_cursor(collection: Any, query: dict[str, Any], projection: dict[str, int], index: str, sort: list[tuple[str, int]], limit: int, max_time_ms: int) -> list[Mapping[str, Any]]:
-    cursor = None
-    try:
-        cursor = collection.find(query, projection=projection, max_time_ms=max_time_ms)
-        cursor = cursor.hint(index).sort(sort).limit(limit).max_time_ms(max_time_ms)
-        rows = list(cursor)
-    except Exception as exc:
-        raise DatabaseReadFailure("MongoDB could not complete a bounded source read") from exc
-    finally:
-        if cursor is not None:
-            _close_cursor(cursor)
-    if any(not isinstance(row, Mapping) for row in rows):
-        raise InvalidALSSnapshot("stored ALS source contains a non-document row")
-    return rows
-
-
-def read_als_snapshot(
-    database: Any,
-    user_id: int,
-    *,
-    model_version: str | None = None,
-    limit: int = MAX_ALS_RECOMMENDATIONS,
-    max_time_ms: int = 5_000,
-) -> dict[str, Any]:
-    """Read one bounded user ALS list from the active, paired A/B generation.
-
-    The active readiness identity is read before and after immutable ALS rows
-    and optional graph-catalog metadata. This path is strictly read-only.
-    """
-    if type(user_id) is not int or not 0 < user_id <= 9_223_372_036_854_775_807:
-        raise ValueError("user_id must be a positive signed 64-bit integer")
-    if type(limit) is not int or not 1 <= limit <= MAX_ALS_RECOMMENDATIONS:
-        raise ValueError("limit must be between 1 and 20")
-    if type(max_time_ms) is not int or not 1 <= max_time_ms <= 60_000:
-        raise ValueError("max_time_ms must be between 1 and 60000")
-
-    readiness = database[READINESS_COLLECTION]
-    try:
-        first_raw = readiness.find_one({"_id": "active"}, max_time_ms=max_time_ms)
-    except Exception as exc:
-        raise DatabaseReadFailure("MongoDB readiness lookup failed") from exc
-    if first_raw is None:
-        raise ALSModelNotFound("no active ALS model is published")
-    first = _active_als_identity(first_raw)
-    run_id, active_model, graph_version = first
-    if model_version is not None:
-        if (
-            not isinstance(model_version, str)
-            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}", model_version)
-            or ".." in model_version
-        ):
-            raise ValueError("model_version has an invalid format")
-        if model_version != active_model:
-            raise ALSModelNotFound("requested model_version is not the active published ALS model")
-
-    query = {"model_version": active_model, "run_id": run_id, "user_id": user_id}
-    rows = _read_bounded_cursor(
-        database[ALS_RECOMMENDATIONS_COLLECTION],
-        query,
-        {"_id": 0, "user_id": 1, "product_id": 1, "als_score": 1, "als_rank": 1, "model_version": 1, "run_id": 1},
-        "uq_model_user_rank",
-        [("als_rank", 1), ("product_id", 1)],
-        MAX_ALS_RECOMMENDATIONS + 1,
-        max_time_ms,
-    )
-    if len(rows) > MAX_ALS_RECOMMENDATIONS:
-        raise InvalidALSSnapshot("ALS recommendation rows exceed the published Top-20 bound")
-
-    product_ids: list[int] = []
-    ranks: list[int] = []
-    validated_rows: list[dict[str, Any]] = []
-    for row in rows:
-        if row.get("model_version") != active_model or row.get("run_id") != run_id:
-            raise InvalidALSSnapshot("ALS row provenance does not match the active A/B pointer")
-        if type(row.get("user_id")) is not int or row["user_id"] != user_id:
-            raise InvalidALSSnapshot("ALS row user_id does not match the request")
-        product_id, rank = row.get("product_id"), row.get("als_rank")
-        if type(product_id) is not int or product_id <= 0:
-            raise InvalidALSSnapshot("ALS row product_id must be a positive integer")
-        if type(rank) is not int or not 1 <= rank <= MAX_ALS_RECOMMENDATIONS:
-            raise InvalidALSSnapshot("ALS row als_rank is outside the published Top-20 bound")
-        try:
-            score = _finite_number(row.get("als_score"), "als_score")
-        except InvalidSnapshot as exc:
-            raise InvalidALSSnapshot("ALS score must be finite") from exc
-        product_ids.append(product_id)
-        ranks.append(rank)
-        validated_rows.append({"product_id": product_id, "als_rank": rank, "als_score": score})
-    if len(set(product_ids)) != len(product_ids) or len(set(ranks)) != len(ranks):
-        raise InvalidALSSnapshot("ALS rows contain duplicate products or ranks")
-    if ranks != list(range(1, len(ranks) + 1)):
-        raise InvalidALSSnapshot("ALS ranks must be contiguous from 1 in deterministic order")
-    score_order = sorted(validated_rows, key=lambda row: (-row["als_score"], row["product_id"]))
-    if [(row["als_rank"], row["product_id"]) for row in validated_rows] != [
-        (row["als_rank"], row["product_id"]) for row in score_order
-    ]:
-        raise InvalidALSSnapshot("ALS ranks do not follow descending score and ascending product ID")
-
-    names: dict[int, str] = {}
-    if product_ids:
-        catalog_rows = _read_bounded_cursor(
-            database[GRAPH_METRICS_COLLECTION],
-            {"graph_version": graph_version, "run_id": run_id, "product_id": {"$in": product_ids}},
-            {"_id": 0, "product_id": 1, "product_name": 1, "graph_version": 1, "run_id": 1},
-            "uq_graph_product",
-            [("product_id", 1)],
-            len(product_ids) + 1,
-            max_time_ms,
-        )
-        if len(catalog_rows) > len(product_ids):
-            raise InvalidALSSnapshot("graph metadata query exceeded its requested product IDs")
-        for row in catalog_rows:
-            product_id = row.get("product_id")
-            name = row.get("product_name")
-            if (
-                row.get("graph_version") != graph_version
-                or row.get("run_id") != run_id
-                or type(product_id) is not int
-                or product_id not in product_ids
-                or product_id in names
-            ):
-                raise InvalidALSSnapshot("graph metadata provenance or product identity is invalid")
-            if name is None:
-                continue
-            if not isinstance(name, str) or not name.strip() or len(name) > MAX_PRODUCT_NAME_CHARS:
-                raise InvalidALSSnapshot("graph product metadata has an invalid product_name")
-            names[product_id] = name
-
-    try:
-        second_raw = readiness.find_one({"_id": "active"}, max_time_ms=max_time_ms)
-    except Exception as exc:
-        raise DatabaseReadFailure("MongoDB readiness recheck failed") from exc
-    if second_raw is None or _active_als_identity(second_raw) != first:
-        raise ALSSnapshotChanged("active A/B source identity changed during the ALS read")
-
-    items = [
-        {"product_id": row["product_id"], "product_name": names.get(row["product_id"]),
-         "als_rank": row["als_rank"], "als_score": row["als_score"]}
-        for row in validated_rows[:limit]
-    ]
-    return {
-        "user_id": user_id,
-        "model_version": active_model,
-        "status": "available" if items else "empty",
-        "reason": None if items else "no_als_rows_for_user_in_selected_model",
-        "recommendation_count": len(items),
-        "requested_limit": limit,
-        "has_more": len(validated_rows) > limit,
-        "source": {"run_id": run_id, "model_version": active_model, "graph_version": graph_version},
-        "recommendations": items,
-    }
 
 
 def read_hybrid_snapshot(database: Any, user_id: int, *, max_time_ms: int = 5_000) -> dict[str, Any]:
@@ -689,8 +543,12 @@ def read_hybrid_snapshot(database: Any, user_id: int, *, max_time_ms: int = 5_00
         },
         "ranking_config": {
             "algorithm_version": pointer["algorithm_version"],
-            "lambda_requested": result_rows[0]["lambda_requested"] if result_rows else None,
-            "lambda_effective": result_rows[0]["lambda_effective"] if result_rows else None,
+            "alpha_requested": pointer["alpha_requested"],
+            "beta_requested": pointer["beta_requested"],
+            "gamma_requested": pointer["gamma_requested"],
+            "alpha_effective": pointer["alpha_effective"],
+            "beta_effective": pointer["beta_effective"],
+            "gamma_effective": pointer["gamma_effective"],
             "als_top_n": pointer["als_top_n"],
             "trend_top_m": pointer["trend_top_m"],
             "output_top_k": pointer["output_top_k"],
@@ -709,7 +567,9 @@ def read_hybrid_snapshot(database: Any, user_id: int, *, max_time_ms: int = 5_00
                     "from_trend",
                     "als_score",
                     "trend_score",
+                    "pagerank_score",
                     "normalized_als_score",
+                    "normalized_pagerank_score",
                     "normalized_trend_score",
                     "final_score",
                 )
@@ -765,46 +625,6 @@ def _trend_selection_index_name(collection: Any) -> str:
     raise TrendSnapshotIndexUnavailable("the finalized trend selection index is not provisioned")
 
 
-class _TrendCursorAdapter:
-    """Close the cursor while passing C5's sort and limit through unchanged."""
-
-    def __init__(self, cursor: Any) -> None:
-        self._cursor = cursor
-
-    def sort(self, keys: list[tuple[str, int]]) -> _TrendCursorAdapter:
-        self._cursor.sort(keys)
-        return self
-
-    def limit(self, value: int) -> _TrendCursorAdapter:
-        self._cursor.limit(value)
-        return self
-
-    def __iter__(self):
-        try:
-            yield from self._cursor
-        finally:
-            _close_cursor(self._cursor)
-
-    def close(self) -> None:
-        _close_cursor(self._cursor)
-
-
-class _IndexedTrendCollectionAdapter:
-    """Add the verified supporting index hint without changing C5's logical query."""
-
-    name = BUNDLE_COLLECTION_NAME
-
-    def __init__(self, collection: Any, index_name: str, max_time_ms: int) -> None:
-        self._collection = collection
-        self._index_name = index_name
-        self._max_time_ms = max_time_ms
-
-    def find(self, query: Mapping[str, Any]) -> _TrendCursorAdapter:
-        cursor = self._collection.find(query, max_time_ms=self._max_time_ms)
-        cursor = cursor.hint(self._index_name)
-        return _TrendCursorAdapter(cursor)
-
-
 def read_trend_snapshot(
     database: Any,
     *,
@@ -823,10 +643,12 @@ def read_trend_snapshot(
         collection = database[TREND_BUNDLE_COLLECTION]
         index_name = _trend_selection_index_name(collection)
         return read_verified_trend_snapshot(
-            _IndexedTrendCollectionAdapter(collection, index_name, max_time_ms),
+            collection,
             source_namespace=source_namespace,
             as_of_event_time=as_of_event_time,
             max_event_age=age,
+            hint=index_name,
+            max_time_ms=max_time_ms,
         )
     except (
         TrendSnapshotRequestError,
@@ -857,3 +679,472 @@ def read_streaming_metrics(database: Any, source_namespace: str, *, max_time_ms:
         except (TypeError, ValueError, KeyError, OverflowError) as exc:
             raise InvalidSnapshot("streaming metrics failed validation") from exc
     return {"available": document is not None, "source_namespace": source_namespace, "metrics": document}
+
+
+def _active_versions(database: Any, *, max_time_ms: int) -> tuple[str | None, str | None]:
+    try:
+        doc = database[READINESS_COLLECTION].find_one({"_id": "active"}, max_time_ms=max_time_ms)
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to read active readiness pointer") from exc
+    if not isinstance(doc, Mapping):
+        return None, None
+    return doc.get("model_version"), doc.get("graph_version")
+
+
+def read_control_room_catalog(
+    database: Any,
+    trend_namespaces: tuple[str, ...],
+    kafka_trigger_enabled: bool,
+    *,
+    max_time_ms: int = 5_000,
+) -> dict[str, Any]:
+    """Read available sample user IDs and active model/graph versions for the Control Room."""
+    model_version, graph_version = _active_versions(database, max_time_ms=max_time_ms)
+    graph_query = {"graph_version": graph_version} if graph_version else {}
+
+    user_query: dict[str, Any] = {"als_rank": 1}
+    if model_version:
+        user_query["model_version"] = model_version
+    sample_users: list[int] = []
+    total_indexed_users = 0
+    total_graph_products = 0
+    try:
+        seen: set[int] = set()
+        cursor = (
+            database[ALS_RECOMMENDATIONS_COLLECTION]
+            .find(user_query, projection={"_id": 0, "user_id": 1}, max_time_ms=max_time_ms)
+            .sort([("user_id", 1)])
+            .limit(200)
+        )
+        for row in cursor:
+            uid = row.get("user_id")
+            if uid is not None:
+                val = int(uid)
+                if val not in seen:
+                    seen.add(val)
+                    sample_users.append(val)
+        total_indexed_users = int(
+            database[ALS_RECOMMENDATIONS_COLLECTION].count_documents(user_query, maxTimeMS=max_time_ms)
+        )
+        total_graph_products = int(
+            database[GRAPH_METRICS_COLLECTION].count_documents(graph_query, maxTimeMS=max_time_ms)
+        )
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query sample user catalog") from exc
+
+    return {
+        "sample_user_ids": sample_users,
+        "total_indexed_users": total_indexed_users,
+        "total_graph_products": total_graph_products,
+        "trend_namespaces": list(trend_namespaces),
+        "active_model_version": model_version,
+        "active_graph_version": graph_version,
+        "kafka_trigger_enabled": bool(kafka_trigger_enabled),
+    }
+
+
+def read_graph_neighbors(database: Any, product_id: int, *, max_time_ms: int = 5_000) -> dict[str, Any]:
+    """Return GraphFrames metrics and Top-8 co-purchase neighbors for a single product."""
+    t0 = time.perf_counter()
+    _, graph_version = _active_versions(database, max_time_ms=max_time_ms)
+    query: dict[str, Any] = {"product_id": product_id}
+    if graph_version:
+        query["graph_version"] = graph_version
+    try:
+        docs = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(query, projection={"_id": 0}, max_time_ms=max_time_ms)
+            .limit(1)
+        )
+        doc = docs[0] if docs else None
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query graph neighbors") from exc
+    if doc is None:
+        raise SnapshotNotFound(f"no graph metrics found for product {product_id}")
+    raw_neighbors = doc.get("top_neighbors") or []
+    neighbors = [
+        {
+            "product_id": int(nbr["product_id"]),
+            "product_name": str(nbr.get("product_name") or f"Product #{nbr['product_id']}"),
+            "weight": int(nbr["weight"]),
+        }
+        for nbr in raw_neighbors
+        if isinstance(nbr, Mapping) and "product_id" in nbr and "weight" in nbr
+    ]
+    return {
+        "product_id": int(doc["product_id"]),
+        "product_name": str(doc.get("product_name") or f"Product #{product_id}"),
+        "aisle": str(doc["aisle"]) if doc.get("aisle") else None,
+        "department": str(doc["department"]) if doc.get("department") else None,
+        "pagerank": float(doc.get("pagerank", 0.0)),
+        "weighted_degree": int(doc.get("weighted_degree", 0)),
+        "neighbor_count": int(doc.get("neighbor_count", 0)),
+        "top_neighbors": neighbors,
+        "query_latency_ms": round((time.perf_counter() - t0) * 1000, 2),
+    }
+
+
+@lru_cache(maxsize=4)
+def catalog_name_lookup(application_root: str) -> dict[int, tuple[str, str | None]]:
+    """Best-effort cached lookup of full Instacart product names & departments when data/clean exists."""
+    clean_dir = Path(application_root) / "data" / "clean"
+    products_path = clean_dir / "products.parquet"
+    if not products_path.is_file():
+        return {}
+    import pandas as pd
+
+    depts_path = clean_dir / "departments.parquet"
+    dept_names: dict[int, str] = {}
+    if depts_path.is_file():
+        ddf = pd.read_parquet(depts_path, columns=["department_id", "department"])
+        dept_names = {int(r.department_id): str(r.department) for r in ddf.itertuples(index=False)}
+    pdf = pd.read_parquet(products_path, columns=["product_id", "product_name", "department_id"])
+    return {
+        int(r.product_id): (str(r.product_name), dept_names.get(int(r.department_id)))
+        for r in pdf.itertuples(index=False)
+    }
+
+
+def read_cluster_status(
+    database: Any,
+    *,
+    spark_master_ui_url: str | None,
+    kafka_bootstrap: str | None,
+    kafka_topic: str | None,
+    source_namespace: str,
+    max_time_ms: int = 5_000,
+) -> dict[str, Any]:
+    """Read live cluster topology, Kafka partition lag, and MongoDB collection counts."""
+    spark_info: dict[str, Any] = {"available": False, "workers": [], "active_apps": [], "alive_workers": 0, "cores_total": 0, "cores_used": 0, "memory_mib": 0, "memory_used_mib": 0}
+    payload = query_spark_master_json(spark_master_ui_url)
+    if payload is not None:
+        workers = [w for w in (payload.get("workers") or []) if w.get("state") == "ALIVE"]
+        apps = list(payload.get("activeapps") or [])
+        spark_info = {
+            "available": True,
+            "status": payload.get("status", "ALIVE"),
+            "alive_workers": len(workers),
+            "cores_total": sum(int(w.get("cores") or 0) for w in workers),
+            "cores_used": sum(int(w.get("coresused") or 0) for w in workers),
+            "memory_mib": sum(int(w.get("memory") or 0) for w in workers),
+            "memory_used_mib": sum(int(w.get("memoryused") or 0) for w in workers),
+            "workers": [
+                {
+                    "id": w.get("id"),
+                    "host": w.get("host"),
+                    "cores": int(w.get("cores") or 0),
+                    "cores_used": int(w.get("coresused") or 0),
+                    "memory_mib": int(w.get("memory") or 0),
+                    "memory_used_mib": int(w.get("memoryused") or 0),
+                }
+                for w in workers
+            ],
+            "active_apps": [
+                {
+                    "id": a.get("id"),
+                    "name": a.get("name"),
+                    "cores": int(a.get("cores") or 0),
+                    "memory_per_executor_mib": int(a.get("memoryperslave") or 0),
+                    "state": a.get("state"),
+                }
+                for a in apps
+            ],
+        }
+
+    kafka_info: dict[str, Any] = {"available": False, "topic": kafka_topic, "partitions": 0, "end_offsets": {}, "consumed_offsets": {}, "lag_by_partition": {}, "total_lag": 0}
+    consumed_offsets: dict[str, int] = {}
+    try:
+        from src.module3.metrics import COLLECTION as METRICS_COLLECTION
+
+        m_doc = database[METRICS_COLLECTION].find_one({"_id": source_namespace}, projection={"_id": 0, "kafka_end_offsets": 1}, max_time_ms=max_time_ms)
+        if isinstance(m_doc, Mapping) and isinstance(m_doc.get("kafka_end_offsets"), Mapping):
+            consumed_offsets = {
+                str(p): int(o)
+                for p, o in (m_doc["kafka_end_offsets"].get(kafka_topic or "", {}) or {}).items()
+            }
+    except Exception:
+        consumed_offsets = {}
+
+    if kafka_bootstrap and kafka_topic:
+        try:
+            from src.module3.kafka_utils import topic_metadata
+
+            meta = topic_metadata(kafka_bootstrap, kafka_topic)
+            end_offsets = {str(p): int(o) for p, o in (meta.get("end_offsets") or {}).items()}
+            lag_map = {
+                p: max(0, end_offsets[p] - consumed_offsets.get(p, 0))
+                for p in end_offsets
+            }
+            kafka_info = {
+                "available": True,
+                "topic": kafka_topic,
+                "partitions": int(meta.get("partitions") or 0),
+                "total_records": int(meta.get("total_records") or 0),
+                "end_offsets": end_offsets,
+                "consumed_offsets": consumed_offsets,
+                "lag_by_partition": lag_map,
+                "total_lag": sum(lag_map.values()),
+            }
+        except Exception:
+            pass
+
+    counts: dict[str, int] = {}
+    indexes: dict[str, list[str]] = {}
+    for coll in (
+        ALS_RECOMMENDATIONS_COLLECTION,
+        GRAPH_METRICS_COLLECTION,
+        "batch_product_metrics",
+        TREND_BUNDLE_COLLECTION,
+    ):
+        try:
+            counts[coll] = int(database[coll].count_documents({}, maxTimeMS=max_time_ms))
+            indexes[coll] = sorted(str(k) for k in database[coll].index_information())
+        except Exception:
+            continue
+
+    readiness = None
+    try:
+        r_doc = database[READINESS_COLLECTION].find_one({"_id": "active"}, projection={"_id": 0}, max_time_ms=max_time_ms)
+        if isinstance(r_doc, Mapping):
+            readiness = dict(r_doc)
+    except Exception:
+        readiness = None
+
+    return {
+        "spark": spark_info,
+        "kafka": kafka_info,
+        "mongo": {"counts": counts, "indexes": indexes, "readiness": readiness},
+    }
+
+
+_PAGERANK_BOUNDS_CACHE: WeakKeyDictionary[Any, dict[str | None, tuple[float, float] | None]] = WeakKeyDictionary()
+
+
+def _cached_pagerank_bounds(
+    database: Any, graph_version: str | None, *, max_time_ms: int
+) -> tuple[float, float] | None:
+    per_db = _PAGERANK_BOUNDS_CACHE.get(database)
+    if per_db is not None and graph_version in per_db:
+        return per_db[graph_version]
+
+    pagerank_bounds: tuple[float, float] | None = None
+    try:
+        pr_query: dict[str, Any] = {"pagerank": {"$ne": None}}
+        if graph_version:
+            pr_query["graph_version"] = graph_version
+        min_doc = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(pr_query, projection={"_id": 0, "pagerank": 1}, max_time_ms=max_time_ms)
+            .sort([("pagerank", 1)])
+            .limit(1)
+        )
+        max_doc = list(
+            database[GRAPH_METRICS_COLLECTION]
+            .find(pr_query, projection={"_id": 0, "pagerank": 1}, max_time_ms=max_time_ms)
+            .sort([("pagerank", -1)])
+            .limit(1)
+        )
+        if min_doc and max_doc:
+            lo_pr = float(min_doc[0]["pagerank"])
+            hi_pr = float(max_doc[0]["pagerank"])
+            if hi_pr >= lo_pr >= 0.0:
+                pagerank_bounds = (lo_pr, hi_pr)
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query graph pagerank bounds") from exc
+
+    if pagerank_bounds is not None:
+        _PAGERANK_BOUNDS_CACHE.setdefault(database, {})[graph_version] = pagerank_bounds
+    return pagerank_bounds
+
+
+def serve_live_hybrid_inspector(
+    database: Any,
+    *,
+    user_id: int,
+    source_namespace: str,
+    mode: str = "hybrid",
+    alpha: float | None = None,
+    beta: float | None = None,
+    gamma: float | None = None,
+    application_root: str | Path | None = None,
+    max_time_ms: int = 5_000,
+) -> dict[str, Any]:
+    """Run the production Module 4C `rank_hybrid_recommendations` engine over live MongoDB state."""
+    t0 = time.perf_counter()
+    model_version, graph_version = _active_versions(database, max_time_ms=max_time_ms)
+    rec_query: dict[str, Any] = {"user_id": user_id}
+    if model_version:
+        rec_query["model_version"] = model_version
+    try:
+        model_rows = list(
+            database[ALS_RECOMMENDATIONS_COLLECTION]
+            .find(rec_query, projection={"_id": 0}, max_time_ms=max_time_ms)
+            .sort([("als_rank", 1)])
+            .limit(20)
+        )
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query user recommendations") from exc
+
+    if not model_rows and mode == "batch_only":
+        raise SnapshotNotFound(f"Shopper #{user_id} was not found in the active recommendation index.")
+
+    trend_snapshot = TrendSnapshot(available=False, rows=(), unavailable_reason="batch_only_mode")
+    trend_window_end = None
+    trend_available = False
+    if mode != "batch_only":
+        try:
+            trend_res = read_trend_snapshot(
+                database,
+                source_namespace=source_namespace,
+                as_of_event_time=datetime.now(timezone.utc),
+                max_time_ms=max_time_ms,
+            )
+            if trend_res.available:
+                trend_available = True
+                trend_window_end = trend_res.window_end
+                trend_snapshot = trend_res.trend_snapshot
+        except TrendSnapshotIndexUnavailable:
+            trend_snapshot = TrendSnapshot(available=False, rows=(), unavailable_reason="trend_index_not_ready")
+
+    if not model_rows and not (trend_available and trend_snapshot.rows):
+        raise SnapshotNotFound(
+            f"Shopper #{user_id} has no active batch profile and no live trend window is available."
+        )
+
+    model_meta = {int(r["product_id"]): r for r in model_rows}
+    trend_scores = {int(r.product_id): float(r.trend_score) for r in trend_snapshot.rows}
+    all_pids = sorted(set(model_meta) | set(trend_scores))
+    graph_query: dict[str, Any] = {"product_id": {"$in": all_pids}}
+    if graph_version:
+        graph_query["graph_version"] = graph_version
+    graph_meta: dict[int, Mapping[str, Any]] = {}
+    try:
+        for doc in database[GRAPH_METRICS_COLLECTION].find(
+            graph_query, projection={"_id": 0}, max_time_ms=max_time_ms
+        ):
+            graph_meta[int(doc["product_id"])] = doc
+    except Exception as exc:
+        raise DatabaseReadFailure("failed to query graph metadata for hybrid view") from exc
+
+    name_lookup = catalog_name_lookup(str(application_root)) if application_root else {}
+    als_inputs = []
+    for idx, r in enumerate(model_rows, start=1):
+        try:
+            score_val = float(r["als_score"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise InvalidSnapshot(f"user recommendation {r.get('product_id')} has invalid als_score") from exc
+        if not math.isfinite(score_val):
+            raise InvalidSnapshot(f"user recommendation {r.get('product_id')} has non-finite als_score")
+        als_inputs.append(
+            ALSRecommendation(
+                user_id=user_id,
+                product_id=int(r["product_id"]),
+                als_score=score_val,
+                als_rank=idx,
+            )
+        )
+    catalog_inputs = [
+        ProductMetadata(
+            product_id=pid,
+            product_name=str(
+                (graph_meta.get(pid) or {}).get("product_name")
+                or name_lookup.get(pid, (None, None))[0]
+                or f"Product #{pid}"
+            ),
+            pagerank=float(graph_meta[pid]["pagerank"])
+            if pid in graph_meta and graph_meta[pid].get("pagerank") is not None
+            else None,
+        )
+        for pid in all_pids
+    ]
+
+    cfg = HybridRankingConfig.from_pipeline_config()
+    eff_alpha = cfg.alpha if alpha is None else float(alpha)
+    eff_beta = cfg.beta if beta is None else float(beta)
+    eff_gamma = cfg.gamma if gamma is None else float(gamma)
+    if mode == "batch_only":
+        batch_w = eff_alpha + eff_beta
+        if batch_w <= 0.0:
+            raise ValueError("alpha + beta must be positive for batch_only mode")
+        cfg = HybridRankingConfig(
+            alpha=eff_alpha / batch_w,
+            beta=eff_beta / batch_w,
+            gamma=0.0,
+            als_top_n=cfg.als_top_n,
+            trend_top_m=cfg.trend_top_m,
+            output_top_k=cfg.output_top_k,
+            epsilon=cfg.epsilon,
+        )
+    elif alpha is not None or beta is not None or gamma is not None:
+        total_w = eff_alpha + eff_beta + eff_gamma
+        if total_w <= 0.0:
+            raise ValueError("alpha + beta + gamma must be positive")
+        cfg = HybridRankingConfig(
+            alpha=eff_alpha / total_w,
+            beta=eff_beta / total_w,
+            gamma=eff_gamma / total_w,
+            als_top_n=cfg.als_top_n,
+            trend_top_m=cfg.trend_top_m,
+            output_top_k=cfg.output_top_k,
+            epsilon=cfg.epsilon,
+        )
+
+    pagerank_bounds = _cached_pagerank_bounds(database, graph_version, max_time_ms=max_time_ms)
+
+    ranked = rank_hybrid_recommendations(
+        user_id,
+        als_inputs,
+        trend_snapshot,
+        catalog_inputs,
+        VerifiedSourceContext(als_available=True, graph_available=True),
+        config=cfg,
+        pagerank_bounds=pagerank_bounds,
+    )
+
+    items = []
+    for rec in ranked.recommendations:
+        pid = rec.product_id
+        m = model_meta.get(pid, {})
+        g = graph_meta.get(pid, {})
+        fallback_dept = name_lookup.get(pid, (None, None))[1]
+        if rec.from_als:
+            raw_ranker = m.get("ranker_model")
+            if not isinstance(raw_ranker, str) or not raw_ranker.strip():
+                raise InvalidSnapshot(f"user recommendation {pid} is missing ranker_model")
+            ranker_model = raw_ranker
+        else:
+            # Items injected strictly by the live Kafka trending stream never come from batch user_recommendations.
+            ranker_model = "trending_only"
+        items.append(
+            {
+                "rank": rec.rank,
+                "product_id": pid,
+                "product_name": rec.product_name,
+                "department": str(g["department"]) if g.get("department") else fallback_dept,
+                "from_model": rec.from_als,
+                "from_trend": rec.from_trend,
+                "ranker_model": ranker_model,
+                "final_score": round(rec.final_score, 6),
+                "normalized_model_score": round(rec.normalized_als_score, 6),
+                "trend_score": round(rec.normalized_trend_score, 6),
+                "pagerank_norm": round(rec.normalized_pagerank_score, 6),
+            }
+        )
+    query_latency_ms = round((time.perf_counter() - t0) * 1000, 2)
+    return {
+        "user_id": user_id,
+        "mode": ranked.metadata.mode,
+        "model_version": model_version,
+        "graph_version": graph_version,
+        "source_namespace": source_namespace,
+        "trend_available": trend_available,
+        "trend_window_end": trend_window_end,
+        "query_latency_ms": query_latency_ms,
+        "index_used": "IXSCAN uq_model_user_rank" if mode == "batch_only" else "IXSCAN uq_model_user_rank + idx_source_namespace_window_end_desc",
+        "weights": {
+            "model": round(ranked.metadata.alpha_effective, 4),
+            "graph": round(ranked.metadata.beta_effective, 4),
+            "trend": round(ranked.metadata.gamma_effective, 4),
+        },
+        "items": items,
+    }

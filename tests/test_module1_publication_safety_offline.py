@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -93,6 +94,8 @@ class Module1PublicationSafetyTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), b"raw sentinel")
 
     def test_symlink_alias_is_rejected_before_publication(self):
+        if os.name == "nt":
+            self.skipTest("directory symlinks require POSIX or Windows Developer Mode")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             data = root / "data"

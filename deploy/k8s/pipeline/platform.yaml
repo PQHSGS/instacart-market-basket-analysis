@@ -14,7 +14,7 @@ data:
   PIPELINE_WEBHDFS_URL: "http://namenode:9870"
   PIPELINE_KAFKA_BOOTSTRAP: "kafka:29092"
   PIPELINE_TOPIC: "instacart-purchase-events-__RUN_ID__"
-  PIPELINE_TREND_NAMESPACE: "instacart-k8s-demo-v1"
+  PIPELINE_TREND_NAMESPACE: "instacart-k8s-demo"
   PIPELINE_MAX_USERS: "50"
   PIPELINE_MAX_EVENTS: "5000"
   PIPELINE_DEMO_USER_ID: "1"
@@ -23,7 +23,7 @@ data:
   MODULE2_ROOT: "hdfs://namenode:8020/instacart/__RUN_ID__"
   MODULE3_ROOT: "hdfs://namenode:8020/instacart/__RUN_ID__"
   MODULE4_ROOT: "hdfs://namenode:8020/instacart/__RUN_ID__"
-  SPARK_MASTER: "local[2]"
+  SPARK_MASTER: "spark://spark-master:7077"
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -75,7 +75,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 2Gi
+      storage: 4Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -330,7 +330,8 @@ spec:
             - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "true"}
             - {name: KAFKA_LOG_DIRS, value: /var/lib/kafka/data}
             - {name: KAFKA_LOG_RETENTION_HOURS, value: "24"}
-            - {name: KAFKA_LOG_RETENTION_BYTES, value: "1073741824"}
+            - {name: KAFKA_LOG_RETENTION_BYTES, value: "3221225472"}
+            - {name: KAFKA_COMPRESSION_TYPE, value: "producer"}
             - {name: KAFKA_LOG_SEGMENT_BYTES, value: "134217728"}
             - {name: KAFKA_NUM_NETWORK_THREADS, value: "2"}
             - {name: KAFKA_NUM_IO_THREADS, value: "2"}
@@ -350,3 +351,146 @@ spec:
       volumes:
         - name: data
           persistentVolumeClaim: {claimName: it4931-kafka-data}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: spark-master
+  namespace: __K8S_RENDER_REQUIRED__
+  labels:
+    app.kubernetes.io/name: spark-master
+    it4931.instacart.edu/component: pipeline
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/name: spark-master
+  ports:
+    - {name: rpc, port: 7077, targetPort: 7077}
+    - {name: webui, port: 8080, targetPort: 8080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-master
+  namespace: __K8S_RENDER_REQUIRED__
+  labels:
+    app.kubernetes.io/name: spark-master
+    it4931.instacart.edu/component: pipeline
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spark-master
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spark-master
+        it4931.instacart.edu/component: pipeline
+        it4931.instacart.edu/role: spark-master
+    spec:
+      serviceAccountName: module4d-pipeline
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: spark-master
+          image: __PIPELINE_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master"]
+          env:
+            - name: SPARK_MASTER_HOST
+              valueFrom:
+                fieldRef: {fieldPath: status.podIP}
+            - {name: SPARK_MASTER_PORT, value: "7077"}
+            - {name: SPARK_MASTER_WEBUI_PORT, value: "8080"}
+            - {name: SPARK_LOG_DIR, value: /tmp/spark-logs}
+          ports:
+            - {name: rpc, containerPort: 7077}
+            - {name: webui, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /json/, port: 8080}
+            periodSeconds: 5
+            failureThreshold: 24
+          resources:
+            requests: {cpu: 100m, memory: 384Mi, ephemeral-storage: 64Mi}
+            limits: {cpu: 500m, memory: 640Mi, ephemeral-storage: 256Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: tmp
+          emptyDir: {sizeLimit: 256Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: spark-worker
+  namespace: __K8S_RENDER_REQUIRED__
+  labels:
+    app.kubernetes.io/name: spark-worker
+    it4931.instacart.edu/component: pipeline
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: spark-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: spark-worker
+        it4931.instacart.edu/component: pipeline
+        it4931.instacart.edu/role: spark-worker
+    spec:
+      serviceAccountName: module4d-pipeline
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: spark-worker
+          image: __PIPELINE_IMAGE__
+          imagePullPolicy: IfNotPresent
+          command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+          env:
+            - {name: SPARK_WORKER_CORES, value: "2"}
+            - {name: SPARK_WORKER_MEMORY, value: 2048m}
+            - {name: SPARK_WORKER_DIR, value: /tmp/spark-work}
+            - {name: SPARK_LOG_DIR, value: /tmp/spark-logs}
+            - {name: SPARK_LOCAL_DIRS, value: /tmp/spark-local}
+            - name: SPARK_LOCAL_IP
+              valueFrom:
+                fieldRef: {fieldPath: status.podIP}
+          ports:
+            - {name: webui, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /, port: 8081}
+            periodSeconds: 5
+            failureThreshold: 24
+          resources:
+            requests: {cpu: 750m, memory: 1536Mi, ephemeral-storage: 128Mi}
+            limits: {cpu: "2", memory: 2560Mi, ephemeral-storage: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: pipeline-data, mountPath: /run/pipeline}
+            - {name: pipeline-checkpoints, mountPath: /run/checkpoints}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: pipeline-data
+          persistentVolumeClaim: {claimName: it4931-pipeline-data}
+        - name: pipeline-checkpoints
+          persistentVolumeClaim: {claimName: it4931-pipeline-checkpoints}
+        - name: tmp
+          emptyDir: {sizeLimit: 2Gi}

@@ -7,20 +7,23 @@ from unittest.mock import MagicMock
 import pytest
 import yaml
 
-from scripts.k8s import config as pipeline
 from src.module2.config import Config as BatchConfig
 from src.module3.config import Config as StreamConfig
 from src.module4.config import Config as ModelConfig
 from src.module4.als import ALSParams
 from src.module4.hybrid.config import HybridRankingConfig
-from src.module4.cli import _trial_grid
+from src.module4 import tuning
+from src.module4.tuning import _trial_grid
 
 
-@pytest.mark.parametrize("config", [BatchConfig(), StreamConfig(), ModelConfig()])
-def test_module_defaults_remain_immutable_and_preserve_storage_contract(config):
+@pytest.mark.parametrize(
+    "config,expected_parts",
+    [(BatchConfig(), 8), (StreamConfig(), 8), (ModelConfig(), 24)],
+)
+def test_module_defaults_remain_immutable_and_preserve_storage_contract(config, expected_parts):
     assert config.root == "hdfs://namenode:8020/instacart"
     assert config.master == "local[2]"
-    assert config.shuffle_partitions == 8
+    assert config.shuffle_partitions == expected_parts
     with pytest.raises(FrozenInstanceError):
         config.root = "file:///changed"
 
@@ -53,7 +56,6 @@ def test_supported_environment_values_reach_configuration(monkeypatch, owner, va
     (StreamConfig, "MODULE3_PUBLISH_TREND_BUNDLES", "publish_trend_bundles", False),
     (ModelConfig, "MODULE4_SHUFFLE_PARTITIONS", "shuffle_partitions", 4),
     (ModelConfig, "MODULE4_GRAPH_RESET_PROBABILITY", "graph_reset_probability", 0.2),
-    (ModelConfig, "MODULE4_GRAPH_TOP_PRODUCTS", "graph_top_products", None),
 ])
 def test_explicit_values_do_not_parse_shadowed_invalid_environment(monkeypatch, owner, variable, field, value):
     monkeypatch.setenv(variable, "synthetic-invalid-value")
@@ -99,10 +101,9 @@ def test_model_executor_core_budgets_are_not_treated_as_exact_allocations(cores,
 
 
 @pytest.mark.parametrize("cores,total", [(1, 2), (4, 4)])
-def test_valid_model_executor_allocations_and_optional_catalog_limit(cores, total):
+def test_valid_model_executor_allocations(cores, total):
     config = ModelConfig(executor_cores=cores, total_cores=total, executor_memory="2G")
     assert (config.executor_cores, config.total_cores, config.executor_memory) == (cores, total, "2G")
-    assert config.graph_top_products is None
 
 
 @pytest.mark.parametrize("options", [
@@ -136,6 +137,8 @@ def test_supported_streaming_combinations_remain_valid(options):
 def test_cli_rejects_bad_configuration_before_creating_run_directory(monkeypatch, module, arguments):
     import importlib
 
+    if module in {"module2", "module4"}:
+        pytest.importorskip("pyspark")
     cli = importlib.import_module(f"src.{module}.cli")
     mkdir = MagicMock(side_effect=AssertionError("configuration created a directory"))
     monkeypatch.setattr(Path, "mkdir", mkdir)
@@ -187,6 +190,7 @@ def test_replay_configuration_is_checked_before_run_side_effects(monkeypatch, co
 
 
 def test_zero_duration_still_means_unbounded_stream_run(tmp_path, monkeypatch):
+    pytest.importorskip("pyspark")
     from src.module3 import cli, stream
 
     spark = MagicMock()
@@ -205,7 +209,7 @@ def test_als_configuration_never_silently_discards_invalid_yaml(tmp_path, monkey
     directory = tmp_path / "config"
     directory.mkdir()
     (directory / "pipeline.yaml").write_text(text)
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     with pytest.raises(ValueError):
         _trial_grid(1)
 
@@ -220,9 +224,9 @@ def test_als_constructor_rejects_invalid_numeric_parameters(field, value):
 
 
 def test_als_valid_yaml_keeps_selected_parameters_and_missing_file_defaults(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     assert asdict(_trial_grid(1)[0]) == {
-        "rank": 32, "max_iter": 10, "reg_param": 0.1, "alpha": 10.0, "strength_col": "strength_raw",
+        "rank": 32, "max_iter": 10, "reg_param": 0.1, "alpha": 10.0, "strength_col": "strength_log",
     }
     directory = tmp_path / "config"
     directory.mkdir()
@@ -233,11 +237,12 @@ def test_als_valid_yaml_keeps_selected_parameters_and_missing_file_defaults(tmp_
 
 
 def test_als_cli_checks_yaml_before_spark_or_output_creation(tmp_path, monkeypatch):
+    pytest.importorskip("pyspark")
     from src.module4 import cli
 
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "pipeline.yaml").write_text("models: [broken")
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     session = MagicMock(side_effect=AssertionError("invalid YAML started Spark"))
     monkeypatch.setattr(cli, "session", session)
     with pytest.raises(ValueError):
@@ -251,7 +256,7 @@ def test_unknown_model_settings_are_not_silently_discarded(tmp_path, monkeypatch
     (tmp_path / "config").mkdir()
     path = tmp_path / "config" / "pipeline.yaml"
     path.write_text(f"models:\n  {model}:\n    synthetic_unknown_option: 10\n")
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(tuning, "REPOSITORY_ROOT", tmp_path)
     with pytest.raises(ValueError, match="unsupported"):
         _trial_grid(1) if model == "als" else HybridRankingConfig.from_pipeline_config(path)
 
@@ -278,97 +283,30 @@ def test_hybrid_explicit_yaml_errors_are_not_converted_to_defaults(tmp_path, tex
         HybridRankingConfig.from_pipeline_config(path)
 
 
-def test_hybrid_explicit_missing_file_fails_and_optional_default_is_preserved(tmp_path, monkeypatch):
+def test_hybrid_explicit_missing_file_fails_and_default_resolves_repo_config(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    assert HybridRankingConfig.from_pipeline_config() == HybridRankingConfig()
+    loaded = HybridRankingConfig.from_pipeline_config()
+    assert (loaded.alpha, loaded.beta, loaded.gamma, loaded.output_top_k) == (0.5, 0.2, 0.3, 20)
     with pytest.raises(ValueError):
         HybridRankingConfig.from_pipeline_config(tmp_path / "missing.yaml")
 
 
-def test_hybrid_yaml_weights_do_not_redefine_lambda_or_activate_cli_scoring(tmp_path):
+def test_hybrid_yaml_loads_unified_three_way_weights(tmp_path):
     path = tmp_path / "pipeline.yaml"
     path.write_text("models:\n  hybrid:\n    alpha: 0.5\n    beta: 0.2\n    gamma: 0.3\n    output_top_k: 10\n")
     config = HybridRankingConfig.from_pipeline_config(path)
     assert (config.alpha, config.beta, config.gamma, config.output_top_k) == (0.5, 0.2, 0.3, 10)
-    assert config.lambda_weight == HybridRankingConfig().lambda_weight == 0.7
-    assert HybridRankingConfig().beta == 0.0
+    assert HybridRankingConfig() == HybridRankingConfig(alpha=0.5, beta=0.2, gamma=0.3, output_top_k=20)
 
 
-def test_pipeline_nested_operational_overrides_reach_consumers(tmp_path, monkeypatch):
-    path = tmp_path / "pipeline.yaml"
-    path.write_text("timeouts:\n  acceptance:\n    checkpoint_recovery_duration: 47\n  infrastructure:\n    image_tag_timeout: 123\nresources:\n  capacity_reserve:\n    cpu_cores: 9\n")
-    monkeypatch.setenv("IT4931_PIPELINE_CONFIG", str(path))
-    assert pipeline.get_checkpoint_recovery_duration() == 47
-    assert pipeline.get_infrastructure_timeout("image_tag_timeout") == 123
-    assert pipeline.get_capacity_reserve()["cpu_cores"] == 9
-    monkeypatch.setenv("IT4931_CHECKPOINT_RECOVERY_DURATION", "51")
-    assert pipeline.get_checkpoint_recovery_duration() == 51
-
-
-@pytest.mark.parametrize("text", [
-    "models: [broken", "[]", "timeouts: []", "resources: []", "models:\n  als: []",
-    "timeouts:\n  steps:\n    module2: true", "execution:\n  resume_policy: unrecognized",
-])
-def test_explicit_pipeline_configuration_fails_closed(tmp_path, text):
-    path = tmp_path / "pipeline.yaml"
-    path.write_text(text)
-    with pytest.raises(ValueError):
-        pipeline.load_timeouts_config(path)
-
-
-def test_pipeline_explicit_missing_file_is_not_replaced_with_defaults(tmp_path):
-    with pytest.raises(ValueError):
-        pipeline.load_timeouts_config(tmp_path / "missing.yaml")
-
-
-def test_pipeline_optional_missing_default_returns_independent_builtin_values(tmp_path, monkeypatch):
-    monkeypatch.delenv("IT4931_PIPELINE_CONFIG", raising=False)
-    monkeypatch.setattr(pipeline, "PIPELINE_CONFIG_DEFAULT", tmp_path / "not-packaged.yaml")
-    first = pipeline.load_timeouts_config()
-    first["execution"]["resume_policy"] = "disabled"
-    assert pipeline.load_timeouts_config()["execution"]["resume_policy"] == "enabled"
-
-
-@pytest.mark.parametrize("policy", ["enabled", "strict", "disabled"])
-def test_pipeline_supported_resume_policies_remain_unchanged(tmp_path, policy):
-    path = tmp_path / "pipeline.yaml"
-    path.write_text(f"execution:\n  resume_policy: {policy}\n")
-    assert pipeline.load_timeouts_config(path)["execution"]["resume_policy"] == policy
-
-
-def test_pipeline_partial_model_overrides_preserve_existing_consumer_defaults(tmp_path):
-    path = tmp_path / "pipeline.yaml"
-    path.write_text("models:\n  als:\n    rank: 16\n")
-    models = pipeline.load_timeouts_config(path)["models"]
-    assert models["als"]["rank"] == 16
-    # A partial model section historically leaves defaults to each consumer.
-    # Deep-merging would change the fixture runner's established trial budget.
-    assert models["als"].get("max_trials", 3) == 3
-    assert models["graph"]["backend"] == "graphframes"
-
-
-@pytest.mark.parametrize("variable,reader", [
-    ("IT4931_STEP_TIMEOUT_MODULE2", lambda: pipeline.get_step_timeout("module2")),
-    ("IT4931_CHECKPOINT_RECOVERY_DURATION", pipeline.get_checkpoint_recovery_duration),
-    ("IT4931_IMAGE_TAG_TIMEOUT", lambda: pipeline.get_infrastructure_timeout("image_tag_timeout")),
-    ("IT4931_CAPACITY_RESERVE_CPU_CORES", pipeline.get_capacity_reserve),
-])
-def test_invalid_operational_environment_is_not_ignored(monkeypatch, variable, reader):
-    monkeypatch.setenv(variable, "synthetic-invalid-value")
-    with pytest.raises(ValueError, match=variable):
-        reader()
-
-
-def test_yaml_intent_is_not_silently_activated_as_runtime_defaults():
+def test_stream_config_loads_streaming_defaults_from_pipeline_yaml():
     root = Path(__file__).resolve().parents[1]
     declared = yaml.safe_load((root / "config/pipeline.yaml").read_text())
-    actual = StreamConfig()
+    actual = StreamConfig.from_pipeline_config(root / "config/pipeline.yaml")
     assert (actual.window_short, actual.window_long, actual.slide, actual.trigger_interval) == (
         "30 minutes", "120 minutes", "5 minutes", "10 seconds",
     )
     assert (declared["streaming"]["window_short"], declared["streaming"]["window_long"],
             declared["streaming"]["slide"], declared["streaming"]["trigger_interval"]) == (
-        "5 minutes", "30 minutes", "1 minute", "2 seconds",
+        "30 minutes", "120 minutes", "5 minutes", "10 seconds",
     )
-    assert ModelConfig().graph_top_products is None
-    assert declared["models"]["graph"]["top_products"] == 20

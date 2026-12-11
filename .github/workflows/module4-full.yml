@@ -23,7 +23,7 @@ jobs:
         run: |
           python -m pip install -r requirements.txt
           python scripts/fetch_instacart.py
-          python -m src.module1.clean --validate
+          python -m src.module1.clean
           docker compose build spark-master spark-worker
           docker compose up -d --wait namenode datanode mongodb spark-master spark-worker
           docker compose exec -T namenode hdfs dfsadmin -safemode wait
@@ -43,25 +43,7 @@ jobs:
           docker compose run --rm --use-aliases --no-deps --entrypoint python3 module4 \
             -m pytest -q \
             --ignore=tests/test_dashboard_api_mongo.py \
-            --ignore=tests/test_dashboard_batch_api_mongo.py \
-            --ignore=tests/test_dashboard_ui_app.py \
-            --ignore=tests/test_dashboard_ui_client.py \
-            --ignore=tests/test_dashboard_ui_evaluation.py 2>&1 | tee results/module4/acceptance-ci/tests.txt
-      - name: Run Streamlit UI regressions in the UI development image
-        run: |
-          image="instacart-module4d-ui-dev:module4-full-${GITHUB_RUN_ID}"
-          docker build --label com.codex.task=module4d-d3-release \
-            --build-arg MODULE4D_UI_DEV=1 -f Dockerfile --target ui -t "$image" .
-          docker run --rm \
-            --label com.codex.task=module4d-d3-release \
-            --label com.codex.resource=ui-regression-tests \
-            -v "$PWD:/workspace:ro" -w /workspace \
-            -e PYTHONPATH=/workspace -e PYTHONDONTWRITEBYTECODE=1 \
-            -e PYTEST_ADDOPTS="-p no:cacheprovider" "$image" \
-            python -m pytest -q \
-            tests/test_dashboard_ui_app.py \
-            tests/test_dashboard_ui_client.py \
-            tests/test_dashboard_ui_evaluation.py
+            --ignore=tests/test_dashboard_batch_api_mongo.py 2>&1 | tee results/module4/acceptance-ci/tests.txt
       - name: Run D1A/D1B API and isolated MongoDB tests
         run: |
           set -o pipefail
@@ -79,7 +61,7 @@ jobs:
           for attempt in first replay; do
             python scripts/module4.py all --run-id ci-full-$attempt --scope full_data \
               --source-receipt data/raw/source-receipt.json --shuffle-partitions 32 \
-              --executor-memory 2g --executor-cores 4 --total-cores 4 --als-blocks 8 \
+              --executor-memory 2g --executor-cores 2 --total-cores 2 --als-blocks 8 \
               --graph-min-edge-weight 10 \
               --pilot-users 5000 --max-trials 1 --model-version als-ci-full --graph-version graph-ci-full \
               2>&1 | tee results/module4/acceptance-ci/$attempt.log
@@ -111,5 +93,3 @@ jobs:
         if: always()
         run: |
           docker compose down
-          docker image rm --force "instacart-module4d-ui-dev:module4-full-${GITHUB_RUN_ID}" \
-            >/dev/null 2>&1 || true

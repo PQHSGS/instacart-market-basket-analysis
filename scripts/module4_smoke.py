@@ -9,6 +9,8 @@ the Module 2 batch step in front of the Module 4 step.
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 import hashlib
 from importlib import metadata
 import json
@@ -21,24 +23,21 @@ import uuid
 
 from pymongo import MongoClient
 
+from src.common.spark import (
+    ICEBERG_CATALOG,
+    ICEBERG_NAMESPACE,
+    iceberg_table_name,
+    iceberg_warehouse_uri,
+    read_iceberg_snapshots,
+)
 from src.module2.analytics import analyze
 from src.module2.config import Config as BatchConfig
 from src.module2.data import read_tables, validate
-from src.module2.fixtures import create_fixture
+from src.module2.fixtures import create_fixture, ingest_fixture
 from src.module4.config import Config, session
-from src.module4.data import hdfs_sha256, read_inputs, validate_inputs, validate_source_receipts
+from src.module4.data import read_inputs, validate_inputs, validate_source_receipts
 from src.module4.graph import pagerank
 from src.module4.sink_mongo import validate_snapshot
-
-def _write_json_hdfs(spark, path: str, value: dict):
-    jvm = spark._jvm
-    location = jvm.org.apache.hadoop.fs.Path(path)
-    fs = location.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-    stream = fs.create(location, False)
-    try:
-        stream.write(bytearray(json.dumps(value, sort_keys=True).encode("utf-8")))
-    finally:
-        stream.close()
 
 
 def _fixture_frames(spark):
@@ -84,41 +83,64 @@ def _fixture_frames(spark):
         "order_products_prior": prior,
         "order_products_train": train,
         "products": products,
+        "user_features": spark.createDataFrame(
+            [(1, 2.0, 0.25), (2, 2.0, 0.25), (3, 2.0, 0.0)],
+            "user_id int, avg_basket_size double, reorder_rate double",
+        ),
     }
 
 
-def _prepare_fixture(spark, root: str):
+def _remove_fixture_root(fs, path):
+    if fs.exists(path) and not fs.delete(path, True):
+        raise RuntimeError(f"Could not remove smoke fixture root {path}")
+
+
+@contextmanager
+def _fixture_session(config: Config, cleanup: ExitStack):
+    spark = session(config)
+    try:
+        warehouse = iceberg_warehouse_uri(config.root)
+        if spark.conf.get(f"spark.sql.catalog.{ICEBERG_CATALOG}.warehouse") != warehouse:
+            raise RuntimeError(f"Spark warehouse must be {warehouse} for this smoke fixture")
+        path = spark._jvm.org.apache.hadoop.fs.Path(config.root)
+        fs = path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
+        if fs.exists(path):
+            raise FileExistsError(f"Refusing to overwrite fixture root {config.root}")
+        cleanup.callback(_remove_fixture_root, fs, path)
+        yield spark, fs, path
+    finally:
+        spark.stop()
+
+
+def _fixture_mongo(config: Config, cleanup: ExitStack) -> MongoClient:
+    client = cleanup.enter_context(MongoClient(config.mongodb_uri, serverSelectionTimeoutMS=5000))
+    cleanup.callback(client.drop_database, config.mongo_database)
+    return client
+
+
+def _prepare_fixture(spark):
     tables = _fixture_frames(spark)
-    jvm = spark._jvm
-    hadoop_config = spark.sparkContext._jsc.hadoopConfiguration()
-    sources = {}
+    spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {ICEBERG_CATALOG}.{ICEBERG_NAMESPACE}")
+    snapshots = {}
     for name, frame in tables.items():
-        relative = "dimensions/products" if name == "products" else name
-        path = f"{root}/curated/{relative}"
-        frame.coalesce(1).write.parquet(path)
-        location = jvm.org.apache.hadoop.fs.Path(path)
-        fs = location.getFileSystem(hadoop_config)
-        files = [status.getPath() for status in fs.listStatus(location) if status.isFile()]
-        parquet_files = [file_path for file_path in files if file_path.getName().endswith(".parquet")]
-        if len(parquet_files) != 1:
-            raise RuntimeError(f"Fixture staging expected one Parquet file under {path}")
-        source_name = "products" if name == "products" else name
-        sources[source_name] = {
+        fqn = iceberg_table_name(name)
+        frame.writeTo(fqn).using("iceberg").create()
+        snapshot = read_iceberg_snapshots(spark, fqn, limit=1)[0]
+        snapshots[name] = {
             "rows": frame.count(),
-            "sha256": hdfs_sha256(spark, fs, parquet_files[0]),
+            "snapshot_id": snapshot["snapshot_id"],
         }
-    _write_json_hdfs(spark, f"{root}/curated/_sources.json", sources)
-    return sources
+    return snapshots
 
 
-def run_cli(root: Path, fixture_root: str, output_root: str, run_id: str, model_version: str, graph_version: str):
+def run_cli(root: Path, config: Config, output_root: str, run_id: str, model_version: str, graph_version: str):
     args = [
         sys.executable,
         "-m",
         "src.module4.cli",
         "all",
         "--root",
-        fixture_root,
+        config.root,
         "--output",
         output_root,
         "--run-id",
@@ -132,9 +154,10 @@ def run_cli(root: Path, fixture_root: str, output_root: str, run_id: str, model_
         "--max-trials",
         "1",
         "--scope",
-        "staged_fixture",
+        "staged",
     ]
-    result = subprocess.run(args, cwd=root, text=True, capture_output=True, check=False)
+    env = {**os.environ, "MONGODB_URI": config.mongodb_uri, "MODULE4_MONGO_DATABASE": config.mongo_database}
+    result = subprocess.run(args, cwd=root, env=env, text=True, capture_output=True, check=False)
     log_path = root / output_root / run_id / "flow-command.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log_path.write_text(result.stdout + "\n--- STDERR ---\n" + result.stderr, encoding="utf-8")
@@ -149,77 +172,66 @@ def run_cli(root: Path, fixture_root: str, output_root: str, run_id: str, model_
 
 
 def run_flow() -> int:
-    from pymongo import MongoClient
-
     runtime = Config.environment()
     run_token = uuid.uuid4().hex
-    fixture_root = runtime.root.rstrip("/") + f"/_module4_flow_fixture/{run_token}"
-    mongo_database = f"module4_flow_{run_token}"
-    mongo_uri = f"mongodb://mongodb:27017/{mongo_database}"
-    os.environ["MONGODB_URI"] = mongo_uri
-    os.environ["MODULE4_MONGO_DATABASE"] = mongo_database
-    os.environ["MODULE4_MONGO_TEST_URI"] = "mongodb://mongodb:27017"
-    spark = None
-    hdfs_path = None
-    try:
-        spark = session(runtime)
-        hdfs_path = spark._jvm.org.apache.hadoop.fs.Path(fixture_root)
-        fs = hdfs_path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-        if fs.exists(hdfs_path):
-            raise FileExistsError(f"Refusing to overwrite fixture root {fixture_root}")
-        sources = _prepare_fixture(spark, fixture_root)
-        spark.stop()
-        spark = None
+    config = replace(
+        runtime,
+        root=runtime.root.rstrip("/") + f"/_module4_flow_fixture/{run_token}",
+        mongo_database=f"module4_flow_{run_token}",
+    )
+    with ExitStack() as cleanup:
+        with _fixture_session(config, cleanup) as (spark, _, _):
+            sources = _prepare_fixture(spark)
 
+        client = _fixture_mongo(config, cleanup)
+        database = client[config.mongo_database]
         model_version = f"als-flow-{run_token}"
         graph_version = f"graph-flow-{run_token}"
         output_root = "results/module4-flow"
         first_run_id = f"flow-{run_token}-first"
         first = run_cli(
-            Path.cwd(), fixture_root, output_root, first_run_id, model_version, graph_version
+            Path.cwd(), config, output_root, first_run_id, model_version, graph_version
         )
         replay_id = f"flow-{run_token}-replay"
         replay = run_cli(
-            Path.cwd(), fixture_root, output_root, replay_id, model_version, graph_version
+            Path.cwd(), config, output_root, replay_id, model_version, graph_version
         )
         if replay["als"]["model"].get("reused_existing_model") is not True:
             raise RuntimeError("same-version replay did not load the existing verified ALS model")
 
-        with MongoClient(mongo_uri, serverSelectionTimeoutMS=5000) as client:
-            readiness = client[mongo_database]["module4_snapshot_readiness"].find_one({"_id": "active"})
-            if not readiness or readiness.get("ready") is not True or readiness.get("run_id") != replay_id:
-                raise RuntimeError(f"Mongo readiness pointer does not describe the replay: {readiness}")
-            recommendation_check = validate_snapshot(
-                client,
-                mongo_database,
-                "user_recommendations",
-                "model_version",
-                model_version,
+        readiness = database["module4_snapshot_readiness"].find_one({"_id": "active"})
+        if not readiness or readiness.get("ready") is not True or readiness.get("run_id") != replay_id:
+            raise RuntimeError(f"Mongo readiness pointer does not describe the replay: {readiness}")
+        recommendation_check = validate_snapshot(
+            client,
+            config.mongo_database,
+            config.mongo_recommendation_collection,
+            "model_version",
+            model_version,
+        )
+        graph_check = validate_snapshot(
+            client,
+            config.mongo_database,
+            config.mongo_graph_collection,
+            "graph_version",
+            graph_version,
+        )
+        recommendation_count = database[config.mongo_recommendation_collection].count_documents(
+            {"model_version": model_version, "run_id": replay_id}
+        )
+        graph_count = database[config.mongo_graph_collection].count_documents(
+            {"graph_version": graph_version, "run_id": replay_id}
+        )
+        if not recommendation_check["valid"] or not graph_check["valid"]:
+            raise RuntimeError("Mongo snapshot read-back validation failed")
+        if recommendation_count != 9 or graph_count != 5:
+            raise RuntimeError(
+                f"Unexpected fixture snapshot sizes: recommendations={recommendation_count}, graph={graph_count}"
             )
-            graph_check = validate_snapshot(
-                client,
-                mongo_database,
-                "product_graph_metrics",
-                "graph_version",
-                graph_version,
-            )
-            recommendation_count = client[mongo_database]["user_recommendations"].count_documents(
-                {"model_version": model_version, "run_id": replay_id}
-            )
-            graph_count = client[mongo_database]["product_graph_metrics"].count_documents(
-                {"graph_version": graph_version, "run_id": replay_id}
-            )
-            if not recommendation_check["valid"] or not graph_check["valid"]:
-                raise RuntimeError("Mongo snapshot read-back validation failed")
-            if recommendation_count != 9 or graph_count != 5:
-                raise RuntimeError(
-                    f"Unexpected fixture snapshot sizes: recommendations={recommendation_count}, graph={graph_count}"
-                )
-            client.drop_database(mongo_database)
 
         output = {
             "status": "passed",
-            "scope": "staged_fixture",
+            "scope": "staged",
             "source_receipt_tables": sources,
             "first_run_id": first_run_id,
             "replay_run_id": replay_id,
@@ -229,48 +241,32 @@ def run_flow() -> int:
             "both_runs_ready": bool(first["pair_readiness"]["ready"] and replay["pair_readiness"]["ready"]),
         }
         print(json.dumps(output, indent=2, sort_keys=True))
-    finally:
-        if spark is not None:
-            spark.stop()
-        if hdfs_path is not None and fs.exists(hdfs_path):
-            fs.delete(hdfs_path, True)
-        with MongoClient(mongo_uri, serverSelectionTimeoutMS=5000) as client:
-            client.drop_database(mongo_database)
+    return 0
 
 
 def run_runtime() -> int:
-    from pymongo import MongoClient
-
     config = Config.environment()
     if not config.master.startswith("spark://"):
         raise RuntimeError(f"Standalone smoke requires spark:// master, got {config.master!r}")
     run_id = uuid.uuid4().hex
-    smoke_root = config.root.rstrip("/") + f"/_module4_runtime_smoke/{run_id}"
-    spark = None
-    fs = None
-    smoke_path = None
-    try:
-        spark = session(config)
+    smoke = replace(config, root=config.root.rstrip("/") + f"/_module4_runtime_smoke/{run_id}")
+    with ExitStack() as cleanup, _fixture_session(smoke, cleanup) as (spark, _, _):
         if not spark.sparkContext.master.startswith("spark://"):
             raise RuntimeError("Spark did not connect to the configured standalone master")
 
         vertices = spark.createDataFrame([(1,), (2,), (3,)], "id int")
         edges = spark.createDataFrame([(1, 2), (2, 1)], "src int, dst int")
-        ranks = pagerank(vertices, edges, backend="graphframes")
+        ranks = pagerank(vertices, edges)
         rank_rows = ranks.collect()
         if {row.id for row in rank_rows} != {1, 2, 3}:
             raise RuntimeError("GraphFrames PageRank lost an isolated catalog vertex")
         if any(row.pagerank is None or row.pagerank != row.pagerank or abs(row.pagerank) == float("inf") for row in rank_rows):
             raise RuntimeError("GraphFrames returned a null or non-finite PageRank")
 
-        smoke_path = spark._jvm.org.apache.hadoop.fs.Path(smoke_root)
-        fs = smoke_path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-        if fs.exists(smoke_path):
-            raise FileExistsError(f"Refusing to reuse runtime smoke path {smoke_root}")
         spark.createDataFrame([(run_id, 1), (run_id, 2)], "run_id string, value int").repartition(2).write.parquet(
-            smoke_root
+            smoke.root
         )
-        hdfs_count = spark.read.parquet(smoke_root).where(f"run_id = '{run_id}'").count()
+        hdfs_count = spark.read.parquet(smoke.root).where(f"run_id = '{run_id}'").count()
         if hdfs_count != 2:
             raise RuntimeError(f"HDFS worker write/read count mismatch: {hdfs_count}")
 
@@ -296,62 +292,52 @@ def run_runtime() -> int:
             "mongodb_ping": "passed",
         }
         print(json.dumps(result, indent=2, sort_keys=True))
-    finally:
-        if spark is not None:
-            spark.stop()
-        if fs is not None and smoke_path is not None and fs.exists(smoke_path):
-            fs.delete(smoke_path, True)
+    return 0
 
 
 def run_cross_module() -> int:
     runtime = Config.environment()
     token = uuid.uuid4().hex
-    root = runtime.root.rstrip("/") + f"/_module4_cross_module/{token}"
-    database = f"module4_cross_{token}"
-    os.environ["MODULE4_MONGO_DATABASE"] = database
-    spark = session(runtime)
-    path = spark._jvm.org.apache.hadoop.fs.Path(root)
-    fs = path.getFileSystem(spark.sparkContext._jsc.hadoopConfiguration())
-    try:
-        if fs.exists(path):
-            raise FileExistsError(root)
-        with tempfile.TemporaryDirectory(prefix="module4-cross-") as directory:
-            fixture = create_fixture(Path(directory) / "fixture")
-            fs.copyFromLocalFile(False, False, spark._jvm.org.apache.hadoop.fs.Path(str(fixture)), path)
-        batch_config = BatchConfig(root=root, master=runtime.master, shuffle_partitions=2)
-        tables = read_tables(spark, batch_config)
-        batch_validation = validate(spark, batch_config, tables)
-        _, outputs = analyze(spark, tables, batch_validation["counts"], min_support=1)
-        outputs["user_features"].write.mode("error").parquet(batch_config.features())
-        feature_users = spark.read.parquet(batch_config.features()).count()
-        module4_tables = read_inputs(spark, Config(root=root))
-        module4_validation = validate_inputs(module4_tables)
-        receipt = validate_source_receipts(spark, Config(root=root), module4_tables)
-        for name in ("orders", "prior", "train", "products"):
-            if batch_validation["counts"][name] != module4_validation["counts"][name]:
-                raise RuntimeError(f"Module 2/4 handoff mismatch for {name}")
-        spark.stop()
-        spark = None
+    config = replace(
+        runtime,
+        root=runtime.root.rstrip("/") + f"/_module4_cross_module/{token}",
+        shuffle_partitions=2,
+        mongo_database=f"module4_cross_{token}",
+    )
+    with ExitStack() as cleanup:
+        with _fixture_session(config, cleanup) as (spark, fs, path):
+            with tempfile.TemporaryDirectory(prefix="module4-cross-") as directory:
+                fixture = create_fixture(Path(directory) / "fixture")
+                fs.copyFromLocalFile(False, False, spark._jvm.org.apache.hadoop.fs.Path(str(fixture)), path)
+            ingest_fixture(spark, config.root)
+            batch_config = BatchConfig(root=config.root, master=config.master, shuffle_partitions=config.shuffle_partitions)
+            tables = read_tables(spark, batch_config)
+            batch_validation = validate(spark, batch_config, tables)
+            _, outputs = analyze(spark, tables, batch_validation["counts"], min_support=1)
+            features = batch_config.features()
+            outputs["user_features"].writeTo(features).using("iceberg").create()
+            feature_users = spark.table(features).count()
+            module4_tables = read_inputs(spark, config)
+            module4_validation = validate_inputs(module4_tables)
+            receipt = validate_source_receipts(spark, config, module4_tables)
+            for name in ("orders", "prior", "train", "products"):
+                if batch_validation["counts"][name] != module4_validation["counts"][name]:
+                    raise RuntimeError(f"Module 2/4 handoff mismatch for {name}")
+        client = _fixture_mongo(config, cleanup)
+        database = client[config.mongo_database]
         run_id = f"cross-{token}"
-        result = run_cli(Path.cwd(), root, "results/module4-cross", run_id,
+        result = run_cli(Path.cwd(), config, "results/module4-cross", run_id,
                           f"als-{run_id}", f"graph-{run_id}")
-        with MongoClient(runtime.mongodb_uri, serverSelectionTimeoutMS=5000) as client:
-            if client[database]["user_recommendations"].count_documents({}) != 24:
-                raise RuntimeError("cross-module recommendation count mismatch")
-            if client[database]["product_graph_metrics"].count_documents({}) != 6:
-                raise RuntimeError("cross-module graph count mismatch")
-        print(json.dumps({"status": "passed", "scope": "staged_fixture", "run_id": run_id,
+        if database[config.mongo_recommendation_collection].count_documents({}) != 24:
+            raise RuntimeError("cross-module recommendation count mismatch")
+        if database[config.mongo_graph_collection].count_documents({}) != 6:
+            raise RuntimeError("cross-module graph count mismatch")
+        print(json.dumps({"status": "passed", "scope": "staged", "run_id": run_id,
                           "module1_partition_receipt_validated": True,
                           "module2_user_features": feature_users,
                           "module2_module4_counts_match": True, "source_receipt": receipt,
                           "pair_ready": result["pair_readiness"]["ready"]}, indent=2), flush=True)
-    finally:
-        if spark is not None:
-            spark.stop()
-        if fs.exists(path):
-            fs.delete(path, True)
-        with MongoClient(runtime.mongodb_uri, serverSelectionTimeoutMS=5000) as client:
-            client.drop_database(database)
+    return 0
 
 
 def main(argv=None) -> int:

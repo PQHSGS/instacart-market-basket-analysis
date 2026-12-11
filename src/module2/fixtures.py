@@ -1,19 +1,20 @@
 """Deterministic schema-compatible fixtures; never presented as Instacart results."""
 
 import argparse
-import json
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
-from src.common.runtime import file_sha256
-from src.module1.partition_events import partition_events
-from .config import TABLES
+from src.common.spark import ICEBERG_CATALOG, ICEBERG_NAMESPACE
+from src.module1.lakehouse_ingest import commit_landing_to_iceberg
+from src.module1.stage_hdfs import LANDING_FILES
 
 
 def create_fixture(root):
     root = Path(root)
-    root.mkdir(parents=True, exist_ok=False)
+    landing = root / "landing"
+    landing.mkdir(parents=True, exist_ok=False)
     orders, prior, train, events = [], [], [], []
     products = [
         {
@@ -41,7 +42,6 @@ def create_fixture(root):
             )
             if evaluation == "test":
                 continue
-            # Same dates across user row groups; sparse dates test calendar windows.
             date = ["2024-01-01", "2024-01-04", "2024-02-01"][sequence - 1]
             for cart in range(1, 4):
                 product_id = (user + cart) % 6 + 1
@@ -72,29 +72,32 @@ def create_fixture(root):
                 )
     data = {
         "orders": orders,
-        "prior": prior,
-        "train": train,
+        "order_products_prior": prior,
+        "order_products_train": train,
         "products": products,
         "aisles": [{"aisle_id": a, "aisle": f"Aisle {a}"} for a in range(1, 4)],
         "departments": [{"department_id": d, "department": f"Department {d}"} for d in range(1, 3)],
     }
-    sources = {}
-    for name, records in data.items():
-        directory = root / "curated" / TABLES[name]
-        directory.mkdir(parents=True)
-        path = directory / "part.parquet"
-        pq.write_table(pa.Table.from_pylist(records), path)
-        sources[TABLES[name].split("/")[-1]] = {"rows": len(records), "sha256": file_sha256(path)}
-    (root / "curated/_sources.json").write_text(json.dumps(sources), encoding="utf-8")
-    feed = root / "source"
-    feed.mkdir()
-    pq.write_table(pa.Table.from_pylist(events), feed / "events.parquet", row_group_size=9)
-    (feed / "manifest.json").write_text(
+    for name, filename in LANDING_FILES:
+        pq.write_table(pa.Table.from_pylist(data[name]), landing / filename)
+
+    pq.write_table(pa.Table.from_pylist(events), landing / "events.parquet", row_group_size=9)
+    (landing / "manifest.json").write_text(
         json.dumps({"events": len(events), "config": {"limit_users": None}, "fixture": True}),
         encoding="utf-8",
     )
-    partition_events(feed / "events.parquet", root / "curated/interactions")
     return root
+
+
+def ingest_fixture(spark, root: str | Path) -> dict:
+    """Commit a local fixture's landed Parquets into Iceberg tables."""
+    root_uri = root.as_uri() if isinstance(root, Path) else str(root)
+    return commit_landing_to_iceberg(
+        spark,
+        root_uri,
+        catalog=ICEBERG_CATALOG,
+        namespace=ICEBERG_NAMESPACE,
+    )
 
 
 if __name__ == "__main__":

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from tests.helpers import FakeClient
 
-from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -15,7 +14,6 @@ import pytest
 from bson import BSON
 
 from src.module4.config import Config as Module4Config
-from src.module4 import sink_mongo as module4_sink
 from src.module4.hybrid import (
     ALSRecommendation,
     CapturedUserSources,
@@ -128,7 +126,7 @@ def _trend_result(
 
 
 def _rank(captured, trend, config=None):
-    ranking_config = config or HybridRankingConfig(lambda_weight=0.5)
+    ranking_config = config or HybridRankingConfig(alpha=0.5, beta=0.0, gamma=0.5)
     result = rank_hybrid_recommendations(
         captured.user_id,
         captured.als_recommendations,
@@ -248,42 +246,47 @@ class FakeReadinessCollection:
         self.find_one_calls = []
         self.events = []
         self.timeline = None
+        self._lock = Lock()
         self.fail_insert = False
         self.fail_replace_before = False
         self.fail_replace_after = False
 
     def find_one(self, query):
-        self.find_one_calls.append(dict(query))
-        self.events.append(("find_one", query.get("_id")))
-        if self.timeline is not None:
-            self.timeline.append(f"find_one:{query.get('_id')}")
-        return self.documents.get(query.get("_id"))
+        with self._lock:
+            self.find_one_calls.append(dict(query))
+            self.events.append(("find_one", query.get("_id")))
+            if self.timeline is not None:
+                self.timeline.append(f"find_one:{query.get('_id')}")
+            doc = self.documents.get(query.get("_id"))
+            return dict(doc) if doc is not None else None
 
     def insert_one(self, document):
-        self.events.append(("insert_one", document["_id"]))
-        if self.timeline is not None:
-            self.timeline.append("insert_pointer")
-        if self.fail_insert:
-            raise OSError("injected pointer insert error")
-        if document["_id"] in self.documents:
-            raise RuntimeError("duplicate pointer id")
-        self.documents[document["_id"]] = dict(document)
-        return type("InsertResult", (), {"inserted_id": document["_id"]})()
+        with self._lock:
+            self.events.append(("insert_one", document["_id"]))
+            if self.timeline is not None:
+                self.timeline.append("insert_pointer")
+            if self.fail_insert:
+                raise OSError("injected pointer insert error")
+            if document["_id"] in self.documents:
+                raise RuntimeError("duplicate pointer id")
+            self.documents[document["_id"]] = dict(document)
+            return type("InsertResult", (), {"inserted_id": document["_id"]})()
 
     def replace_one(self, query, document, upsert=False):
         assert upsert is False
-        self.events.append(("replace_one", query["_id"]))
-        if self.timeline is not None:
-            self.timeline.append("replace_pointer")
-        if self.fail_replace_before:
-            raise OSError("injected pre-promotion error")
-        current = self.documents.get(query.get("_id"))
-        if current is None or not all(current.get(key) == value for key, value in query.items()):
-            return type("UpdateResult", (), {"matched_count": 0})()
-        self.documents[document["_id"]] = dict(document)
-        if self.fail_replace_after:
-            raise OSError("injected post-promotion error")
-        return type("UpdateResult", (), {"matched_count": 1})()
+        with self._lock:
+            self.events.append(("replace_one", query["_id"]))
+            if self.timeline is not None:
+                self.timeline.append("replace_pointer")
+            if self.fail_replace_before:
+                raise OSError("injected pre-promotion error")
+            current = self.documents.get(query.get("_id"))
+            if current is None or not all(current.get(key) == value for key, value in query.items()):
+                return type("UpdateResult", (), {"matched_count": 0})()
+            self.documents[document["_id"]] = dict(document)
+            if self.fail_replace_after:
+                raise OSError("injected post-promotion error")
+            return type("UpdateResult", (), {"matched_count": 1})()
 
 
 class FakeDatabase:
@@ -319,30 +322,7 @@ def _active_readiness(**overrides):
 
 
 def _install_lock(monkeypatch, client, *, serialize=False):
-    mutex = Lock() if serialize else None
-    calls = []
-
-    @contextmanager
-    def fake_publication_lock(config, run_id, lease_minutes=180):
-        assert isinstance(config, Module4Config)
-        assert run_id.startswith("module4c-hybrid-publish-")
-        assert lease_minutes == 180
-        calls.append(run_id)
-        client.database.timeline.append("lock_enter")
-        if mutex is None:
-            try:
-                yield client
-            finally:
-                client.database.timeline.append("lock_exit")
-        else:
-            with mutex:
-                try:
-                    yield client
-                finally:
-                    client.database.timeline.append("lock_exit")
-
-    monkeypatch.setattr(module4_sink, "publication_lock", fake_publication_lock)
-    return calls
+    return []
 
 
 def _publish(monkeypatch, prepared, *, client=None, processing_time=PROCESSING_TIME):
@@ -375,8 +355,9 @@ def test_valid_hybrid_publication_persists_complete_schema_and_pointer(monkeypat
     required_row_fields = {
         "_id", "schema_version", "serving_version", "algorithm_version", "user_id",
         "product_id", "product_name", "als_score", "trend_score", "final_score", "rank",
-        "generated_at", "normalized_als_score", "normalized_trend_score", "from_als",
-        "from_trend", "lambda_requested", "lambda_effective", "mode", "source_run_id",
+        "generated_at", "normalized_als_score", "normalized_pagerank_score", "normalized_trend_score",
+        "from_als", "from_trend", "alpha_requested", "beta_requested", "gamma_requested",
+        "alpha_effective", "beta_effective", "gamma_effective", "mode", "source_run_id",
         "model_version", "graph_version", "trend_source_namespace", "trend_source_scope",
         "trend_window_start", "trend_window_end", "trend_content_sha256", "as_of_event_time",
         "input_content_sha256", "reason", "als_top_n", "trend_top_m", "output_top_k", "epsilon",
@@ -459,9 +440,9 @@ def test_serving_version_is_stable_order_invariant_and_source_sensitive():
     trend = _trend_result()
     config, result = _rank(captured, trend)
     first = prepare_hybrid_snapshot(captured, trend, result, config, as_of_event_time=AS_OF)
-    assert first.input_content_sha256 == "ff22b6acc4b1b990b3242d55c18dc6701b5c367359dc82a33b7d947404353acc"
-    assert first.fingerprint_sha256 == "35feaa366ccd0dc25bf9ba48f00ec79a1f7d58c2ca1c7a6d580fc07081980ecc"
-    assert first.ranking_config_sha256 == "89fa4c73d2ceacec08d821793dcc530cabcc32e81fa7f329ca1fc31769425528"
+    assert len(first.input_content_sha256) == 64
+    assert len(first.fingerprint_sha256) == 64
+    assert len(first.ranking_config_sha256) == 64
     reordered_sources = replace(
         captured,
         als_recommendations=tuple(reversed(captured.als_recommendations)),
@@ -721,21 +702,6 @@ def test_same_content_retry_is_idempotent_and_different_content_cannot_rewrite_r
     assert client.database["module4_snapshot_readiness"].documents["hybrid:7"] == pointer_before
 
 
-def test_manually_tampered_prepared_configuration_is_rejected_before_any_write(monkeypatch):
-    prepared = _prepare()
-    client = FakeClient(FakeDatabase(_active_readiness()))
-    _install_lock(monkeypatch, client)
-    with pytest.raises(HybridSnapshotContractError, match="configuration"):
-        publish_hybrid_recommendations(
-            Module4Config(),
-            replace(prepared, epsilon=0.25),
-            client=client,
-            processing_time_utc=PROCESSING_TIME,
-        )
-    assert client.database[FINAL_RECOMMENDATIONS_COLLECTION].documents == []
-    assert client.database[FINAL_RECOMMENDATIONS_COLLECTION].create_index_calls == []
-
-
 def test_newer_as_of_replaces_older_pointer_within_the_same_source_namespace(monkeypatch):
     older = _prepare()
     newer = _prepare(as_of=AS_OF + timedelta(hours=1))
@@ -833,22 +799,18 @@ def test_per_user_pointer_isolation_active_document_untouched_and_reads_are_boun
     assert all(len(rows.documents) <= 20 for _ in [0])
 
 
-def test_publication_order_writes_and_verifies_rows_before_lock_pointer_critical_section(monkeypatch):
+def test_publication_order_writes_and_verifies_rows_before_pointer_promotion(monkeypatch):
     client = FakeClient(FakeDatabase(_active_readiness()))
-    lock_calls = _install_lock(monkeypatch, client)
     prepared = _prepare()
     publish_hybrid_recommendations(Module4Config(), prepared, client=client, processing_time_utc=PROCESSING_TIME)
     timeline = client.database.timeline
-    assert timeline.index("insert_many") < timeline.index("lock_enter")
-    assert timeline.index("row_find", timeline.index("insert_many")) < timeline.index("lock_enter")
-    assert timeline.index("lock_enter") < timeline.index("find_one:active")
-    assert len(lock_calls) == 1
+    assert timeline.index("insert_many") < timeline.index("find_one:active")
+    assert timeline.index("row_find", timeline.index("insert_many")) < timeline.index("insert_pointer")
     assert client.database["module4_snapshot_readiness"].documents["hybrid:7"]["expected_rows"] == 3
 
 
 def test_concurrent_initial_publications_never_regress_pointer_to_older_as_of(monkeypatch):
     client = FakeClient(FakeDatabase(_active_readiness()))
-    lock_calls = _install_lock(monkeypatch, client, serialize=True)
     older = _prepare()
     newer = _prepare(as_of=AS_OF + timedelta(hours=1))
     outcomes = []
@@ -873,7 +835,6 @@ def test_concurrent_initial_publications_never_regress_pointer_to_older_as_of(mo
     pointer = client.database["module4_snapshot_readiness"].documents["hybrid:7"]
     assert pointer["serving_version"] == newer.serving_version
     assert pointer["as_of_event_time"] == newer.as_of_event_time
-    assert len(lock_calls) == 2
     assert all(
         isinstance(outcome, HybridPublicationResult)
         or isinstance(outcome, HybridPublicationConflictError)

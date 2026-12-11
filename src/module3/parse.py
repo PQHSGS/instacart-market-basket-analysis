@@ -28,6 +28,7 @@ KAFKA_EVENT_SCHEMA = StructType(
         StructField("event_time_epoch_ms", LongType()),
         StructField("event_time_iso", StringType()),
         StructField("ingestion_time_epoch_ms", LongType()),
+        StructField("event_type", StringType()),
     ]
 )
 
@@ -38,9 +39,17 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
         F.col("json_str").alias("raw_payload"),
         F.from_json(F.col("json_str"), KAFKA_EVENT_SCHEMA).alias("event"),
     ).select("raw_payload", "event.*")
-    parsed = parsed.withColumn("event_time", F.timestamp_millis(F.col("event_time_epoch_ms")))
+    bounded_epoch_ms = F.when(
+        F.col("event_time_epoch_ms").between(1, 253_402_300_799_999),
+        F.col("event_time_epoch_ms"),
+    )
+    parsed = parsed.withColumn("event_time", F.timestamp_millis(bounded_epoch_ms))
     parsed = parsed.withColumn(
         "_event_time_iso", F.expr("try_cast(event_time_iso as timestamp)")
+    )
+    parsed = parsed.withColumn(
+        "event_type",
+        F.coalesce(F.lower(F.trim(F.col("event_type"))), F.lit("purchase")),
     )
 
     reasons = [
@@ -52,6 +61,9 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
             F.col("add_to_cart_order").isNull() | (F.col("add_to_cart_order") <= 0),
             "add_to_cart_order",
         ),
+        F.when(F.col("reordered").isNull(), "reordered"),
+        F.when(F.col("aisle_id").isNull() | (F.col("aisle_id") <= 0), "aisle_id"),
+        F.when(F.col("department_id").isNull() | (F.col("department_id") <= 0), "department_id"),
         F.when(
             F.col("order_dow").isNull() | ~F.col("order_dow").between(0, 6),
             "order_dow",
@@ -76,6 +88,7 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
             | (F.col("ingestion_time_epoch_ms") <= 0),
             "ingestion_time_epoch_ms",
         ),
+        F.when(~F.col("event_type").isin("purchase", "cancel"), "event_type"),
     ]
     invalid_reason = F.concat_ws(",", *reasons)
     return (
@@ -85,23 +98,18 @@ def parse_json_records(json_df: DataFrame) -> DataFrame:
     )
 
 
-def parse_json_events(json_df: DataFrame) -> DataFrame:
-    """Return only valid typed events; useful for static fixture tests."""
-    return parse_json_records(json_df).where("is_valid").drop(
-        "raw_payload", "invalid_reason", "is_valid"
-    )
-
-
 def read_kafka_source(spark, config: Config) -> DataFrame:
     """Build the Kafka source with explicit offset-loss semantics."""
-    return (
+    reader = (
         spark.readStream.format("kafka")
         .option("kafka.bootstrap.servers", config.bootstrap_servers)
         .option("subscribe", config.topic)
         .option("startingoffsets", config.starting_offsets)
         .option("failOnDataLoss", str(config.fail_on_data_loss).lower())
-        .load()
     )
+    if config.max_offsets_per_trigger is not None:
+        reader = reader.option("maxOffsetsPerTrigger", config.max_offsets_per_trigger)
+    return reader.load()
 
 
 def from_kafka(spark, config: Config) -> DataFrame:

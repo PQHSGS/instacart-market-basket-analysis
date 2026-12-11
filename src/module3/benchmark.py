@@ -11,7 +11,8 @@ import sys
 
 from .config import Config, MIN_BENCHMARK_SECONDS
 from .kafka_utils import create_topic, safe_topic_name, topic_metadata
-from .stream import PROGRESS_LOG_NAME, run_stream
+from .progress_log import PROGRESS_LOG_NAME
+from .stream import run_stream
 
 
 THROUGHPUT_TARGET_RATES = (100.0, 500.0, 0.0)
@@ -34,14 +35,11 @@ def _source_partition_count(row: dict) -> int | None:
 
 def summarize_progress(progress_path: Path) -> dict:
     """Summarize non-empty batches while retaining total trigger evidence."""
-    rows = []
-    if progress_path.exists():
-        with progress_path.open(encoding="utf-8") as stream:
-            for line in stream:
-                try:
-                    rows.append(json.loads(line))
-                except json.JSONDecodeError:
-                    continue
+    rows = (
+        [json.loads(line) for line in progress_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+        if progress_path.exists()
+        else []
+    )
     non_empty = [row for row in rows if (row.get("numInputRows") or 0) > 0]
     measured = non_empty or rows
     return {
@@ -142,7 +140,6 @@ def _run_trial(
         config,
         topic=topic,
         starting_offsets="earliest",
-        trigger_interval="3 seconds",
     )
 
     def start_producer(_query):
@@ -159,15 +156,25 @@ def _run_trial(
             "target_events_per_second": target_rate,
         }
 
-    stream_info = run_stream(
-        spark,
-        trial_config,
-        trial_dir,
-        checkpoint_id,
-        duration_seconds=duration_seconds,
-        checkpoint_id=checkpoint_id,
-        on_query_started=start_producer,
-    )
+    try:
+        stream_info = run_stream(
+            spark,
+            trial_config,
+            trial_dir,
+            checkpoint_id,
+            duration_seconds=duration_seconds,
+            checkpoint_id=checkpoint_id,
+            on_query_started=start_producer,
+        )
+    except Exception:
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate(timeout=5)
+        raise
 
     if process is None:
         raise RuntimeError("Producer did not start")
@@ -194,8 +201,10 @@ def _run_trial(
             f"Kafka offset delta {kafka_delta} != producer acked "
             f"{producer_receipt['acked_events']}"
         )
-    if progress["total_input_rows"] <= 0:
-        raise RuntimeError(f"Spark processed no input rows: {progress}")
+    if progress["total_input_rows"] < event_count:
+        raise RuntimeError(
+            f"Spark processed {progress['total_input_rows']} input rows < expected {event_count}: {progress}"
+        )
     return {
         "topic_before": before,
         "topic_after": after,
