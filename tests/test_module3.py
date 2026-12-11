@@ -118,6 +118,11 @@ def spark_session(tmp_path_factory):
     spark.stop()
 
 
+def test_event_fixture_matches_kafka_event_schema():
+    """Guard against fixture/schema drift (the schema gained event_type once)."""
+    assert set(_evt(1, 0)) == {field.name for field in KAFKA_EVENT_SCHEMA.fields}
+
+
 def test_kafka_event_schema_round_trip(spark_session):
     """Schema parses valid JSON-equivalent rows without loss."""
     base = int(datetime(2024, 1, 1, tzinfo=timezone.utc).timestamp() * 1000)

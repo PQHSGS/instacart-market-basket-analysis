@@ -1,3 +1,5 @@
+> **Reference only.** This is the upstream assignment brief. It describes course requirements, not the verified status of this repository. See [README.md](../README.md) and [module4_demo_runbook.md](module4_demo_runbook.md) for what is currently implemented and verified.
+
 # Guidelines for Milestone Project
 
 ## I. Objectives and General Requirements
