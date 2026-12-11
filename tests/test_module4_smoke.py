@@ -1,11 +1,15 @@
 """Warehouse and cleanup boundaries for the staged Module 4 smoke."""
 
+# ruff: noqa: E402 -- imports intentionally follow pytest.importorskip.
+
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+
+pytest.importorskip("pyspark")
 
 from scripts import module4_smoke
 from src.common.spark import ICEBERG_CATALOG, ICEBERG_NAMESPACE, read_iceberg_snapshots
