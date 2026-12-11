@@ -39,6 +39,7 @@ def _evt(product_id, event_time_epoch_ms):
         "event_time_epoch_ms": event_time_epoch_ms,
         "event_time_iso": "2024-01-01T00:00:00Z",
         "ingestion_time_epoch_ms": event_time_epoch_ms,
+        "event_type": "purchase",
     }
 
 
