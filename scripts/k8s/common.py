@@ -33,10 +33,10 @@ PROTECTED_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube
 PIPELINE_STEPS = ("input", "module1", "module2", "module4", "replay", "hybrid")
 PIPELINE_CLAIMS: dict[str, str] = {
     "it4931-hdfs-namenode": "1Gi",
-    "it4931-hdfs-datanode": "16Gi",
-    "it4931-kafka-data": "4Gi",
-    "it4931-pipeline-data": "16Gi",
-    "it4931-pipeline-checkpoints": "2Gi",
+    "it4931-hdfs-datanode": "4Gi",
+    "it4931-kafka-data": "1Gi",
+    "it4931-pipeline-data": "4Gi",
+    "it4931-pipeline-checkpoints": "1Gi",
 }
 DEMO_DATABASE_PREFIX = "module4d_demo_"
 TREND_SOURCE_NAMESPACE = "instacart-k8s-demo"

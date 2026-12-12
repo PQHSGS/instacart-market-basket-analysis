@@ -50,7 +50,7 @@ spec:
               valueFrom:
                 fieldRef: {fieldPath: status.podIP}
           resources:
-            requests: {cpu: "1", memory: 1536Mi, ephemeral-storage: 512Mi}
+            requests: {cpu: 500m, memory: 1536Mi, ephemeral-storage: 512Mi}
             limits: {cpu: "2", memory: 3Gi, ephemeral-storage: 2Gi}
           securityContext:
             allowPrivilegeEscalation: false

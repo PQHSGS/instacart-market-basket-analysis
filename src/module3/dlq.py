@@ -25,7 +25,7 @@ def classify_event_payload(raw_bytes: bytes | str | None) -> tuple[bool, str, st
     if not isinstance(obj, dict):
         return False, "json_not_object", preview
 
-    for field in ("user_id", "order_id", "product_id", "add_to_cart_order"):
+    for field in ("user_id", "order_id", "product_id", "add_to_cart_order", "aisle_id", "department_id"):
         val = obj.get(field)
         if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
             return False, f"invalid_{field}", preview
@@ -33,6 +33,14 @@ def classify_event_payload(raw_bytes: bytes | str | None) -> tuple[bool, str, st
     reordered = obj.get("reordered")
     if not (isinstance(reordered, bool) or (isinstance(reordered, int) and reordered in (0, 1))):
         return False, "invalid_reordered", preview
+
+    dow = obj.get("order_dow")
+    if isinstance(dow, bool) or not isinstance(dow, int) or not (0 <= dow <= 6):
+        return False, "invalid_order_dow", preview
+
+    hour = obj.get("order_hour_of_day")
+    if isinstance(hour, bool) or not isinstance(hour, int) or not (0 <= hour <= 23):
+        return False, "invalid_order_hour_of_day", preview
 
     if not isinstance(obj.get("event_id"), str) or not obj["event_id"].strip():
         return False, "invalid_event_id", preview
@@ -43,17 +51,20 @@ def classify_event_payload(raw_bytes: bytes | str | None) -> tuple[bool, str, st
             return False, "invalid_event_type", preview
 
     epoch_ms = obj.get("event_time_epoch_ms")
+    if isinstance(epoch_ms, bool) or not isinstance(epoch_ms, int) or not (1 <= epoch_ms <= MAX_EPOCH_MS):
+        return False, "invalid_event_time_epoch_ms", preview
+
     iso = obj.get("event_time_iso")
-    has_epoch = isinstance(epoch_ms, int) and not isinstance(epoch_ms, bool) and 1 <= epoch_ms <= MAX_EPOCH_MS
-    has_iso = False
-    if isinstance(iso, str) and iso.strip():
-        try:
-            datetime.fromisoformat(iso.strip().replace("Z", "+00:00"))
-            has_iso = True
-        except ValueError:
-            has_iso = False
-    if not (has_epoch or has_iso):
-        return False, "invalid_event_time", preview
+    if not isinstance(iso, str) or not iso.strip():
+        return False, "invalid_event_time_iso", preview
+    try:
+        datetime.fromisoformat(iso.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return False, "invalid_event_time_iso", preview
+
+    ingest_ms = obj.get("ingestion_time_epoch_ms")
+    if isinstance(ingest_ms, bool) or not isinstance(ingest_ms, int) or ingest_ms <= 0:
+        return False, "invalid_ingestion_time_epoch_ms", preview
 
     return True, "ok", preview
 
@@ -98,12 +109,12 @@ def route_poison_to_dlq(
     consumer = KafkaConsumer(
         bootstrap_servers=servers,
         enable_auto_commit=False,
-        consumer_timeout_ms=1500,
+        consumer_timeout_ms=5000,
     )
     poison_records: list[dict[str, Any]] = []
     try:
-        consumer.assign([tp for tp, _, _ in partitions_to_scan])
         for tp, start_off, end_off in partitions_to_scan:
+            consumer.assign([tp])
             consumer.seek(tp, start_off)
             for msg in consumer:
                 if msg.offset >= end_off:

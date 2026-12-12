@@ -20,8 +20,13 @@ def test_classify_event_payload_validates_event_type_domain():
         "product_id": 20,
         "add_to_cart_order": 1,
         "reordered": True,
+        "aisle_id": 24,
+        "department_id": 4,
+        "order_dow": 2,
+        "order_hour_of_day": 14,
         "event_time_epoch_ms": 1_700_000_000_000,
         "event_time_iso": "2023-11-14T22:13:20",
+        "ingestion_time_epoch_ms": 1_700_000_000_500,
     }
     assert classify_event_payload(json.dumps(base))[0] is True
     assert classify_event_payload(json.dumps({**base, "event_type": "purchase"}))[0] is True

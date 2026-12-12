@@ -1,0 +1,7 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=3cm] (a) at (0,0) {\textbf{Basket products}\\deduplicate IDs\\$k$ unique items};
+\node[box,text width=3.3cm] (b) at (5.1,0) {\textbf{Canonical pairs}\\$k(k-1)/2$\\10 items: 45 pairs\\100 items: 4,950 pairs};
+\node[box,text width=3cm] (c) at (10.2,0) {\textbf{Aggregated edges}\\affinity + PageRank\\stage and repartition};
+\draw[flow] (a)--(b); \draw[flow] (b)--(c);
+\node[font=\small,align=center,text width=12cm] at (5.1,-1.9) {Filtering weak edges happens after raw pair expansion.\\The retained graph and the expansion cost are different quantities.};
+\end{tikzpicture}

@@ -92,6 +92,7 @@ if master.startswith("spark://"):
         .config("spark.driver.bindAddress", "0.0.0.0"))
 spark = builder.getOrCreate()
 spark.sparkContext.setLogLevel("WARN")
+t_ready = time.monotonic()
 try:
     prior = spark.read.parquet(prior_path).select("order_id", "product_id", "reordered")
     orders = spark.read.parquet(orders_path).select("order_id", "user_id")
@@ -104,8 +105,10 @@ try:
         F.sum(F.col("product_id").cast("long") * F.col("purchase_count")).alias("product_purchase_sum"),
         F.sum(F.col("user_id").cast("long") * F.col("product_id").cast("long") * F.col("purchase_count")).alias("pair_purchase_sum")
     ).first().asDict()
+    t_done = time.monotonic()
+    print("TIMING " + json.dumps({"jvm_startup_seconds": round(t_ready - t0, 2), "query_seconds": round(t_done - t_ready, 2)}, sort_keys=True), flush=True)
     print("RESULT " + json.dumps({k: int(v or 0) for k, v in row.items()}, sort_keys=True), flush=True)
-    print(f"Completed aggregation in {time.monotonic()-t0:.2f}s", flush=True)
+    print(f"Completed aggregation in {t_done-t0:.2f}s (JVM startup {t_ready-t0:.2f}s + query {t_done-t_ready:.2f}s)", flush=True)
 finally:
     spark.stop()
 """.strip()
@@ -162,6 +165,8 @@ def _worker_anon_rss_mib(container_ids: list[str]) -> float:
 class _EngineState:
     status: str = "idle"
     elapsed_seconds: float = 0.0
+    jvm_startup_seconds: float | None = None
+    query_seconds: float | None = None
     current_rss_mib: float | None = None
     peak_rss_mib: float | None = None
     driver_rss_mib: float | None = None
@@ -269,7 +274,15 @@ class EngineBenchmarkRunner:
             line = line.rstrip()
             with self._lock:
                 engine.logs.append(line)
-                if line.startswith("RESULT "):
+                if line.startswith("TIMING "):
+                    try:
+                        timing = json.loads(line[7:])
+                        if isinstance(timing, dict):
+                            engine.jvm_startup_seconds = float(timing.get("jvm_startup_seconds", 0.0))
+                            engine.query_seconds = float(timing.get("query_seconds", 0.0))
+                    except (ValueError, TypeError):
+                        pass
+                elif line.startswith("RESULT "):
                     try:
                         result = json.loads(line[7:])
                         valid = isinstance(result, dict) and set(result) == _RESULT_FIELDS

@@ -14,7 +14,7 @@ data:
   PIPELINE_WEBHDFS_URL: "http://namenode:9870"
   PIPELINE_KAFKA_BOOTSTRAP: "kafka:29092"
   PIPELINE_TOPIC: "instacart-purchase-events-__RUN_ID__"
-  PIPELINE_TREND_NAMESPACE: "instacart-k8s-demo"
+  PIPELINE_TREND_NAMESPACE: "module4d-demo-__RUN_ID__"
   PIPELINE_MAX_USERS: "50"
   PIPELINE_MAX_EVENTS: "5000"
   PIPELINE_DEMO_USER_ID: "1"
@@ -61,7 +61,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 16Gi
+      storage: 4Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -75,7 +75,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 4Gi
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -89,7 +89,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 16Gi
+      storage: 4Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -103,7 +103,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 2Gi
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: Service
@@ -463,7 +463,7 @@ spec:
           command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
           env:
             - {name: SPARK_WORKER_CORES, value: "2"}
-            - {name: SPARK_WORKER_MEMORY, value: 2048m}
+            - {name: SPARK_WORKER_MEMORY, value: 3072m}
             - {name: SPARK_WORKER_DIR, value: /tmp/spark-work}
             - {name: SPARK_LOG_DIR, value: /tmp/spark-logs}
             - {name: SPARK_LOCAL_DIRS, value: /tmp/spark-local}
@@ -477,8 +477,8 @@ spec:
             periodSeconds: 5
             failureThreshold: 24
           resources:
-            requests: {cpu: 750m, memory: 1536Mi, ephemeral-storage: 128Mi}
-            limits: {cpu: "2", memory: 2560Mi, ephemeral-storage: 2Gi}
+            requests: {cpu: 350m, memory: 1536Mi, ephemeral-storage: 128Mi}
+            limits: {cpu: "2", memory: 3584Mi, ephemeral-storage: 2Gi}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

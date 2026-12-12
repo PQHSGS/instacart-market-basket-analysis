@@ -1,0 +1,8 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=3cm] (a) at (0,0) {\textbf{Relative source time}\\order sequence\\gaps and hour};
+\node[box,text width=3.2cm] (b) at (5,0) {\textbf{Deterministic synthesis}\\seeded user anchors\\item spacing and repair};
+\node[box,text width=3cm] (c) at (10,0) {\textbf{Fixed event timeline}\\reproducible timestamps\\bounded fact expansion};
+\draw[flow] (a)--(b); \draw[flow] (b)--(c);
+\draw[flow] (-1.4,-1.7)--(11.4,-1.7);
+\node[below,font=\small,align=center] at (5,-1.7) {Replay pacing changes wall-clock arrival rate independently};
+\end{tikzpicture}

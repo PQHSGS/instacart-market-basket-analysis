@@ -1,3 +1,5 @@
+> **Historical proposal.** This records original intent, example settings and planned experiments. It is not the current implementation or an execution receipt. See [ReportFlow.md](ReportFlow.md), especially Appendix D, and the root [README.md](../README.md) for the current design and evidence.
+
 # PROJECT PROPOSAL
 ## Course: Big Data Storage and Processing (IT4931)
 

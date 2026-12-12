@@ -1,0 +1,9 @@
+\input{latex/common.tex}
+\usepackage{float}
+\floatplacement{figure}{H}
+\setlength{\emergencystretch}{3em}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.45em}
+\raggedbottom
+\let\originaltableofcontents\tableofcontents
+\renewcommand{\tableofcontents}{\clearpage\originaltableofcontents\clearpage}

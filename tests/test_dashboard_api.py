@@ -358,8 +358,9 @@ def test_openapi_routes_and_no_wildcard_cors():
         "/api/v1/hybrid/serve/{user_id}",
         "/api/v1/control-plane",
         "/api/v1/cluster/status",
-        "/api/v1/cluster/worker-failover",
+        "/api/v1/cluster/checkpoint-recovery",
         "/api/v1/stream/trigger",
+        "/api/v1/stream/stress",
         "/api/v1/stream/dlq",
         "/api/v1/lakehouse/tables",
         "/api/v1/lakehouse/maintain",
@@ -370,8 +371,9 @@ def test_openapi_routes_and_no_wildcard_cors():
             assert set(item) == {"post"}
         elif path in {
             "/api/v1/benchmark/engines",
-            "/api/v1/cluster/worker-failover",
+            "/api/v1/cluster/checkpoint-recovery",
             "/api/v1/lakehouse/maintain",
+            "/api/v1/stream/stress",
         }:
             assert set(item) == {"get", "post"}
         else:
@@ -446,15 +448,22 @@ def test_control_room_endpoints_serve_graph_hybrid_and_disabled_kafka_trigger():
         assert cp.status_code == 200
         assert cp.json()["actions"]["stream_trigger"]["class"] == "read_only"
 
-        failover_get = client.get("/api/v1/cluster/worker-failover")
-        assert failover_get.status_code == 200
-        assert failover_get.json()["available"] is False
-        assert failover_get.json()["phase"] == "unavailable"
-        assert "evidence" in failover_get.json()
+        recovery_get = client.get("/api/v1/cluster/checkpoint-recovery")
+        assert recovery_get.status_code == 200
+        assert recovery_get.json()["available"] is False
+        assert recovery_get.json()["phase"] == "unavailable"
+        assert "evidence" in recovery_get.json()
 
-        failover_post = client.post("/api/v1/cluster/worker-failover")
-        assert failover_post.status_code == 503
-        assert failover_post.json()["error"]["code"] == "worker_failover_unavailable"
+        recovery_post = client.post("/api/v1/cluster/checkpoint-recovery")
+        assert recovery_post.status_code == 503
+        assert recovery_post.json()["error"]["code"] == "checkpoint_recovery_unavailable"
+
+        stress_get = client.get("/api/v1/stream/stress")
+        assert stress_get.status_code == 200
+        assert stress_get.json()["available"] is False
+        stress_post = client.post("/api/v1/stream/stress")
+        assert stress_post.status_code == 503
+        assert stress_post.json()["error"]["code"] == "streaming_trigger_disabled"
 
 
 def test_control_room_benchmarks_normalizes_archived_asset_without_results(tmp_path):
@@ -783,7 +792,8 @@ def test_hybrid_serve_weight_presets_and_invalid_weights_rejection():
         assert bad.json()["error"]["code"] == "invalid_weights"
 
 
-def test_stream_trigger_out_of_order_late_emits_late_dups_and_poison(monkeypatch):
+@pytest.mark.parametrize("scenario,count", [("out_of_order_late", 50), ("cancellation_undo", 400)])
+def test_stream_trigger_acknowledges_quality_wave_and_aligned_cancellations(monkeypatch, scenario, count):
     import types
 
     sent_payloads = []
@@ -827,15 +837,24 @@ def test_stream_trigger_out_of_order_late_emits_late_dups_and_poison(monkeypatch
     from tests.test_dashboard_readers import Collection
     db.collections["streaming_metrics"] = Collection([], "streaming_metrics")
     with TestClient(create_app(cfg, database=db)) as client:
-        resp = client.post("/api/v1/stream/trigger", json={"scenario": "out_of_order_late", "count": 50})
+        resp = client.post("/api/v1/stream/trigger", json={"scenario": scenario, "count": count})
         assert resp.status_code == 200
         data = resp.json()
-        assert data["scenario"] == "out_of_order_late"
-        assert data["late_events"] > 0
-        assert data["duplicate_events"] > 0
-        assert data["poison_events"] == 3
-        malformed = [payload for _, payload in sent_payloads if payload.get("product_id") == "MALFORMED"]
-        assert len(malformed) == 3
+        assert data["scenario"] == scenario
+        assert data["events_sent"] == len(sent_payloads)
+        if scenario == "out_of_order_late":
+            assert data["late_events"] > 0
+            assert data["duplicate_events"] > 0
+            assert data["poison_events"] == 3
+        else:
+            purchases = {row["order_id"]: row for _, row in sent_payloads if row["event_id"].startswith("cu-buy-")}
+            cancellations = [row for _, row in sent_payloads if row["event_type"] == "cancel"]
+            assert len(cancellations) == 199
+            for cancel in cancellations:
+                buy = purchases[cancel["order_id"]]
+                assert cancel["event_id"] != buy["event_id"]
+                assert cancel["event_time_epoch_ms"] == buy["event_time_epoch_ms"]
+                assert cancel["event_time_iso"] == buy["event_time_iso"]
 
 
 def test_control_room_benchmarks_projects_live_module4_summary(tmp_path):
@@ -949,7 +968,7 @@ def test_cold_user_hybrid_fallback_and_cluster_mutex():
         batch_missing = client.get(f"/api/v1/hybrid/serve/999999?source_namespace={NAMESPACE}&mode=batch_only")
         assert batch_missing.status_code == 404
 
-        client.app.state.worker_recovery_runner._state.running = True
+        client.app.state.checkpoint_recovery_runner._state["running"] = True
         try:
             conflict = client.post("/api/v1/benchmark/engines")
             assert conflict.status_code == 409
@@ -957,7 +976,7 @@ def test_cold_user_hybrid_fallback_and_cluster_mutex():
             assert body["code"] == "cluster_exclusive_conflict"
             assert "shared Spark cluster" in body["message"]
         finally:
-            client.app.state.worker_recovery_runner._state.running = False
+            client.app.state.checkpoint_recovery_runner._state["running"] = False
 
 
 def test_exclusive_action_admission_is_atomic_across_concurrent_requests(monkeypatch):
@@ -991,12 +1010,12 @@ def test_exclusive_action_admission_is_atomic_across_concurrent_requests(monkeyp
             return runner.snapshot()
 
         monkeypatch.setattr(runner, "start", delayed_start)
-        monkeypatch.setattr(state.worker_recovery_runner, "is_available", lambda: True)
+        monkeypatch.setattr(state.checkpoint_recovery_runner, "is_available", lambda: True)
         with ThreadPoolExecutor(max_workers=2) as pool:
             first = pool.submit(client.post, "/api/v1/benchmark/engines")
             try:
                 assert entered.wait(5)
-                second = pool.submit(client.post, "/api/v1/cluster/worker-failover")
+                second = pool.submit(client.post, "/api/v1/cluster/checkpoint-recovery")
                 assert second_waiting.wait(5)
             finally:
                 release.set()

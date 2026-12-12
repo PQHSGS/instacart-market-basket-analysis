@@ -1,0 +1,13 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\draw[flow] (0,0)--(13,0) node[right]{event time};
+\fill[teal!12] (2,-0.22) rectangle (8,0.22);
+\draw[teal,thick] (2,-0.4)--(2,0.4);\draw[teal,thick] (8,-0.4)--(8,0.4);
+\node[above] at (5,0.55) {Window $[w-L,w)$};
+\node[below] at (2,-0.4) {$w-L$}; \node[below] at (8,-0.4) {$w$};
+\draw[orange,very thick] (9.5,-0.6)--(9.5,0.9);
+\node[above,align=center,text=orange] at (9.5,0.9) {Watermark\\has passed $w$};
+\draw[navy,very thick] (12,-0.6)--(12,0.9);
+\node[above,align=center,text=navy] at (12,0.9) {Latest observed\\event time};
+\draw[<->,thick] (9.5,-1.15)--node[below]{lateness allowance}(12,-1.15);
+\node[align=center,text width=12cm] at (6.2,-2.15) {Arrival order may differ from event-time order.\\Finalization also requires query progress and publication.};
+\end{tikzpicture}

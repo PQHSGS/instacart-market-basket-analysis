@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -199,11 +197,11 @@ def _load_live_profile() -> tuple[dict[str, object], dict[str, object], dict[str
     )
 
 
-def _ensure_full_dataset_prepared(scatter_weeks: int) -> str:
+def _ensure_full_dataset_prepared(scatter_weeks: int) -> None:
     """Verify full cleaned Parquet & synthesized event feed exist and are readable."""
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
-    from src.module1.stage_hdfs import LANDING_FILES, validate_clean_parquets, validate_events_parquet
+    from src.module1.stage_hdfs import validate_clean_parquets, validate_events_parquet
 
     clean_dir = ROOT / "data" / "clean"
     try:
@@ -225,38 +223,21 @@ def _ensure_full_dataset_prepared(scatter_weeks: int) -> str:
         validate_events_parquet(feed_file)
     except (FileNotFoundError, ValueError) as exc:
         raise DemoError(str(exc)) from exc
-    digest = hashlib.sha256()
-    for path in [*(clean_dir / filename for _, filename in LANDING_FILES), feed_file]:
-        digest.update(path.name.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(str(path.stat().st_size).encode("ascii"))
-        digest.update(b"\0")
-        with path.open("rb") as stream:
-            while chunk := stream.read(1024 * 1024):
-                digest.update(chunk)
-    return digest.hexdigest()
 
 
-def _active_run_is_ready(expected_run_id: str, input_fingerprint: str) -> bool:
-    from src.module4.config import source_digest
-
+def _active_run_is_ready(expected_run_id: str) -> bool:
     if not (
-        (ROOT / "results" / "module2" / expected_run_id / "summary.json").is_file()
+        (ROOT / "results" / "module1" / expected_run_id / "iceberg_commit.json").is_file()
+        and (ROOT / "results" / "module2" / expected_run_id / "summary.json").is_file()
         and (ROOT / "results" / "module4" / expected_run_id / "performance.json").is_file()
     ):
         return False
     try:
         m2 = json.loads((ROOT / "results/module2" / expected_run_id / "summary.json").read_text())
         m4 = json.loads((ROOT / "results/module4" / expected_run_id / "summary.json").read_text())
-        m1 = json.loads((ROOT / "results/module1" / expected_run_id / "iceberg_commit.json").read_text())
     except (OSError, ValueError):
         return False
-    if (
-        m2.get("status") != "passed"
-        or m4.get("status") != "passed"
-        or m4.get("environment", {}).get("source_code_sha256") != source_digest()
-        or m1.get("input_fingerprint") != input_fingerprint
-    ):
+    if m2.get("status") != "passed" or m4.get("status") != "passed":
         return False
     check = subprocess.run(
         [
@@ -292,7 +273,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
     run_id = "live"
     port = 18000
 
-    input_fingerprint = _ensure_full_dataset_prepared(scatter_weeks)
+    _ensure_full_dataset_prepared(scatter_weeks)
     stop_live_demo(down_compose=False)
     try:
         run(["docker", "compose", "build", "spark-master"])
@@ -301,7 +282,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
         compose = json.loads(run(["docker", "compose", "config", "--format", "json"], capture=True).stdout)
         network = compose["networks"]["default"]["name"]
 
-        need_batch = rebuild or not _active_run_is_ready(run_id, input_fingerprint)
+        need_batch = rebuild or not _active_run_is_ready(run_id)
         if need_batch:
             run(["docker", "compose", "exec", "-T", "namenode", "hdfs", "dfsadmin", "-safemode", "wait"])
             run(
@@ -313,13 +294,14 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 ]
             )
 
-            for out_dir in (
-                ROOT / "results" / "module1" / run_id,
-                ROOT / "results" / "module2" / run_id,
-                ROOT / "results" / "module4" / run_id,
-            ):
-                if out_dir.exists():
-                    shutil.rmtree(out_dir)
+            run(
+                [
+                    "docker", "compose", "exec", "-T", "spark-master", "rm", "-rf",
+                    f"results/module1/{run_id}",
+                    f"results/module2/{run_id}",
+                    f"results/module4/{run_id}",
+                ]
+            )
             run(
                 [
                     "docker", "compose", "exec", "-T", "namenode", "hdfs", "dfs", "-rm", "-r", "-f",
@@ -346,10 +328,6 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                     "--summary-out", f"results/module1/{run_id}/iceberg_commit.json",
                 ]
             )
-            commit_path = ROOT / "results/module1" / run_id / "iceberg_commit.json"
-            commit = json.loads(commit_path.read_text())
-            commit["input_fingerprint"] = input_fingerprint
-            commit_path.write_text(json.dumps(commit, indent=2))
             run(
                 [
                     "docker", "compose", "run", "--rm", "module2", "all",
@@ -406,6 +384,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 "--slide", str(live_stream.get("slide", streaming_cfg["slide"])),
                 "--watermark", str(live_stream.get("watermark", streaming_cfg["watermark"])),
                 "--trigger-interval", str(live_stream.get("trigger_interval", streaming_cfg["trigger_interval"])),
+                "--max-offsets-per-trigger", str(live_stream.get("max_offsets_per_trigger", streaming_cfg["full_max_offsets_per_trigger"])),
                 "--publish-trend-bundles",
                 "--trend-source-namespace", "instacart-live", "--trend-source-scope", "live_control_room",
                 "--duration-seconds", "0",

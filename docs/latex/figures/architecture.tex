@@ -1,0 +1,14 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=2.4cm] (raw) at (0,1.5) {\textbf{Public source}\\orders + item facts\\product dimensions};
+\node[box,text width=2.6cm] (lake) at (4,1.5) {\textbf{Historical tables}\\Iceberg / Parquet\\on HDFS};
+\node[box,text width=2.7cm] (batch) at (8.2,1.5) {\textbf{Spark batch}\\features + ALS\\graph + ranker};
+\node[box,text width=2.4cm] (events) at (0,-1.3) {\textbf{Synthetic feed}\\deterministic time\\controlled replay};
+\node[box,text width=2.6cm] (kafka) at (4,-1.3) {\textbf{Kafka log}\\events + offsets\\replay boundary};
+\node[box,text width=2.7cm] (stream) at (8.2,-1.3) {\textbf{Spark streaming}\\windows + dedup\\RocksDB checkpoint};
+\node[box,text width=2.8cm] (serve) at (12.7,0.1) {\textbf{MongoDB versions}\\complete source pairs\\live hybrid ranking};
+\draw[flow] (raw)--(lake);\draw[flow] (lake)--(batch);
+\draw[flow] (raw)--(events);\draw[flow] (events)--(kafka);\draw[flow] (kafka)--(stream);
+\draw[flow] (batch.east)--++(0.5,0)|-(serve.north west);
+\draw[flow] (stream.east)--++(0.5,0)|-(serve.south west);
+\node[font=\scriptsize,align=center,text width=14cm] at (6.4,-2.9) {Containers / Kubernetes: process and storage orchestration\hspace{0.7cm}Checkpoints: query-state continuity\\Logical view. Incremental Iceberg sink and control-plane routes are detailed in the report.};
+\end{tikzpicture}

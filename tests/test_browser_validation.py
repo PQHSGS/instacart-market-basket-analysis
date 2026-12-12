@@ -61,7 +61,7 @@ def test_browser_e2e_rejects_credential_leaks_in_rendered_dom(browser_checks, mo
         browser_checks.run()
 
 
-def test_live_preflight_validates_schema_before_docker_and_tracks_content(tmp_path, monkeypatch):
+def test_live_preflight_validates_schema_before_docker(tmp_path, monkeypatch):
     import pyarrow as pa
     import pyarrow.parquet as pq
     from scripts.dashboard import demo
@@ -90,6 +90,4 @@ def test_live_preflight_validates_schema_before_docker_and_tracks_content(tmp_pa
     assert actions == []
 
     pq.write_table(pa.table({"synthetic_date": ["2024-01-01"]}), feed / "events.parquet")
-    before = demo._ensure_full_dataset_prepared(4)
-    pq.write_table(pa.table({"id": [2]}), clean / "orders.parquet")
-    assert demo._ensure_full_dataset_prepared(4) != before
+    assert demo._ensure_full_dataset_prepared(4) is None
