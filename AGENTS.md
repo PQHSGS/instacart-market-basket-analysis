@@ -25,6 +25,8 @@
 - **Systems Evidence First**: Organize the demo around distributed batch efficiency, streaming correctness and recovery, and serving freshness under load. Recommendation relevance and graph exploration support that story; every performance or robustness claim must identify its measured scope and limitations.
 - **Real Compute on Live State**: Tab 3 and streaming triggers must execute `rank_hybrid_recommendations` and live Spark Streaming micro-batches against live MongoDB/Kafka state—never static caches disguised as live compute.
 - **Comparable Engine Benchmarks**: Run Spark vs. Pandas benchmarks under equal memory limits and report total distributed footprint (`Driver + Executor` RSS) alongside single-process Pandas RSS.
+- **Verify Wiring Before Trusting Configs**: Never cite a YAML key, docstring, or UI label as active behavior without tracing its actual callers (e.g., `max_offsets_per_trigger` wiring, DLQ↔Spark schema parity, window-timestamp alignment, K8s namespace parity).
+- **Self-Contained Tabs & Systems Proof Over Theater**: Every Control Room tab must prove its own thesis without cross-tab hopping or guesswork. Pair small deterministic correctness proofs (`400`/`600`) with rate-controlled stress/backpressure + RocksDB state eviction and stateful checkpoint recovery rather than cosmetic worker kills.
 
 ## 6. Repo Test & Docs Discipline
 - During batched edits run `ruff check .` plus targeted affected tests; run full `pytest -q` before pushing.

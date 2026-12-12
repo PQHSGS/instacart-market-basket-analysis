@@ -69,3 +69,8 @@ tmux new-session -d -s build 'cd /workspaces/instacart-market-basket-analysis &&
   docker compose exec -T spark-master python3 -m pytest -q /workspace/tests/<suite>.py
   ```
 - Remote interactive agent CLIs live at `~/.local/bin/agy` and `~/.opencode/bin/opencode`. Avoid heavy concurrent jobs inside the Codespace while Spark batch/streaming containers are active.
+- Always pass `-T` to `docker compose run` / `docker compose exec` inside remote scripts so stdin is never drained.
+- When launching `instacart-module4d-api:live` manually, use `uvicorn src.module4.dashboard.api:create_app --factory` with `MODULE4D_KAFKA_BOOTSTRAP=kafka:29092` (not `MODULE4D_KAFKA_BOOTSTRAP_SERVERS`).
+- When running Playwright E2E (`instacart-systems-browser:latest`), pass `--network host` with `MODULE4D_BROWSER_UI_URL=http://127.0.0.1:8000` and `MODULE4D_BROWSER_API_URL=http://127.0.0.1:8000`.
+- When building `--target k8s-runner` or `--target pipeline`, always pass `--build-arg MODULE4_COMMIT="$(git rev-parse HEAD)"`.
+- When running all MongoDB integration suites (`tests/*mongo*.py`), attach `--network-alias d1a-mongo --network-alias d1b-mongo` to the isolated `mongo:7.0.16` container and set `D1A_MONGODB_TEST_URI` / `D1B_MONGODB_TEST_URI` accordingly.
