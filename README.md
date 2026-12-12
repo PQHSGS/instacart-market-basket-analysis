@@ -36,6 +36,8 @@ python3 scripts/dashboard/demo.py live-up
 python3 scripts/dashboard/demo.py live-down
 ```
 
+`live-up` reuses the last successful batch when its artifacts and MongoDB readiness are present. Use `--rebuild` after changing cleaned inputs, schemas, or batch/model logic; regenerate the synthesized feed when changing its generation settings.
+
 ### 2. Fast Synthetic Fixture UI (~30s, isolated MongoDB + API)
 ```bash
 python3 scripts/dashboard/demo.py up

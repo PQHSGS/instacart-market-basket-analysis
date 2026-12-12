@@ -44,7 +44,8 @@ jobs:
       - name: Host dependencies and environment
         run: |
           python -m pip install -r requirements.txt
-          mkdir -p results/ci
+          # Keep the shared output parent writable by the host smoke runner before Docker writes.
+          mkdir -p results/ci results/module3
           { uname -a; free -h; df -h; docker version; docker compose version; } > results/ci/environment.txt
           docker compose config --quiet
       - name: Regenerate bounded Module 1 feed

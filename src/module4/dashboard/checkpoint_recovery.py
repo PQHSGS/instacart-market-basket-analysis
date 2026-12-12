@@ -200,4 +200,3 @@ class CheckpointRecoveryRunner:
             with self._lock:
                 self._state["running"] = False
                 self._state["elapsed_seconds"] = round(time.monotonic() - self._started, 2)
-
