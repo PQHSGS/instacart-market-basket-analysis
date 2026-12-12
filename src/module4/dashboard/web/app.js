@@ -394,7 +394,7 @@
     }
 
     if (pd.status === "idle" && sp.status === "idle") {
-      box.innerHTML = `<p class="muted">Sequential 32.43M+3.42M join/groupby under a <strong>${fmtNum(lim)} MiB sampled RSS budget</strong> and <strong>${fmtNum(data.timeout_seconds)}s deadline</strong> (Spark includes driver + worker RSS; requires idle workers).</p>`;
+      box.innerHTML = `<p class="muted">Sequential Pandas vs. Spark 32.43M+3.42M join/groupby under a <strong>${fmtNum(lim)} MiB sampled RSS budget</strong> and <strong>${fmtNum(data.timeout_seconds)}s deadline</strong> (Spark includes driver + worker RSS; requires idle workers).</p>`;
       return;
     }
 
