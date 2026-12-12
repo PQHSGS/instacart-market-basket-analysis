@@ -477,7 +477,7 @@ spec:
             periodSeconds: 5
             failureThreshold: 24
           resources:
-            requests: {cpu: 750m, memory: 1536Mi, ephemeral-storage: 128Mi}
+            requests: {cpu: 350m, memory: 1536Mi, ephemeral-storage: 128Mi}
             limits: {cpu: "2", memory: 2560Mi, ephemeral-storage: 2Gi}
           securityContext:
             allowPrivilegeEscalation: false
