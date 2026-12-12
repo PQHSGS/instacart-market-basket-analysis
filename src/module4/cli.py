@@ -273,9 +273,7 @@ def main(argv=None):
             if prior is not None:
                 prior.unpersist(blocking=False)
                 prior = None
-            if graph_result is not None and graph_result.get("edges") is not None:
-                graph_result["edges"].unpersist(blocking=False)
-                graph_result["edges"] = None
+            _release_slot(graph_result, "edges")
 
             if args.skip_serving:
                 report["serving_status"] = "skipped_by_request"
@@ -339,6 +337,12 @@ def main(argv=None):
     return exit_code
 
 
+def _release_slot(container: dict | None, key: str) -> None:
+    if container and container.get(key) is not None:
+        container[key].unpersist(blocking=False)
+        container[key] = None
+
+
 def _publish_outputs(spark, config, report, run_id, model_version, graph_version, als_result, graph_result, set_stage):
     both_requested = als_result is not None and graph_result is not None
     recommendation_published = False
@@ -369,8 +373,7 @@ def _publish_outputs(spark, config, report, run_id, model_version, graph_version
                 recommendation_published = True
                 report["stages"]["recommendation_publication"] = "passed"
                 report["stage_timings_ms"]["recommendation_publication"] = round((time.perf_counter() - stage_started) * 1000, 3)
-                als_result["recommendations"].unpersist(blocking=False)
-                als_result["recommendations"] = None
+                _release_slot(als_result, "recommendations")
             if graph_result is not None:
                 set_stage("graph_publication")
                 stage_started = time.perf_counter()

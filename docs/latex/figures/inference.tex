@@ -1,0 +1,15 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[anchor=east,text=navy] at (-1.55,1.5) {Batch};
+\node[box,text width=2.4cm] (h) at (0,1.5) {All prior history\\Fitted models};
+\node[box,text width=3cm] (b) at (4.6,1.5) {$\leq90$ candidates/user\\Feature construction\\Logistic scoring};
+\node[state,text width=2.6cm] (m) at (9.4,1.5) {Published personal\\Top-20 lists};
+\draw[flow] (h)--(b); \draw[flow] (b)--(m);
+\node[anchor=east,text=teal] at (-1.55,-1.3) {Request};
+\node[live,text width=2.4cm] (q) at (0,-1.3) {User request};
+\node[live,text width=3cm] (c) at (4.6,-1.3) {Read Top-20 lists\\Check source versions\\$\leq40$ candidates};
+\node[live,text width=2.6cm] (r) at (9.4,-1.3) {Hybrid Top-20\\Weighted blend};
+\draw[flow] (q)--(c); \draw[flow] (c)--(r);
+\draw[flow,draw=orange] (m.south)--++(0,-0.45)-|(c.north);
+\node[live,text width=2.4cm] (t) at (0,-2.9) {Trend Top-20\\Finalized windows};
+\draw[flow] (t.east)-|(c.south);
+\end{tikzpicture}

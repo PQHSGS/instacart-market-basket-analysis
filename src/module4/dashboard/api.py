@@ -48,7 +48,7 @@ from .lakehouse import LakehouseMaintainRunner, read_lakehouse_tables_status
 from .engine_benchmark import EngineBenchmarkRunner
 from .checkpoint_recovery import CheckpointRecoveryRunner
 from .stress_wave import StressWaveRunner
-from .scenarios import cancellation_wave
+from .scenarios import build_kafka_event, cancellation_wave, tag_order_base
 from .readers import (
     DatabaseReadFailure,
     InvalidSnapshot,
@@ -580,7 +580,6 @@ def create_app(
         poison_count = 0
         events: list[dict[str, Any]] = []
         batch_tag = uuid.uuid4().hex[:10]
-        order_base = (int(batch_tag, 16) + 1) * 1_000_000
         if scenario == "cancellation_undo":
             target_pid, target_aisle, target_dept = focus_tuple or catalog[0]
             anchor_tuple = next((c for c in catalog if c[0] != target_pid), (target_pid, target_aisle, target_dept))
@@ -607,11 +606,7 @@ def create_app(
                 columns=["user_id", "order_id", "product_id", "add_to_cart_order", "reordered", "aisle_id", "department_id"],
             )
             feed_rows = table.slice(0, min(count, table.num_rows)).to_pylist()
-            beyond_anchor = (
-                min(now_utc - timedelta(seconds=75), active_wm - timedelta(seconds=15))
-                if active_wm is not None
-                else (now_utc - timedelta(seconds=150))
-            )
+            beyond_anchor = min(now_utc - timedelta(seconds=75), active_wm - timedelta(seconds=15))
             for idx, src_row in enumerate(feed_rows):
                 slot = idx % 40
                 if slot == 1:
@@ -624,29 +619,31 @@ def create_app(
                     ev_dt = now_utc - timedelta(seconds=31 + (idx % 14))
                 else:
                     ev_dt = now_utc - timedelta(seconds=idx % 3)
-                ev: dict[str, Any] = {
-                    "event_id": f"fr-{batch_tag}-{idx}",
-                    "order_id": int(src_row["order_id"]),
-                    "user_id": int(src_row["user_id"]),
-                    "product_id": int(src_row["product_id"]),
-                    "add_to_cart_order": max(1, int(src_row["add_to_cart_order"])),
-                    "reordered": bool(src_row["reordered"]),
-                    "aisle_id": max(1, int(src_row["aisle_id"])),
-                    "department_id": max(1, int(src_row["department_id"])),
-                    "order_dow": ev_dt.weekday(),
-                    "order_hour_of_day": ev_dt.hour,
-                    "event_time_epoch_ms": int(ev_dt.timestamp() * 1000),
-                    "event_time_iso": ev_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
-                    "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
-                }
+                ev = build_kafka_event(
+                    event_id=f"fr-{batch_tag}-{idx}",
+                    order_id=int(src_row["order_id"]),
+                    user_id=int(src_row["user_id"]),
+                    product_id="MALFORMED" if idx % 100 == 17 else int(src_row["product_id"]),
+                    add_to_cart_order=max(1, int(src_row["add_to_cart_order"])),
+                    reordered=bool(src_row["reordered"]),
+                    aisle_id=max(1, int(src_row["aisle_id"])),
+                    department_id=max(1, int(src_row["department_id"])),
+                    event_time=ev_dt,
+                    ingestion_time=now_utc,
+                )
                 if idx % 100 == 17:
-                    ev["product_id"] = "MALFORMED"
                     poison_count += 1
                 events.append(ev)
                 if idx % 20 == 3:
                     events.append(dict(ev))
                     dup_count += 1
         else:
+            order_base = tag_order_base(batch_tag)
+            beyond_anchor = (
+                min(now_utc - timedelta(seconds=75), active_wm - timedelta(seconds=15))
+                if active_wm is not None
+                else None
+            )
             for idx in range(count):
                 if focus_tuple is not None and scenario == "peak_hour_rush" and idx % 5 != 0:
                     pid, aisle_id, dept_id = focus_tuple
@@ -658,12 +655,6 @@ def create_app(
                     pid, aisle_id, dept_id = focus_tuple
                 if scenario == "out_of_order_late":
                     if idx % 5 == 0:
-                        # Strictly behind Spark's active watermark even across idle pauses (never future-dated).
-                        beyond_anchor = (
-                            min(now_utc - timedelta(seconds=75), active_wm - timedelta(seconds=15))
-                            if active_wm is not None
-                            else (now_utc - timedelta(seconds=150))
-                        )
                         ev_dt = beyond_anchor - timedelta(seconds=(idx % 15))
                         late_beyond += 1
                     elif idx % 5 == 1:
@@ -676,23 +667,19 @@ def create_app(
                     ev_dt = now_utc - timedelta(seconds=31 + (idx % 14))
                 else:
                     ev_dt = now_utc - timedelta(seconds=idx % 3)
-                ev = {
-                    "event_id": f"cr-{batch_tag}-{idx}",
-                    "order_id": order_base + idx,
-                    "user_id": cohort_users[idx % len(cohort_users)],
-                    "product_id": pid,
-                    "add_to_cart_order": 1,
-                    "reordered": idx % 2 == 0,
-                    "aisle_id": aisle_id,
-                    "department_id": dept_id,
-                    "order_dow": ev_dt.weekday(),
-                    "order_hour_of_day": ev_dt.hour,
-                    "event_time_epoch_ms": int(ev_dt.timestamp() * 1000),
-                    "event_time_iso": ev_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
-                    "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
-                }
-                if scenario == "out_of_order_late" and idx % 20 == 7:
-                    ev["product_id"] = "MALFORMED"
+                is_poison = scenario == "out_of_order_late" and idx % 20 == 7
+                ev = build_kafka_event(
+                    event_id=f"cr-{batch_tag}-{idx}",
+                    order_id=order_base + idx,
+                    user_id=cohort_users[idx % len(cohort_users)],
+                    product_id="MALFORMED" if is_poison else pid,
+                    reordered=idx % 2 == 0,
+                    aisle_id=aisle_id,
+                    department_id=dept_id,
+                    event_time=ev_dt,
+                    ingestion_time=now_utc,
+                )
+                if is_poison:
                     poison_count += 1
                 events.append(ev)
                 if scenario == "out_of_order_late" and idx % 10 == 2:

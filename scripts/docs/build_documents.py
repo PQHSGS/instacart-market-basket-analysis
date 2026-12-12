@@ -60,8 +60,8 @@ def charts() -> None:
     build = values["cache_materialization_median_seconds"]
     reuse = values["cached_reuse_median_seconds"]
     fig, ax = plt.subplots(figsize=(10, 3.65))
-    ax.plot(uses, [n * uncached for n in uses], "o-", color=NAVY, label="Recompute each result")
-    ax.plot(uses, [build + (n - 1) * reuse for n in uses], "s-", color=TEAL, label="Build once, then reuse")
+    ax.plot(uses, [n * uncached for n in uses], "-", color=NAVY, label="Recompute each result")
+    ax.plot(uses, [build + (n - 1) * reuse for n in uses], "-", color=TEAL, label="Build once, then reuse")
     ax.set(xlabel="Number of identical uses", ylabel="Modeled total time (seconds)",
            xticks=uses, ylim=(0, 14))
     ax.spines[["top", "right"]].set_visible(False)
@@ -122,7 +122,9 @@ def convert(pandoc: str, source: str, target: str, *, slides: bool = False) -> N
     if slides:
         command += ["--to=beamer", "--slide-level=2", "--include-in-header=latex/slides-header.tex"]
     else:
-        command += ["--to=latex", "--toc", "--toc-depth=2", "-V", "documentclass=article",
+        command += ["--to=latex", "--toc", "--toc-depth=2", "--number-sections",
+                    "--natbib", "--bibliography=latex/references.bib", "-V", "biblio-style=unsrtnat",
+                    "-V", "natbiboptions=numbers,sort&compress", "-V", "documentclass=article",
                     "-V", "papersize=a4", "-V", "fontsize=11pt", "-V", "geometry:margin=23mm",
                     "--include-in-header=latex/report-header.tex"]
     run(command)
@@ -156,6 +158,10 @@ def main() -> None:
     convert(args.pandoc, "ReportFlow.md", "latex/report.tex")
     convert(args.pandoc, "PresentationFlow.md", "latex/presentation.tex", slides=True)
     for name in ["report", "presentation"]:
+        run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error",
+             "-file-line-error", "-output-directory=../output/pdf", f"latex/{name}.tex"])
+        if name == "report":
+            run(["bibtex", "../output/pdf/report"])
         for _ in range(2):
             run(["pdflatex", "-interaction=nonstopmode", "-halt-on-error",
                  "-file-line-error", "-output-directory=../output/pdf", f"latex/{name}.tex"])

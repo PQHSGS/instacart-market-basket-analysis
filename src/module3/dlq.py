@@ -64,7 +64,16 @@ def route_poison_to_dlq(
         request_timeout_ms=5000,
     )
     samples: deque[dict[str, Any]] = deque(maxlen=max_samples)
-    pending = []
+    pending: list[Any] = []
+    sent = 0
+
+    def _await_pending() -> None:
+        nonlocal sent
+        for future in pending:
+            future.get(timeout=5)
+        sent += len(pending)
+        pending.clear()
+
     try:
         for row in invalid.toLocalIterator():
             record = {
@@ -80,8 +89,9 @@ def route_poison_to_dlq(
                 "topic": config.dlq_topic, "partition": record["partition"], "offset": record["offset"],
                 "reason": record["reason"], "payload": record["payload"][:120],
             })
-        for future in pending:
-            future.get(timeout=5)
+            if len(pending) >= 500:
+                _await_pending()
+        _await_pending()
     finally:
         producer.close()
-    return len(pending), list(samples)
+    return sent, list(samples)

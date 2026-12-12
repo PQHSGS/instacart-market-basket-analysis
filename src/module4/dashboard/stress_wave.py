@@ -14,6 +14,7 @@ from typing import Any
 import uuid
 
 from ...common.runtime import REPOSITORY_ROOT, config_section, finite_number, positive_int, read_yaml_mapping
+from .scenarios import build_kafka_event, tag_order_base
 
 
 @dataclass
@@ -178,7 +179,7 @@ class StressWaveRunner:
         )
         if not docs:
             raise RuntimeError("Published catalog metadata is required for stress events")
-        return [(1 + i, 9_400_000 + i, int(d["product_id"]), int(d["aisle_id"]), int(d["department_id"]), i % 2 == 0)
+        return [(1 + i, int(d["product_id"]), int(d["aisle_id"]), int(d["department_id"]), i % 2 == 0)
                 for i, d in enumerate(docs)]
 
     def _run_wave(self, target_events: int, rate_ev_s: int, t0: float) -> None:
@@ -190,7 +191,7 @@ class StressWaveRunner:
             base_doc = self._metrics_snapshot()
             start_batch = int(base_doc.get("batch_id") or 0)
             tag = uuid.uuid4().hex[:10]
-            order_base = (int(tag, 16) + 1) * 1_000_000
+            order_base = tag_order_base(tag)
             chunk_size = self._settings["chunk_size"]
             chunk_interval = chunk_size / rate_ev_s
             frontier = self._broker_end_offsets(servers)
@@ -233,7 +234,7 @@ class StressWaveRunner:
                     pending = []
                     for j in range(batch_n):
                         idx = sent + j
-                        uid, _oid, pid, aisle_id, dept_id, reordered = seed_rows[idx % len(seed_rows)]
+                        uid, pid, aisle_id, dept_id, reordered = seed_rows[idx % len(seed_rows)]
                         if idx % 50 == 1:
                             ev_dt = now_utc - timedelta(seconds=95 + (idx % 20))
                         elif idx % 50 == 2:
@@ -242,22 +243,18 @@ class StressWaveRunner:
                             ev_dt = now_utc - timedelta(seconds=31 + (j % 12))
                         else:
                             ev_dt = now_utc
-                        ev: dict[str, Any] = {
-                            "event_id": f"stress-{tag}-{idx}",
-                            "event_type": "purchase",
-                            "order_id": order_base + idx,
-                            "user_id": uid,
-                            "product_id": "MALFORMED" if (idx % 200 == 17) else pid,
-                            "add_to_cart_order": 1,
-                            "reordered": reordered,
-                            "aisle_id": aisle_id,
-                            "department_id": dept_id,
-                            "order_dow": ev_dt.weekday(),
-                            "order_hour_of_day": ev_dt.hour,
-                            "event_time_epoch_ms": int(ev_dt.timestamp() * 1000),
-                            "event_time_iso": ev_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
-                            "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
-                        }
+                        ev = build_kafka_event(
+                            event_id=f"stress-{tag}-{idx}",
+                            order_id=order_base + idx,
+                            user_id=uid,
+                            product_id="MALFORMED" if (idx % 200 == 17) else pid,
+                            reordered=reordered,
+                            aisle_id=aisle_id,
+                            department_id=dept_id,
+                            event_time=ev_dt,
+                            ingestion_time=now_utc,
+                            event_type="purchase",
+                        )
                         pending.append((producer.send(self._kafka_topic, value=ev), False, idx % 200 == 17))
                         if idx % 50 == 3:
                             pending.append((producer.send(self._kafka_topic, value=ev), True, False))
@@ -300,8 +297,6 @@ class StressWaveRunner:
                 lag, cur_batch = observe()
                 with self._lock:
                     st = self._state
-                    st.current_kafka_lag = lag
-                    st.peak_kafka_lag = max(st.peak_kafka_lag, lag)
                     st.elapsed_seconds = round(time.monotonic() - t0, 2)
                     drain_frac = 1.0 - (lag / max(1, st.peak_kafka_lag or target_events))
                     st.progress_pct = min(98, 55 + int(43 * max(0.0, drain_frac)))

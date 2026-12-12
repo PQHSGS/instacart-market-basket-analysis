@@ -173,8 +173,12 @@ def sync_kafka_to_iceberg(
 
     prior_offsets = _read_stored_next_offsets(spark, target, config.topic) if starting_offsets is None else {}
     begin, broker_end = kafka_offset_bounds(config.bootstrap_servers, config.topic)
-    start = incremental_start_offsets(prior_offsets, begin, broker_end, fail_on_data_loss=config.fail_on_data_loss)
-    effective_starting_offsets = starting_offsets if starting_offsets is not None else json.dumps({config.topic: start})
+    if starting_offsets is None:
+        start = incremental_start_offsets(prior_offsets, begin, broker_end, fail_on_data_loss=config.fail_on_data_loss)
+        effective_starting_offsets = json.dumps({config.topic: start})
+    else:
+        start = {str(part): int(offset) for part, offset in json.loads(starting_offsets)[config.topic].items()}
+        effective_starting_offsets = starting_offsets
     final_offsets = broker_end if ending_offsets == "latest" else json.loads(ending_offsets)[config.topic]
     if set(final_offsets) != set(broker_end) or any(
         not start[part] <= int(offset) <= broker_end[part] for part, offset in final_offsets.items()
@@ -199,7 +203,6 @@ def sync_kafka_to_iceberg(
     )
     purchase_count = 0
     cancel_count = 0
-    updated_offsets = dict(prior_offsets)
     try:
         total_kafka_rows = raw.count()
         if total_kafka_rows > 0:

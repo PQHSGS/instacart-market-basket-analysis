@@ -1,0 +1,14 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=1.8cm] (w) at (0,1.5) {Historical user};
+\node[box,text width=2.7cm] (m) at (3.8,1.5) {Personal Top-20\\Fixed batch generation};
+\node[live,text width=2.7cm] (rw) at (10,1.5) {Hybrid Top-20\\Default weights\\$(0.5,0.2,0.3)$};
+\node[box,text width=1.8cm] (c) at (0,-1.5) {New user};
+\node[box,text width=2.7cm] (n) at (3.8,-1.5) {No published\\personal list};
+\node[live,text width=2.7cm] (rc) at (10,-1.5) {Trend-only Top-20\\Effective weights\\$(0,0,1)$};
+\node[live,text width=1.9cm] (t) at (6.6,0) {Fresh global\\trend bundle};
+\draw[flow] (w)--(m); \draw[flow] (c)--(n);
+\draw[flow] (m)--(rw); \draw[flow] (n)--(rc);
+\draw[flow] (t.east)--++(0.25,0)|-(rw.west);
+\draw[flow] (t.east)--++(0.25,0)|-(rc.west);
+\node[font=\scriptsize,align=center,text width=12cm] at (5,-3) {Live purchases affect global demand. Personalization requires those events to enter historical training data and a new batch generation.};
+\end{tikzpicture}

@@ -1,0 +1,17 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\draw[flow] (0,2.05)--(12.7,2.05) node[right,font=\scriptsize]{order sequence};
+\node[above] at (3.8,2.05) {Earlier prior baskets};
+\node[above,align=center] at (9.1,2.05) {Last prior\\basket};
+\node[above,align=center] at (11.6,2.05) {Official train\\basket};
+\foreach \x in {0.4,1.3,2.2,3.1,4,4.9,5.8,6.7,7.6,9.1,11.6} {\draw[navy] (\x,1.95)--(\x,2.15);}
+\node[anchor=east,align=right] at (-0.2,0.8) {Internal\\learning};
+\fill[teal!12] (0,0.3) rectangle (8.1,1.3);
+\node[align=center] at (4.05,0.8) {Features, ALS, graph and priors\\from permitted history $H_u^{-}$};
+\node[state,text width=1.65cm,minimum height=1cm,inner sep=3pt] at (9.1,0.8) {Binary labels\\$Y_u^{\mathrm{int}}$};
+\node[font=\scriptsize,text=navy!65,align=center] at (11.6,0.8) {Untouched};
+\node[anchor=east,align=right] at (-0.2,-0.9) {Final\\evaluation};
+\fill[navy!9] (0,-1.4) rectangle (10.1,-0.4);
+\node[align=center] at (5.05,-0.9) {Refit historical signals and construct inference features\\from all prior baskets $H_u$};
+\node[state,text width=1.85cm,minimum height=1cm,inner sep=3pt] at (11.6,-0.9) {Evaluation truth\\$Y_u^{\mathrm{test}}$};
+\node[font=\scriptsize,align=center] at (6,-2.1) {Classifier validation additionally holds out users within the internal learning cohort.};
+\end{tikzpicture}

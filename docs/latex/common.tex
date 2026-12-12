@@ -4,5 +4,7 @@
 \definecolor{teal}{HTML}{087E8B}
 \definecolor{orange}{HTML}{BD591C}
 \tikzset{box/.style={draw=navy!55,fill=navy!3,align=center,inner sep=7pt,minimum height=1.1cm},flow/.style={->,thick,draw=teal}}
+\tikzset{live/.style={box,draw=teal!75,fill=teal!6},state/.style={box,draw=orange!70,fill=orange!6}}
+\newcommand{\diagram}[1]{\resizebox{\linewidth}{!}{\input{latex/figures/#1.tex}}}
 \usepackage{booktabs}
 \usepackage{microtype}

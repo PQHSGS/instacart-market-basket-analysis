@@ -19,7 +19,7 @@ def test_wave_counts_acknowledged_duplicates_and_does_not_pass_a_timeout(monkeyp
     producer.send.side_effect = lambda *args, **kwargs: SimpleNamespace(get=Mock(return_value=SimpleNamespace(partition=0, offset=next(metadata))))
     import kafka
     monkeypatch.setattr(kafka, "KafkaProducer", Mock(return_value=producer))
-    monkeypatch.setattr(runner, "_load_seed_rows", lambda count: [(1, 2, 3, 4, 5, False)])
+    monkeypatch.setattr(runner, "_load_seed_rows", lambda count: [(1, 3, 4, 5, False)])
     monkeypatch.setattr(runner, "_broker_end_offsets", lambda servers: {"0": 0})
     baseline = {"batch_id": 0, "kafka_end_offsets": {"events": {"0": 0}}}
     latest = {"batch_id": 1, "kafka_end_offsets": {"events": {"0": consumed}}, "state_rows_total": 8,
@@ -59,7 +59,7 @@ def test_partial_broker_failure_retains_confirmed_ack_count(monkeypatch, tmp_pat
         SimpleNamespace(get=Mock(side_effect=RuntimeError("broker rejected record"))),
     ]
     monkeypatch.setattr(kafka, "KafkaProducer", Mock(return_value=producer))
-    monkeypatch.setattr(runner, "_load_seed_rows", lambda count: [(1, 2, 3, 4, 5, False)])
+    monkeypatch.setattr(runner, "_load_seed_rows", lambda count: [(1, 3, 4, 5, False)])
     monkeypatch.setattr(runner, "_broker_end_offsets", lambda servers: {"0": 0})
     monkeypatch.setattr(runner, "_metrics_snapshot", lambda: {"batch_id": 0})
     runner._run_wave(2, 2000, stress_wave.time.monotonic())
