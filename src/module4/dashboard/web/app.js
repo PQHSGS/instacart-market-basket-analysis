@@ -163,7 +163,7 @@
     const matched = getMatched(pbPart);
     $("kpi-prune-sub").textContent = inPart && inDate
       ? `${fmtBytes(inPart)} vs ${fmtBytes(inDate)} (${byteRatio.toFixed(1)}× fewer bytes${matched ? ` on ${fmtNum(matched)} rows` : ""})`
-      : "Equivalent-row Iceberg pruning";
+      : "Recorded date / partition filter timings";
 
     const groups = Object.values(m4Spark).filter((v) => v && typeof v === "object" && "tasks" in v);
     const totalTasks = groups.reduce((acc, g) => acc + Number(g.tasks || 0), 0);
@@ -186,10 +186,10 @@
           : "Schema contract & sorted event time",
       },
       {
-        title: "2. Parquet on HDFS",
+        title: "2. Local columnar preparation",
         meta: comp.compression_ratio
           ? `${comp.raw_csv_mb} MB CSV → ${comp.clean_parquet_mb} MB (${comp.compression_ratio}× smaller)`
-          : "Columnar pushdown on HDFS",
+          : "Local encoding-size measurement unavailable",
       },
       {
         title: "3. Query Optimizer",
@@ -214,7 +214,7 @@
     const rows = [
       ["Broadcast Hash Join", jbBroad.median_seconds, jbBroadTm.shuffle_read_bytes, jbBroadTm.input_bytes, jbBroadTm.tasks],
       ["Sort-Merge Join", jbSort.median_seconds, jbSortTm.shuffle_read_bytes, jbSortTm.input_bytes, jbSortTm.tasks],
-      ["Iceberg Partition Filter", pbPart.median_seconds, pbPartTm.shuffle_read_bytes, pbPartTm.input_bytes, pbPartTm.tasks],
+      ["Partition Filter", pbPart.median_seconds, pbPartTm.shuffle_read_bytes, pbPartTm.input_bytes, pbPartTm.tasks],
       ["Unpruned Date Filter", pbDate.median_seconds, pbDateTm.shuffle_read_bytes, pbDateTm.input_bytes, pbDateTm.tasks],
       ["Full Table Scan", pb.full_scan?.median_seconds, pbFullTm.shuffle_read_bytes, pbFullTm.input_bytes, pbFullTm.tasks],
       ["Cached Reuse", cb.cached_reuse?.median_seconds, cbCachedTm.shuffle_read_bytes, cbCachedTm.input_bytes, cbCachedTm.tasks],
@@ -240,13 +240,13 @@
     if (stageWrap) {
       const nodesLbl = m4Graph.vertex_count ? ` (${fmtNum(m4Graph.vertex_count)} Nodes)` : "";
       const stageCatalog = [
-        ["module4.input_validation", "HDFS Parquet Scan & Split Validation"],
-        ["module4.als.final", "Distributed Matrix Factorization (16 Blocks)"],
+        ["module4.input_validation", "Input Scan & Split Validation"],
+        ["module4.als.final", "Distributed Matrix Factorization"],
         ["module4.ranker", "Two-Stage Vectorized Feature Engineering & Scoring"],
         ["module4.graph.raw_edges", "Basket Co-Occurrence Pair Expansion"],
         ["module4.graph.final_metrics", `GraphFrames PageRank (Unweighted Topology)${nodesLbl}`],
-        ["module4.mongo.recommendations", "Atomic Staging-Swap Export (Batch Views)"],
-        ["module4.mongo.graph", "Atomic Staging-Swap Export (Graph Nodes)"],
+        ["module4.mongo.recommendations", "Batch View Publication"],
+        ["module4.mongo.graph", "Graph Node Publication"],
       ];
       const stageRows = stageCatalog
         .filter(([k]) => m4Spark[k] && typeof m4Spark[k] === "object")
@@ -388,7 +388,7 @@
     const sp = data.spark || {};
     if (btn) {
       btn.disabled = Boolean(data.running) || !data.dataset_available;
-      btn.textContent = data.running ? "Running controlled rerun…" : "Run Engine Comparison (Controlled Rerun)";
+      btn.textContent = data.running ? "Comparison running…" : "Run comparison";
     }
 
     if (pd.status === "idle" && sp.status === "idle") {
@@ -554,7 +554,7 @@
     const btn = $("btn-checkpoint-recovery");
     if (!box || !data) return;
     btn.disabled = data.running || !data.available;
-    btn.textContent = data.running ? "Checking recovery?" : "Test checkpoint recovery";
+    btn.textContent = data.running ? "Checking recovery…" : "Test checkpoint recovery";
     if (!data.available && data.phase === "unavailable") {
       box.textContent = "Unavailable in this deployment. Recovery requires the explicitly owned live Docker stream; Kubernetes and read-only deployments do not expose this control.";
       return;
@@ -568,7 +568,7 @@
     const consumed = ev.consumed_offsets || {};
     const reached = Object.keys(fences).length && Object.entries(fences).every(([part, offset]) => consumed[part] >= offset);
     box.innerHTML = `
-      <div class="replay-head"><strong>${esc(data.phase.replaceAll("_", " "))}</strong><span>${Number(data.elapsed_seconds).toFixed(1)}s ? ${fmtNum(data.buffered_events)} queued</span></div>
+      <div class="replay-head"><strong>${esc(data.phase.replaceAll("_", " "))}</strong><span>${Number(data.elapsed_seconds).toFixed(1)}s · ${fmtNum(data.buffered_events)} queued</span></div>
       <div class="verdict-grid">
         <div class="verdict-card ${ev.checkpoint_resumed ? "ok" : ""}"><span>Query continuity</span><strong>${ev.checkpoint_resumed ? "Same query identity" : "Not verified"}</strong></div>
         <div class="verdict-card ${reached ? "ok" : ""}"><span>Partition offsets</span><strong>${reached ? "All acknowledged fences reached" : "Not verified"}</strong></div>
@@ -623,7 +623,7 @@
     if (!box || !data) return;
     if (btn) {
       btn.disabled = Boolean(data.running) || !data.available;
-      btn.textContent = data.running ? `Stress Wave (${fmtNum(data.events_sent)}/${fmtNum(data.target_events)})…` : "3 · Sustained Stress Wave (12,000 · ~2,000 ev/s)";
+      btn.textContent = data.running ? "Stress wave running…" : `Stress · ${fmtNum(data.target_events)} base events at ${fmtNum(data.requested_rate_ev_s)}/s`;
     }
     if (data.phase === "idle" || data.phase === "unavailable") {
       box.classList.add("hidden");
@@ -677,7 +677,7 @@
     try {
       const data = await apiRequest("/api/v1/stream/stress", { method: "POST" });
       renderStressWave(data);
-      if (log) log.textContent = "Sustained Stress Wave launched (12,000 real events @ ~2,000 ev/s) — watch Kafka lag & RocksDB state below.";
+      if (log) log.textContent = `Stress wave started: ${fmtNum(data.target_events)} base events plus duplicates. Observe actual emission rate, backlog and state removals below.`;
       setProofStep(1, "stress emitting", "active");
       refreshStressWave();
     } catch (err) {
@@ -880,7 +880,7 @@
     if (trials.length) {
       parts.push(`Threshold sensitivity: ${trials.map((t) => `w≥${t.min_edge_weight}: ${fmtNum(t.edge_count)} edges${t.runtime_ms != null ? ` (${(t.runtime_ms / 1000).toFixed(1)}s)` : ""}`).join(" | ")}`);
     }
-    $("graph-scale-banner").innerHTML = parts.join("<br/>") || "GraphFrames metrics loaded.";
+    $("graph-scale-banner").innerHTML = parts.join("<br/>") || "Batch graph scale receipt unavailable. The selected neighborhood is read from MongoDB.";
   }
 
   async function loadGraphNeighbors(productId, fallbackName = null) {
@@ -893,10 +893,10 @@
       $("graph-focus-title").textContent = `${data.product_name} (#${data.product_id})${data.department ? ` | ${data.department}` : ""} | ${data.query_latency_ms} ms`;
       $("graph-metrics-pill").textContent = `PageRank ${data.pagerank.toFixed(3)} | ${data.neighbor_count} edges`;
       drawRadialGraph(data);
-    } catch {
-      $("graph-focus-title").textContent = `${fallbackName ? `${fallbackName} (#${productId})` : `Product #${productId}`}: below Top-N graph degree cutoff`;
-      $("graph-metrics-pill").textContent = "Tail node";
-      $("graph-svg-wrap").innerHTML = `<p class="muted" style="padding:1rem;text-align:center">Tail product node below graph co-occurrence degree cutoff.<br/>Click any connected node or <strong>SPEED LAYER (KAFKA)</strong> item to inspect edges.</p>`;
+    } catch (err) {
+      $("graph-focus-title").textContent = `${fallbackName || `Product #${productId}`}: neighborhood unavailable`;
+      $("graph-metrics-pill").textContent = "Unavailable";
+      $("graph-svg-wrap").innerHTML = `<p class="muted">Graph lookup failed: ${esc(err.message)}</p>`;
       $("graph-neighbors-list").innerHTML = "";
     }
   }
@@ -977,13 +977,13 @@
       while (Date.now() < deadline) {
         status.textContent = `${fmtNum(receipt.events_sent)} events acknowledged for ${productName}. Waiting for event-time progress (${Math.round((Date.now() - started) / 1000)}s).`;
         await new Promise((resolve) => setTimeout(resolve, settings.poll_interval_seconds * 1000));
-        after = await serveHybridUser(before.user_id);
+        after = await serveHybridUser(before.user_id, before.source_namespace);
         const newer = after?.trend_window_end && (!before.trend_window_end || Date.parse(after.trend_window_end) > Date.parse(before.trend_window_end));
         const target = after?.items.find((item) => item.product_id === productId);
         if (newer && target?.from_trend) {
           const sameModel = before.model_version === after.model_version;
-          const movement = beforeRank != null ? `Rank #${beforeRank} ? #${target.rank}.` : `Target is now #${target.rank}.`;
-          comparison.innerHTML = `<div class="comparison-card"><span class="eyebrow">Before</span>${describe(before)}</div><div class="comparison-card"><span class="eyebrow">After ? observed</span>${describe(after)}</div>`;
+          const movement = beforeRank != null ? `Rank #${beforeRank} → #${target.rank}.` : `Target is now #${target.rank}.`;
+          comparison.innerHTML = `<div class="comparison-card"><span class="eyebrow">Before</span>${describe(before)}</div><div class="comparison-card"><span class="eyebrow">After · observed</span>${describe(after)}</div>`;
           status.textContent = `Newer trend window observed; target contributes a trend score. ${movement} Batch model ${sameModel ? "unchanged" : "changed"}. This comparison does not establish causality or a guaranteed rank lift.`;
           return;
         }
@@ -999,17 +999,17 @@
     }
   }
 
-  async function serveHybridUser(explicitUid = null) {
+  async function serveHybridUser(explicitUid = null, sourceNamespace = null) {
     const uid = Number(explicitUid || state.activeUserId || $("shopper-select").value);
     const mode = $("serve-mode")?.value || "hybrid";
     const weightSel = $("serve-weights");
-    if (weightSel) weightSel.disabled = mode === "batch_only";
+    if (weightSel) weightSel.disabled = state.rushInFlight || mode === "batch_only";
     if (!uid || state.hybridInFlight) return;
     state.activeUserId = uid;
     const inp = $("shopper-id-input");
     if (inp) inp.value = String(uid);
     state.hybridInFlight = true;
-    const ns = $("stream-namespace").value || state.catalog?.trend_namespaces?.[0] || "default";
+    const ns = sourceNamespace || $("stream-namespace").value || state.catalog?.trend_namespaces?.[0];
     const list = $("hybrid-recs-list");
     const [alphaVal, betaVal, gammaVal] = (weightSel?.value || "0.5,0.2,0.3").split(",");
     const weightQuery = mode === "hybrid"
@@ -1030,8 +1030,8 @@
         tPill.textContent = mode === "batch_only"
           ? "Mode: Batch + Graph Views Only"
           : (data.mode === "cold_user_trend_only"
-            ? `Cold User Fallback (Trend-Only | ${new Date(data.trend_window_end).toLocaleTimeString()})`
-            : (data.trend_available ? `Speed Layer Active (${new Date(data.trend_window_end).toLocaleTimeString()})` : "Speed Layer: Idle"));
+            ? `Unseen user · trend only ( ${new Date(data.trend_window_end).toLocaleTimeString()})`
+            : (data.trend_available ? `Trend source (${new Date(data.trend_window_end).toLocaleTimeString()})` : "Trend source unavailable"));
       }
 
       const liftedCount = mode === "hybrid"
@@ -1041,7 +1041,7 @@
         ? data.items.filter((it) => !it.from_model && it.from_trend).length
         : 0;
       const liftSummary = mode === "hybrid" && data.trend_available
-        ? ` | Speed Delta: <strong>${liftedCount} promoted</strong>, <strong>${newFromKafkaCount} injected</strong>`
+        ? ` | vs batch-only ranking: <strong>${liftedCount} promoted</strong>, <strong>${newFromKafkaCount} trend-only candidates</strong>`
         : "";
 
       const w = data.weights || {};
@@ -1069,7 +1069,7 @@
         const baseRank = baselineRanks[item.product_id];
         const delta = mode === "hybrid" && baseRank != null ? baseRank - item.rank : 0;
         const deltaBadge = mode === "hybrid" && !item.from_model && item.from_trend
-          ? `<span class="tag-pill tag-new">&#x2605; SPEED-INJECTED</span>`
+          ? `<span class="tag-pill tag-new">TREND-ONLY CANDIDATE</span>`
           : (delta > 0
             ? `<span class="tag-pill tag-climb">&#x25B2; +${delta} vs Batch</span>`
             : (delta < 0 ? `<span class="tag-pill tag-drop">&#x25BC; ${delta} vs Batch</span>` : ""));
@@ -1206,11 +1206,11 @@
       const counts = Object.entries(mg.counts || {});
       const ready = mg.readiness || {};
       const cpInfo = stm.query_id
-        ? `<code>${esc(stm.query_id.slice(0, 12))}…</code> | ${fmtNum(stm.state_rows_total)} RocksDB state rows (${fmtBytes(stm.state_memory_bytes)}) in <code>/run/checkpoints</code>`
-        : "Persistent volume <code>/run/checkpoints</code> ready";
+        ? `<code>${esc(stm.query_id.slice(0, 12))}…</code> | ${fmtNum(stm.state_rows_total)} observed state rows (${fmtBytes(stm.state_memory_bytes)})`
+        : "Query and state telemetry unavailable; checkpoint storage has not been inspected";
       $("cluster-kafka-box").innerHTML = `
         <p><strong>Kafka End Offsets:</strong> <code>${esc(JSON.stringify(kf.end_offsets || {}))}</code> | <strong>Lag:</strong> <code>${esc(JSON.stringify(kf.lag_by_partition || {}))}</code></p>
-        <p><strong>Stream Checkpoint:</strong> ${cpInfo}</p>
+        <p><strong>Stream query:</strong> ${cpInfo}</p>
         <p><strong>Active Live Run:</strong> run <code>${esc(ready.run_id || "—")}</code> | batch view <code>${esc(ready.model_version || "—")}</code> | graph view <code>${esc(ready.graph_version || "—")}</code></p>
         <table>
           <thead><tr><th>MongoDB Collection (Active DB)</th><th>Live Docs</th><th>Indexes</th></tr></thead>
@@ -1232,7 +1232,7 @@
       const data = await apiGet("/api/v1/stream/dlq?limit=8");
       if (pill) pill.textContent = `${fmtNum(data.total_messages)} message(s)`;
       if (!data.records?.length) {
-        box.innerHTML = `<span class="muted">DLQ topic <code>${esc(data.dlq_topic)}</code> is clean (0 quarantined records). Trigger <strong>Chaos Wave</strong> or <strong>Undo / Cancel</strong> to route poison payloads here.</span>`;
+        box.innerHTML = `<span class="muted">DLQ topic <code>${esc(data.dlq_topic)}</code> is clean (0 quarantined records). Send a <strong>data-quality</strong> or <strong>purchase/cancel</strong> wave to route poison payloads here.</span>`;
         return;
       }
       box.innerHTML = `<table>
@@ -1256,7 +1256,7 @@
       const btn = $("btn-lakehouse-maintain");
       if (btn && maintRes) {
         btn.disabled = Boolean(maintRes.running) || !maintRes.available;
-        btn.textContent = maintRes.running ? "⏳ Syncing & Compacting…" : "Sync & Compact Iceberg";
+        btn.textContent = maintRes.running ? "Sync and compaction running…" : "Sync & compact";
       }
       const rows = (tablesRes.tables || []).map((t) => {
         const ops = (t.snapshots || []).slice(0, 3).map((s) => esc(s.operation)).join(" ← ");
@@ -1389,7 +1389,7 @@
       state.catalog = cat;
       $("btn-target-rush").textContent = `Send ${fmtNum(cat.demo.serving.rush_events)} events`;
       $("btn-target-rush").disabled = !cat.kafka_trigger_enabled;
-      $("btn-stress-wave").textContent = `Stress ? ${fmtNum(cat.demo.stress.target_events)} events at ${fmtNum(cat.demo.stress.rate_ev_s)}/s`;
+      $("btn-stress-wave").textContent = `Stress · ${fmtNum(cat.demo.stress.target_events)} base events at ${fmtNum(cat.demo.stress.rate_ev_s)}/s`;
       state.benchmarks = bench;
       state.alsEval = alsEval;
       $("model-pill").textContent = `Graph: ${cat.active_graph_version || "pending"}`;
@@ -1404,8 +1404,8 @@
       const cohortLbl = $("shopper-cohort-label");
       if (cohortLbl) {
         cohortLbl.textContent = cat.total_indexed_users
-          ? `Sampled Cohort Users (${fmtNum(cat.sample_user_ids.length)} of ${fmtNum(cat.total_indexed_users)})`
-          : "Sampled Cohort Users";
+          ? `Published users (${fmtNum(cat.sample_user_ids.length)} of ${fmtNum(cat.total_indexed_users)})`
+          : "Published users";
       }
 
       document.querySelectorAll(".stream-trigger").forEach((btn) => {

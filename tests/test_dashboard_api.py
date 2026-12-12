@@ -792,7 +792,8 @@ def test_hybrid_serve_weight_presets_and_invalid_weights_rejection():
         assert bad.json()["error"]["code"] == "invalid_weights"
 
 
-def test_stream_trigger_out_of_order_late_emits_late_dups_and_poison(monkeypatch):
+@pytest.mark.parametrize("scenario,count", [("out_of_order_late", 50), ("cancellation_undo", 400)])
+def test_stream_trigger_acknowledges_quality_wave_and_aligned_cancellations(monkeypatch, scenario, count):
     import types
 
     sent_payloads = []
@@ -836,15 +837,24 @@ def test_stream_trigger_out_of_order_late_emits_late_dups_and_poison(monkeypatch
     from tests.test_dashboard_readers import Collection
     db.collections["streaming_metrics"] = Collection([], "streaming_metrics")
     with TestClient(create_app(cfg, database=db)) as client:
-        resp = client.post("/api/v1/stream/trigger", json={"scenario": "out_of_order_late", "count": 50})
+        resp = client.post("/api/v1/stream/trigger", json={"scenario": scenario, "count": count})
         assert resp.status_code == 200
         data = resp.json()
-        assert data["scenario"] == "out_of_order_late"
-        assert data["late_events"] > 0
-        assert data["duplicate_events"] > 0
-        assert data["poison_events"] == 3
-        malformed = [payload for _, payload in sent_payloads if payload.get("product_id") == "MALFORMED"]
-        assert len(malformed) == 3
+        assert data["scenario"] == scenario
+        assert data["events_sent"] == len(sent_payloads)
+        if scenario == "out_of_order_late":
+            assert data["late_events"] > 0
+            assert data["duplicate_events"] > 0
+            assert data["poison_events"] == 3
+        else:
+            purchases = {row["order_id"]: row for _, row in sent_payloads if row["event_id"].startswith("cu-buy-")}
+            cancellations = [row for _, row in sent_payloads if row["event_type"] == "cancel"]
+            assert len(cancellations) == 199
+            for cancel in cancellations:
+                buy = purchases[cancel["order_id"]]
+                assert cancel["event_id"] != buy["event_id"]
+                assert cancel["event_time_epoch_ms"] == buy["event_time_epoch_ms"]
+                assert cancel["event_time_iso"] == buy["event_time_iso"]
 
 
 def test_control_room_benchmarks_projects_live_module4_summary(tmp_path):

@@ -324,18 +324,6 @@ th { color: var(--muted); font-weight: 600; }
 .tag-climb { background: #14532d; color: #86efac; }
 .tag-drop { background: #3f1d2b; color: #fda4af; }
 .tag-new { background: #1e3a8a; color: #93c5fd; border: 1px solid #3b82f6; }
-.btn-buy {
-  background: #0f766e;
-  color: #f0fdfa;
-  border: 1px solid #14b8a6;
-  border-radius: 5px;
-  padding: 0.22rem 0.55rem;
-  font-size: 0.74rem;
-  font-weight: 600;
-  cursor: pointer;
-}
-.btn-buy:hover { background: #115e59; }
-.btn-buy:disabled { opacity: 0.45; cursor: default; }
 .speed-strip {
   display: flex;
   flex-wrap: wrap;

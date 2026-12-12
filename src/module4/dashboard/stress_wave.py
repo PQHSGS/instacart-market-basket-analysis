@@ -185,7 +185,8 @@ class StressWaveRunner:
             start_batch = int(base_doc.get("batch_id") or 0)
             tag = uuid.uuid4().hex[:8]
             chunk_size = self._settings["chunk_size"]
-            chunk_interval = chunk_size / max(200, rate_ev_s)
+            chunk_interval = chunk_size / rate_ev_s
+            frontier = self._broker_end_offsets(servers)
             producer = KafkaProducer(
                 bootstrap_servers=servers,
                 value_serializer=lambda item: json.dumps(item).encode("utf-8"),
@@ -195,7 +196,6 @@ class StressWaveRunner:
             )
             sent = 0
             observed: dict[int, dict[str, Any]] = {}
-            frontier = self._broker_end_offsets(servers)
 
             def observe() -> tuple[int, int]:
                 doc = self._metrics_snapshot()

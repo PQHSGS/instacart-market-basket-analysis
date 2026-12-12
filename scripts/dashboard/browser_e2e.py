@@ -45,7 +45,7 @@ def run() -> dict[str, Any]:
         page.goto(UI_URL, wait_until="networkidle", timeout=30_000)
 
         expect(page.get_by_role("heading", name="Instacart Big-Data Demo Console")).to_be_visible()
-        expect(page.get_by_role("tab", name="Scenario A — Batch & Lakehouse Evidence")).to_have_attribute("aria-selected", "true")
+        expect(page.get_by_role("tab", name="A · Batch efficiency")).to_have_attribute("aria-selected", "true")
         expect(page.locator("#health-pill")).to_have_text("API Online", timeout=15_000)
         expect(page.locator("#pipeline-flow-box .pipe-step").first).to_be_visible(timeout=15_000)
         expect(page.locator("#catalyst-table-wrap table")).to_be_visible(timeout=15_000)
@@ -55,24 +55,24 @@ def run() -> dict[str, Any]:
         expect(page.locator("#lakehouse-status-box")).to_be_visible(timeout=10_000)
         expect(page.locator("#btn-lakehouse-maintain")).to_be_visible(timeout=10_000)
 
-        page.get_by_role("tab", name="Scenario B — Streaming Correctness & Recovery Drill").click()
-        expect(page.get_by_role("heading", name="Streaming Correctness & Recovery Experiment")).to_be_visible()
+        page.get_by_role("tab", name="B · Streaming resilience").click()
+        expect(page.get_by_role("heading", name="1 · Send a known workload")).to_be_visible()
         page.locator("#btn-stream-refresh").click()
         page.wait_for_timeout(500)
         expect(page.locator("#kafka-lag-strip")).to_be_visible(timeout=10_000)
         expect(page.locator("#btn-stress-wave")).to_be_visible(timeout=10_000)
         expect(page.locator("#btn-checkpoint-recovery")).to_be_visible(timeout=10_000)
         expect(page.locator("#recovery-box")).to_be_visible(timeout=10_000)
-        expect(page.get_by_role("heading", name="Where the compute runs — Spark workers & apps")).to_be_visible()
+        expect(page.get_by_role("heading", name="Workers and running applications")).to_be_visible()
 
-        page.get_by_role("tab", name="Scenario C — Serving Inspector").click()
-        expect(page.get_by_role("heading", name="Serving Inspector (Batch + Graph + Streaming Merge)")).to_be_visible()
+        page.get_by_role("tab", name="C · Serving freshness").click()
+        expect(page.get_by_role("heading", name="1 · Load a serving baseline")).to_be_visible()
         expect(page.locator("#serving-speed-strip")).to_contain_text("Source reads + ranking", timeout=15_000)
         expect(page.locator("#shopper-id-input")).to_be_visible(timeout=10_000)
         expect(page.locator("#btn-cold-user")).to_be_visible(timeout=10_000)
         expect(page.locator("#btn-target-rush")).to_be_visible(timeout=10_000)
         expect(page.locator("#hybrid-recs-list .rec-item").first).to_be_visible(timeout=15_000)
-        expect(page.locator("#hybrid-recs-list .rec-item .btn-buy").first).to_be_visible(timeout=15_000)
+        expect(page.locator("#freshness-comparison")).to_be_visible(timeout=15_000)
         page.locator("#hybrid-recs-list .rec-item").first.click()
         expect(page.locator("#graph-svg-wrap svg")).to_be_visible(timeout=15_000)
 
@@ -89,9 +89,9 @@ def run() -> dict[str, Any]:
         "chromium_version": chromium_version,
         "url": UI_URL,
         "tabs_verified": [
-            "Scenario A — Batch & Lakehouse Evidence",
-            "Scenario B — Streaming Correctness & Recovery Drill",
-            "Scenario C — Serving Inspector",
+            "A · Batch efficiency",
+            "B · Streaming resilience",
+            "C · Serving freshness",
         ],
         "sample_users_found": len(catalog["sample_user_ids"]),
         "total_indexed_users": catalog.get("total_indexed_users", 0),

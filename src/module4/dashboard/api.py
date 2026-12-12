@@ -476,6 +476,8 @@ def create_app(
         count = payload.count
         focus_product_id = payload.focus_product_id
         settings: ApiConfig = request.app.state.api_config
+        if request.app.state.checkpoint_recovery_runner.snapshot()["running"]:
+            return _error(request, 409, "recovery_in_progress", "Wait for the recovery check before sending another workload.")
         if not settings.kafka_bootstrap_servers:
             return _error(
                 request,
@@ -792,9 +794,9 @@ def create_app(
                 request_timeout_ms=5000,
             )
             try:
-                for ev in events:
-                    producer.send(settings.kafka_topic, value=ev)
-                producer.flush(timeout=8)
+                pending = [producer.send(settings.kafka_topic, value=ev) for ev in events]
+                for future in pending:
+                    future.get(timeout=8)
             finally:
                 producer.close()
         except Exception:
@@ -1084,6 +1086,8 @@ def create_app(
         tags=["control-room"],
     )
     def trigger_stress_wave(request: Request) -> dict[str, Any] | JSONResponse:
+        if request.app.state.checkpoint_recovery_runner.snapshot()["running"]:
+            return _error(request, 409, "recovery_in_progress", "Wait for the recovery check before sending another workload.")
         if not request.app.state.stress_wave_runner.is_available():
             return _error(
                 request,
@@ -1116,6 +1120,8 @@ def create_app(
     )
     def trigger_checkpoint_recovery(request: Request) -> dict[str, Any] | JSONResponse:
         with request.app.state.exclusive_launch_lock:
+            if request.app.state.stress_wave_runner.snapshot()["running"]:
+                return _error(request, 409, "stress_in_progress", "Wait for the stress observation to finish before testing recovery.")
             blocked = _admission_error(
                 request,
                 "checkpoint_recovery",
