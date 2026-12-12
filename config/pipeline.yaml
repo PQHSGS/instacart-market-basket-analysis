@@ -37,7 +37,7 @@ profiles:
     graph_min_edge_weight: 2
     shuffle_partitions: 24
     als_blocks: 16
-    executor_memory: "2304m"
+    executor_memory: "1920m"
     driver_memory: "1536m"
     executor_cores: 2
     total_cores: 4

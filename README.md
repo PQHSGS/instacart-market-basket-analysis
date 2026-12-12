@@ -25,7 +25,7 @@ FastAPI + 3-Tab Web Control Room (:18000) ◀───────────�
 
 ## Quick Start
 
-> **Shared-Cluster Truth Boundary:** Local/Codespace runs share one 4-core Spark Standalone cluster (`2` workers `× 3584m`; batch `2 × 2c × 2304m`, streaming `2 × 1c × 768m`). Heavy actions (`engine_benchmark`, `checkpoint_recovery`, `stress_wave`) use explicit admission control and surface live cluster state rather than implying isolated parallel Spark execution.
+> **Shared-Cluster Truth Boundary:** Local/Codespace runs share one 4-core Spark Standalone cluster (`2` workers `× 3584m`; batch `2 × 2c × 1920m`, streaming `2 × 1c × 768m`). Heavy actions (`engine_benchmark`, `checkpoint_recovery`, `stress_wave`) use explicit admission control and surface live cluster state rather than implying isolated parallel Spark execution.
 
 ### 1. Full Live Stack (HDFS + Iceberg + Kafka + Spark Streaming + ML/Graph + Web UI)
 Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose:
@@ -74,7 +74,7 @@ bash scripts/k8s/minikube_demo.sh --mode fixture
 ## Single Source of Truth (`config/pipeline.yaml`)
 
 All dataset, resource, model, streaming, and dashboard knobs live in [`config/pipeline.yaml`](config/pipeline.yaml):
-- `profiles.full`: `executor_memory="2304m"`, `driver_memory="1536m"`, `total_cores=4`, `shuffle_partitions=24`, `als_blocks=16`
+- `profiles.full`: `executor_memory="1920m"`, `driver_memory="1536m"`, `total_cores=4`, `shuffle_partitions=24`, `als_blocks=16`
 - `models.als` & `models.ranker`: `rank=32`, `alpha=10.0`, `strength_col="strength_log"`, `max_iter=20`, `reg_param=0.05`, `max_train_users=15000`
 - `models.hybrid`: default `(alpha=0.5, beta=0.2, gamma=0.3)`, `output_top_k=20`, and 5-arm `ablation_weights` sweep
 - `streaming` & `streaming.live`: `30s/120s` live windows (`10s` slide, `30s` watermark, `5s` trigger, `max_offsets_per_trigger=3000`), `instacart.events.dlq`, `spark_total_cores=2`, `spark_executor_memory="768m"`
