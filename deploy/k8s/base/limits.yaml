@@ -13,7 +13,7 @@ spec:
     requests.memory: 12Gi
     requests.storage: 14Gi
     limits.cpu: "12"
-    limits.memory: 16Gi
+    limits.memory: 18Gi
     requests.ephemeral-storage: 8Gi
     limits.ephemeral-storage: 12Gi
 ---
