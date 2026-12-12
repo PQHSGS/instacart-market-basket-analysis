@@ -9,7 +9,7 @@ COMMIT_SHA="$(git rev-parse HEAD)"
 OUT_DIR="/tmp/it4931-k8s-${RUN_ID}"
 
 if ! minikube -p "$PROFILE" status >/dev/null 2>&1; then
-  minikube start -p "$PROFILE" --driver=docker --cpus=3 --memory=7168 --disk-size=16g --wait=all
+  minikube start -p "$PROFILE" --driver=docker --cpus=4 --memory=11264 --disk-size=16g --wait=all
 fi
 
 docker build --target k8s-runner --build-arg MODULE4_COMMIT="$COMMIT_SHA" -t instacart-module4d-k8s-api:b1 .
