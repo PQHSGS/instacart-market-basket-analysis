@@ -1,4 +1,4 @@
-"""Fetch public Kaggle mirror version 1 and verify all six source counts."""
+"""Fetch public Hugging Face mirror and verify all six source counts."""
 
 import argparse
 import hashlib
@@ -6,11 +6,11 @@ import json
 from pathlib import Path
 import shutil
 import tempfile
-import zipfile
 import pyarrow.csv as csv
 import requests
 
-URL = "https://www.kaggle.com/api/v1/datasets/download/psparks/instacart-market-basket-analysis?datasetVersionNumber=1"
+URL = "https://huggingface.co/datasets/attik/Instacart-Market-Basket-Analysis/resolve/main"
+MIRROR = "attik/Instacart-Market-Basket-Analysis"
 EXPECTED = {
     "orders.csv": 3421083,
     "order_products__prior.csv": 32434489,
@@ -50,7 +50,7 @@ def verify_existing(root: Path) -> dict:
         print(name, actual, flush=True)
     return {
         "url": URL,
-        "mirror": "psparks/instacart-market-basket-analysis",
+        "mirror": MIRROR,
         "version": 1,
         "archive_sha256": None,
         "archive_note": (
@@ -79,34 +79,27 @@ def main():
         return
     if any((root / name).exists() for name in EXPECTED):
         raise ValueError("Refusing to overwrite existing source CSVs")
-    digest = hashlib.sha256()
     with tempfile.TemporaryDirectory(dir="data", prefix="download_") as temporary:
-        archive = Path(temporary) / "instacart.zip"
-        with requests.get(URL, stream=True, timeout=(30, 120)) as response:
-            response.raise_for_status()
-            with archive.open("wb") as output:
-                for chunk in response.iter_content(8 * 1024 * 1024):
-                    digest.update(chunk)
-                    output.write(chunk)
         sources = {}
-        with zipfile.ZipFile(archive) as zipped:
-            for name, expected in EXPECTED.items():
-                matches = [n for n in zipped.namelist() if Path(n).name == name]
-                if len(matches) != 1:
-                    raise ValueError(f"Expected exactly one {name}; archive: {zipped.namelist()}")
-                path = root / name
-                with zipped.open(matches[0]) as source, path.open("wb") as target:
-                    shutil.copyfileobj(source, target)
-                actual = sum(batch.num_rows for batch in csv.open_csv(path))
-                if actual != expected:
-                    raise ValueError(f"{name}: expected {expected}, observed {actual}")
-                sources[name] = {"rows": actual, "sha256": file_digest(path)}
-                print(name, actual, flush=True)
+        for name, expected in EXPECTED.items():
+            staged = Path(temporary) / name
+            with requests.get(f"{URL}/{name}", stream=True, timeout=(30, 120)) as response:
+                response.raise_for_status()
+                with staged.open("wb") as output:
+                    for chunk in response.iter_content(8 * 1024 * 1024):
+                        output.write(chunk)
+            actual = sum(batch.num_rows for batch in csv.open_csv(staged))
+            if actual != expected:
+                raise ValueError(f"{name}: expected {expected}, observed {actual}")
+            path = root / name
+            shutil.move(str(staged), str(path))
+            sources[name] = {"rows": actual, "sha256": file_digest(path)}
+            print(name, actual, flush=True)
         receipt = {
             "url": URL,
-            "mirror": "psparks/instacart-market-basket-analysis",
+            "mirror": MIRROR,
             "version": 1,
-            "archive_sha256": digest.hexdigest(),
+            "archive_sha256": None,
             "files": sources,
         }
         (root / "source-receipt.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
