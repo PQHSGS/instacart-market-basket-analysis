@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import re
 import secrets
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -295,13 +294,14 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 ]
             )
 
-            for out_dir in (
-                ROOT / "results" / "module1" / run_id,
-                ROOT / "results" / "module2" / run_id,
-                ROOT / "results" / "module4" / run_id,
-            ):
-                if out_dir.exists():
-                    shutil.rmtree(out_dir)
+            run(
+                [
+                    "docker", "compose", "exec", "-T", "spark-master", "rm", "-rf",
+                    f"results/module1/{run_id}",
+                    f"results/module2/{run_id}",
+                    f"results/module4/{run_id}",
+                ]
+            )
             run(
                 [
                     "docker", "compose", "exec", "-T", "namenode", "hdfs", "dfs", "-rm", "-r", "-f",
