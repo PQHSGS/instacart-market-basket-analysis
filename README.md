@@ -13,7 +13,7 @@ Six Instacart CSVs ─▶ Module 1 (Clean Parquet + 33.8M Events)
                                  ├──▶ Module 3: RocksDB Signed Windows (+/-1) ──────────▶ MongoDB
                                  └──▶ Iceberg live_events (Append → MERGE Delete → Compact)
                                                                                          │
-FastAPI + 3-Tab Web Control Room (:8000 live / :18000 fixture) ◀─────────────────────────┘
+FastAPI + 3-Tab Web Control Room (:18000) ◀─────────────────────────────────────────┘
 ```
 
 | Layer / Module | Scope & Key Design |
@@ -31,7 +31,7 @@ FastAPI + 3-Tab Web Control Room (:8000 live / :18000 fixture) ◀────�
 Requires cleaned Instacart Parquet (`data/clean/`) and Docker Compose:
 ```bash
 python3 scripts/dashboard/demo.py live-up
-# Open http://127.0.0.1:8000/  (add --rebuild to force fresh HDFS staging + Module 2/4 rebuild)
+# Open http://127.0.0.1:18000/  (add --rebuild to force fresh HDFS staging + Module 2/4 rebuild)
 
 python3 scripts/dashboard/demo.py live-down
 ```
