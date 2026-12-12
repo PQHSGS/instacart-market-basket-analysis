@@ -920,72 +920,48 @@ def test_spark_state_operators_dedup_and_watermark_telemetry_survives_bson():
     assert m["kafka_end_offsets"] == {"instacart-purchase-events": {"0": 400, "1": 380}}
 
 
-def test_dlq_routing_classifies_poison_and_forwards_bounded_samples(monkeypatch):
-    import sys
-    import types
-    from types import SimpleNamespace
-    from src.module3.dlq import classify_event_payload, extract_kafka_offset_ranges, route_poison_to_dlq
-
-    assert classify_event_payload(b'{"event_id":"e1","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":1,"aisle_id":24,"department_id":4,"order_dow":1,"order_hour_of_day":10,"event_time_epoch_ms":1765238400000,"event_time_iso":"2026-12-09T00:00:00","ingestion_time_epoch_ms":1765238400100}')[0] is True
-    assert classify_event_payload(b'{"event_id":"e2","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":1,"aisle_id":24,"department_id":4,"order_dow":1,"order_hour_of_day":10,"event_time_epoch_ms":1765238400000,"event_time_iso":"2026-12-09T00:00:00","ingestion_time_epoch_ms":1765238400100}')[1] == "invalid_product_id"
-    assert classify_event_payload(b"not-json")[1] == "invalid_json"
+@pytest.mark.parametrize("delivery_failure", [False, True])
+def test_dlq_routing_classifies_poison_and_forwards_bounded_samples(monkeypatch, delivery_failure):
+    from unittest.mock import Mock
+    from src.module3.config import Config
+    from src.module3.dlq import extract_kafka_offset_ranges, route_poison_to_dlq
 
     starts, ends = extract_kafka_offset_ranges(
-        {"sources": [{"startOffset": {"t": {"0": 10}}, "endOffset": {"t": {"0": 12}}}]},
-        "t",
+        {"sources": [{"startOffset": {"t": {"0": 10}}, "endOffset": {"t": {"0": 12}}}]}, "t",
     )
     assert starts == {"0": 10} and ends == {"0": 12}
-
-    sent = []
-
-    class FakeTP:
-        def __init__(self, topic, partition):
-            self.topic = topic
-            self.partition = partition
-
-    class FakeConsumer:
-        def __init__(self, **kwargs):
-            pass
-
-        def assign(self, tps):
-            self.tps = tps
-
-        def seek(self, tp, off):
-            self.off = off
-
-        def __iter__(self):
-            return iter([
-                SimpleNamespace(partition=0, offset=10, value=b'{"event_id":"ok","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":0,"aisle_id":24,"department_id":4,"order_dow":1,"order_hour_of_day":10,"event_time_epoch_ms":1765238400000,"event_time_iso":"2026-12-09T00:00:00","ingestion_time_epoch_ms":1765238400100}'),
-                SimpleNamespace(partition=0, offset=11, value=b'{"event_id":"bad","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":0,"aisle_id":24,"department_id":4,"order_dow":1,"order_hour_of_day":10,"event_time_epoch_ms":1765238400000,"event_time_iso":"2026-12-09T00:00:00","ingestion_time_epoch_ms":1765238400100}'),
-            ])
-
-        def close(self):
-            pass
-
-    class FakeProducer:
-        def __init__(self, **kwargs):
-            pass
-
-        def send(self, topic, value=None):
-            sent.append((topic, value))
-
-        def flush(self, timeout=None):
-            pass
-
-        def close(self):
-            pass
-
-    fake_kafka = types.ModuleType("kafka")
-    fake_kafka.KafkaConsumer = FakeConsumer
-    fake_kafka.KafkaProducer = FakeProducer
-    fake_kafka.TopicPartition = FakeTP
-    monkeypatch.setitem(sys.modules, "kafka", fake_kafka)
-
-    count, samples = route_poison_to_dlq("kafka:9092", "t", "instacart.events.dlq", starts, ends)
+    spark = Mock()
+    reader = spark.read.format.return_value
+    reader.option.return_value = reader
+    parsed = Mock()
+    parsed.where.return_value.select.return_value.toLocalIterator.return_value = iter([
+        SimpleNamespace(partition=0, offset=11, invalid_reason="product_id", raw_payload="bad record"),
+    ])
+    parse_module = ModuleType("src.module3.parse")
+    parse_module.parse_json_records = Mock(return_value=parsed)
+    monkeypatch.setitem(sys.modules, "src.module3.parse", parse_module)
+    producer = Mock()
+    future = Mock()
+    producer.send.return_value = future
+    if delivery_failure:
+        future.get.side_effect = RuntimeError("broker delivery failed")
+    import kafka
+    monkeypatch.setattr(kafka, "KafkaProducer", Mock(return_value=producer))
+    config = Config(bootstrap_servers="kafka:9092", topic="t", dlq_topic="instacart.events.dlq")
+    if delivery_failure:
+        with pytest.raises(RuntimeError, match="broker delivery failed"):
+            route_poison_to_dlq(spark, config, starts, ends)
+        producer.close.assert_called_once()
+        return
+    count, samples = route_poison_to_dlq(spark, config, starts, ends)
     assert count == 1
-    assert len(sent) == 1 and sent[0][0] == "instacart.events.dlq"
-    assert samples[0]["reason"] == "invalid_product_id"
+    future.get.assert_called_once_with(timeout=5)
+    assert producer.send.call_args.args == ("instacart.events.dlq",)
+    assert producer.send.call_args.kwargs["value"]["topic"] == "t"
+    assert samples[0]["reason"] == "product_id"
     assert samples[0]["offset"] == 11
+    assert parse_module.parse_json_records.call_count == 1
+    producer.close.assert_called_once()
 
     dlq_doc = build_snapshot(
         {"id": "query-dlq", "batchId": 5, "numInputRows": 2, "inputRowsPerSecond": 1.0, "processedRowsPerSecond": 2.0,

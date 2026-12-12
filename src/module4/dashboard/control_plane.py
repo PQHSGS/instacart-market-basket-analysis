@@ -16,7 +16,7 @@ from src.common.runtime import REPOSITORY_ROOT, config_section, positive_int, re
 class ActionSpec:
     key: str
     label: str
-    action_class: str  # read_only | cluster_exclusive
+    action_class: str  # stream_mutation | cluster_exclusive
 
 
 def load_control_plane_config() -> dict[str, Any]:
@@ -28,7 +28,7 @@ def load_control_plane_config() -> dict[str, Any]:
     if cfg["streaming_reserved_cores"] + cfg["adhoc_job_cores"] > cfg["total_cluster_cores"]:
         raise ValueError("Control plane reservations exceed cluster capacity")
     for action in config_section(cfg, "actions").values():
-        if action["class"] not in {"read_only", "cluster_exclusive"} or not action["label"]:
+        if action["class"] not in {"stream_mutation", "cluster_exclusive"} or not action["label"]:
             raise ValueError("Invalid control plane action")
     return cfg
 
@@ -60,10 +60,10 @@ def action_statuses(
         if not available:
             state = "unavailable"
             reason = "Required runtime dependency is not available in this environment."
-        elif spec.action_class == "cluster_exclusive" and active_owner and active_owner != key:
-            owner_label = specs.get(active_owner, ActionSpec(active_owner, active_owner, "cluster_exclusive")).label
+        elif active_owner and active_owner != key:
+            owner_label = specs[active_owner].label
             state = "blocked"
-            reason = f"Shared Spark cluster is occupied by '{owner_label}'. Wait for it to finish or avoid starting another cluster-exclusive action."
+            reason = f"'{owner_label}' is running. Wait for it to finish so experiments remain attributable."
         statuses[key] = {
             "key": key,
             "label": spec.label,
@@ -92,8 +92,8 @@ def evaluate_action(
             "reason": f"{spec.label} is unavailable in this environment.",
             "label": spec.label,
         }
-    if spec.action_class == "cluster_exclusive" and active_owner and active_owner != action_key:
-        owner_label = specs.get(active_owner, ActionSpec(active_owner, active_owner, "cluster_exclusive")).label
+    if active_owner and active_owner != action_key:
+        owner_label = specs[active_owner].label
         return {
             "allowed": False,
             "status_code": 409,

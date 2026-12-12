@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -161,6 +162,8 @@ class RawDiagnosticTests(unittest.TestCase):
         self.assertEqual(result.stderr, b"")
 
     def test_workflow_preserves_preflight_status_when_diagnostic_succeeds_or_fails(self):
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash, "Bash is required for the workflow harness")
         workflow = (REPOSITORY_ROOT / ".github/workflows/module3-full.yml").read_text(encoding="utf-8")
         step = workflow.split(
             "      - name: Regenerate bounded Module 1 feed\n        run: |\n", 1
@@ -195,7 +198,7 @@ class RawDiagnosticTests(unittest.TestCase):
                     + (command_stub + workflow_script).replace("\r", "")
                 )
                 result = subprocess.run(
-                    ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-s"],
+                    [bash, "--noprofile", "--norc", "-eo", "pipefail", "-s"],
                     cwd=REPOSITORY_ROOT,
                     env=environment,
                     input=script.encode("utf-8"),

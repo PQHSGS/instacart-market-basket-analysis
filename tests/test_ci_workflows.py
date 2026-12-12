@@ -4,6 +4,7 @@ import fnmatch
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -58,7 +59,7 @@ def _shell_environment(tmp_path, failure):
 
 def _run_shell(step, environment):
     return subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        [shutil.which("bash"), "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
         cwd=ROOT, env=environment, text=True, capture_output=True, timeout=30,
     )
 
@@ -141,6 +142,8 @@ def test_filtered_acceptance_workflows_cover_shared_dependencies(name, branches,
 
 
 def test_workflow_shell_syntax_and_read_only_permissions():
+    bash = shutil.which("bash")
+    assert bash is not None, "Bash is required to validate workflow shell syntax"
     for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
         workflow = _workflow(path.name)
         assert workflow["on"]
@@ -156,7 +159,7 @@ def test_workflow_shell_syntax_and_read_only_permissions():
                 if "run" in step:
                     script = step["run"].replace("\r", "").encode("utf-8")
                     result = subprocess.run(
-                        ["bash", "-n"], input=script, capture_output=True,
+                        [bash, "-n"], input=script, capture_output=True,
                         timeout=10,
                     )
                     assert result.returncode == 0, (path.name, step.get("name"), result.stderr.decode("utf-8", errors="replace"))

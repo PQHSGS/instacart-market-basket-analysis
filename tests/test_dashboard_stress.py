@@ -30,6 +30,11 @@ def test_wave_counts_acknowledged_duplicates_and_does_not_pass_a_timeout(monkeyp
     snapshot = runner.snapshot()
     assert snapshot["phase"] == expected
     assert snapshot["events_sent"] == 5  # Four unique events plus one duplicate.
+    assert snapshot["base_events_sent"] == 4
+    assert snapshot["duplicate_events_sent"] == 1
+    assert snapshot["poison_events_sent"] == 0
+    unique = {call.kwargs["value"]["event_id"]: call.kwargs["value"] for call in producer.send.call_args_list}
+    assert len({row["order_id"] for row in unique.values()}) == 4
     assert snapshot["rocksdb_evicted_rows"] == 0
     assert snapshot["current_kafka_lag"] == 5 - consumed
     if expected == "timed_out":
@@ -41,3 +46,25 @@ def test_missing_consumer_offsets_are_not_zero_lag(tmp_path):
     runner = stress_wave.StressWaveRunner(database={}, app_root=tmp_path)
     with pytest.raises(RuntimeError, match="offsets are unavailable"):
         runner._consumed_offsets({})
+
+
+def test_partial_broker_failure_retains_confirmed_ack_count(monkeypatch, tmp_path):
+    import kafka
+
+    runner = stress_wave.StressWaveRunner(database={}, app_root=tmp_path, kafka_bootstrap_servers="broker:9092")
+    runner._settings["chunk_size"] = 2
+    producer = Mock()
+    producer.send.side_effect = [
+        SimpleNamespace(get=Mock(return_value=SimpleNamespace(partition=0, offset=0))),
+        SimpleNamespace(get=Mock(side_effect=RuntimeError("broker rejected record"))),
+    ]
+    monkeypatch.setattr(kafka, "KafkaProducer", Mock(return_value=producer))
+    monkeypatch.setattr(runner, "_load_seed_rows", lambda count: [(1, 2, 3, 4, 5, False)])
+    monkeypatch.setattr(runner, "_broker_end_offsets", lambda servers: {"0": 0})
+    monkeypatch.setattr(runner, "_metrics_snapshot", lambda: {"batch_id": 0})
+    runner._run_wave(2, 2000, stress_wave.time.monotonic())
+    snapshot = runner.snapshot()
+    assert snapshot["phase"] == "failed"
+    assert snapshot["events_sent"] == snapshot["base_events_sent"] == 1
+    assert snapshot["duplicate_events_sent"] == 0
+    producer.close.assert_called_once()

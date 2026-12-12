@@ -5,7 +5,7 @@ def test_control_plane_defaults_and_classes():
     cfg = load_control_plane_config()
     snap = build_control_plane_snapshot(cfg, active_owner=None, available_actions={"stream_trigger": True, "benchmark_engines": True, "checkpoint_recovery": False, "lakehouse_maintain": True})
     assert snap["resource_budget"]["total_cluster_cores"] == 4
-    assert snap["actions"]["stream_trigger"]["class"] == "read_only"
+    assert snap["actions"]["stream_trigger"]["class"] == "stream_mutation"
     assert snap["actions"]["stream_trigger"]["state"] == "ready"
     assert snap["actions"]["checkpoint_recovery"]["state"] == "unavailable"
 
@@ -19,7 +19,8 @@ def test_cluster_exclusive_action_blocks_when_owner_active():
     assert "Engine comparison rerun" in decision["reason"]
 
 
-def test_read_only_action_not_blocked_by_exclusive_owner():
+def test_stream_mutation_is_blocked_by_an_active_experiment():
     cfg = load_control_plane_config()
     statuses = action_statuses(cfg, active_owner="benchmark_engines", available_actions={"stream_trigger": True})
-    assert statuses["stream_trigger"]["state"] == "ready"
+    assert statuses["stream_trigger"]["state"] == "blocked"
+    assert statuses["stress_wave"]["state"] == "blocked"

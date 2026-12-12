@@ -171,9 +171,8 @@ def run_stream(
             start_offsets, end_offsets = extract_kafka_offset_ranges(progress, config.topic)
             if end_offsets:
                 dlq_sent, samples = route_poison_to_dlq(
-                    config.bootstrap_servers,
-                    config.topic,
-                    config.dlq_topic,
+                    spark,
+                    config,
                     start_offsets,
                     end_offsets,
                 )

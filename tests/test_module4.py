@@ -215,6 +215,20 @@ def test_metrics_reject_duplicate_predictions(spark, duplicate):
         ranking_metrics(predictions, truth)
 
 
+def test_metrics_reject_gaps_in_rank_positions(spark):
+    predictions = spark.createDataFrame([(1, 10, 1), (1, 20, 3)], "user_id int, product_id int, als_rank int")
+    truth = spark.createDataFrame([(1, [20])], "user_id int, ground_truth array<int>")
+    with pytest.raises(ValueError, match="contiguous"):
+        ranking_metrics(predictions, truth, 3)
+
+
+def test_metrics_reject_nonpositive_truth_identity(spark):
+    predictions = spark.createDataFrame([(1, 10, 1)], "user_id int, product_id int, als_rank int")
+    truth = spark.createDataFrame([(0, [10])], "user_id int, ground_truth array<int>")
+    with pytest.raises(ValueError, match="truth contains invalid"):
+        ranking_metrics(predictions, truth)
+
+
 def test_als_save_reload_seed_repeatability_and_cold_user_fallback(spark, tables, tmp_path):
     prior = tables["prior"].join(tables["orders"], "order_id")
     interactions = build_prior_interactions(prior)

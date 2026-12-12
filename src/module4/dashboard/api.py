@@ -1,4 +1,4 @@
-"""Read-only FastAPI surface for verified Module 4C recommendations and trends."""
+"""Verified recommendations, trends and serialized dashboard experiment controls."""
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ from .lakehouse import LakehouseMaintainRunner, read_lakehouse_tables_status
 from .engine_benchmark import EngineBenchmarkRunner
 from .checkpoint_recovery import CheckpointRecoveryRunner
 from .stress_wave import StressWaveRunner
+from .scenarios import cancellation_wave
 from .readers import (
     DatabaseReadFailure,
     InvalidSnapshot,
@@ -133,6 +134,7 @@ def create_app(
         app.state.demo_settings = {key: dict(config_section(dashboard, key)) for key in ("serving", "stress", "recovery")}
         app.state.last_stream_trigger = None
         app.state.exclusive_launch_lock = threading.Lock()
+        app.state.stream_trigger_running = False
         app.state.engine_benchmark_runner = EngineBenchmarkRunner(
             app.state.api_config.application_root,
             spark_master=app.state.api_config.spark_master,
@@ -465,26 +467,11 @@ def create_app(
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
-    @app.post(
-        "/api/v1/stream/trigger",
-        response_model=StreamTriggerResponse,
-        responses={503: {"model": ErrorEnvelope}},
-        tags=["control-room"],
-    )
-    def trigger_kafka_scenario(request: Request, payload: StreamTriggerRequest) -> dict[str, Any] | JSONResponse:
+    def _dispatch_kafka_scenario(request: Request, payload: StreamTriggerRequest) -> dict[str, Any] | JSONResponse:
         scenario = payload.scenario
         count = payload.count
         focus_product_id = payload.focus_product_id
         settings: ApiConfig = request.app.state.api_config
-        if request.app.state.checkpoint_recovery_runner.snapshot()["running"]:
-            return _error(request, 409, "recovery_in_progress", "Wait for the recovery check before sending another workload.")
-        if not settings.kafka_bootstrap_servers:
-            return _error(
-                request,
-                503,
-                "streaming_trigger_disabled",
-                "Kafka live scenario trigger is disabled in this isolated read-only deployment.",
-            )
         # Producer-only action: does not consume Spark cluster cores.
         from kafka import KafkaProducer
 
@@ -506,6 +493,11 @@ def create_app(
                     active_wm = _parse_event_time(raw_wm.strip())
                 except ValueError:
                     active_wm = None
+            if scenario in {"out_of_order_late", "feed_replay"}:
+                if active_wm is None or active_wm.timestamp() <= 30:
+                    return _error(request, 409, "watermark_not_ready", "Wait for the startup warm-up watermark before testing late records.")
+                if active_wm >= now_utc - timedelta(seconds=18):
+                    return _error(request, 409, "event_clock_conflict", "The active watermark is ahead of the scenario clock; start a fresh live session.")
             graph_ver = pointer.get("graph_version") if isinstance(pointer, dict) else None
             model_ver = pointer.get("model_version") if isinstance(pointer, dict) else None
             g_query = {"graph_version": graph_ver} if graph_ver else {}
@@ -587,96 +579,16 @@ def create_app(
         dup_count = 0
         poison_count = 0
         events: list[dict[str, Any]] = []
-        batch_tag = uuid.uuid4().hex[:8]
+        batch_tag = uuid.uuid4().hex[:10]
+        order_base = (int(batch_tag, 16) + 1) * 1_000_000
         if scenario == "cancellation_undo":
             target_pid, target_aisle, target_dept = focus_tuple or catalog[0]
             anchor_tuple = next((c for c in catalog if c[0] != target_pid), (target_pid, target_aisle, target_dept))
-            buy_count = max(1, (count - 2) // 2)
-            cancel_count = max(1, count - 2 - buy_count)
-            # Align paired purchases and cancellations inside the same [now-38s .. now-32s]
-            # window so Spark's sliding window retracts net counts cleanly before finalizing.
-            for idx in range(buy_count):
-                buy_dt = now_utc - timedelta(seconds=36 + (idx % 3))
-                buy_order = 9_100_000 + idx
-                buy_user = cohort_users[idx % len(cohort_users)]
-                events.append(
-                    {
-                        "event_id": f"cu-buy-{batch_tag}-{idx}",
-                        "event_type": "purchase",
-                        "order_id": buy_order,
-                        "user_id": buy_user,
-                        "product_id": target_pid,
-                        "add_to_cart_order": 1,
-                        "reordered": True,
-                        "aisle_id": target_aisle,
-                        "department_id": target_dept,
-                        "order_dow": buy_dt.weekday(),
-                        "order_hour_of_day": buy_dt.hour,
-                        "event_time_epoch_ms": int(buy_dt.timestamp() * 1000),
-                        "event_time_iso": buy_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
-                        "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
-                    }
-                )
-                if idx < cancel_count:
-                    cancel_dt = buy_dt
-                    events.append(
-                        {
-                            "event_id": f"cu-cancel-{batch_tag}-{idx}",
-                            "event_type": "cancel",
-                            "order_id": buy_order,
-                            "user_id": buy_user,
-                            "product_id": target_pid,
-                            "add_to_cart_order": 1,
-                            "reordered": True,
-                            "aisle_id": target_aisle,
-                            "department_id": target_dept,
-                            "order_dow": cancel_dt.weekday(),
-                            "order_hour_of_day": cancel_dt.hour,
-                            "event_time_epoch_ms": int(cancel_dt.timestamp() * 1000),
-                            "event_time_iso": cancel_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
-                            "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
-                        }
-                    )
-            # Advance the 30s watermark cleanly to finalize the retracted window.
-            wm_dt = now_utc
-            events.append(
-                {
-                    "event_id": f"cu-wm-{batch_tag}",
-                    "event_type": "purchase",
-                    "order_id": 9_199_998,
-                    "user_id": cohort_users[0],
-                    "product_id": anchor_tuple[0],
-                    "add_to_cart_order": 1,
-                    "reordered": False,
-                    "aisle_id": anchor_tuple[1],
-                    "department_id": anchor_tuple[2],
-                    "order_dow": wm_dt.weekday(),
-                    "order_hour_of_day": wm_dt.hour,
-                    "event_time_epoch_ms": int(wm_dt.timestamp() * 1000),
-                    "event_time_iso": wm_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
-                    "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
-                }
+            events = cancellation_wave(
+                count, product=(target_pid, target_aisle, target_dept), anchor=anchor_tuple,
+                users=cohort_users, clock=now_utc, tag=batch_tag,
             )
-            poison_dt = now_utc - timedelta(seconds=2)
-            events.append(
-                {
-                    "event_id": f"cu-poison-{batch_tag}",
-                    "event_type": "invalid_action",
-                    "order_id": 9_199_999,
-                    "user_id": cohort_users[0],
-                    "product_id": target_pid,
-                    "add_to_cart_order": 1,
-                    "reordered": False,
-                    "aisle_id": target_aisle,
-                    "department_id": target_dept,
-                    "order_dow": poison_dt.weekday(),
-                    "order_hour_of_day": poison_dt.hour,
-                    "event_time_epoch_ms": int(poison_dt.timestamp() * 1000),
-                    "event_time_iso": poison_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
-                    "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
-                }
-            )
-            poison_count += 1
+            poison_count = 1
         elif scenario == "feed_replay":
             feed_path = settings.application_root / "data" / "synthesized" / "latest" / "events.parquet"
             if not feed_path.is_file():
@@ -766,10 +678,10 @@ def create_app(
                     ev_dt = now_utc - timedelta(seconds=idx % 3)
                 ev = {
                     "event_id": f"cr-{batch_tag}-{idx}",
-                    "order_id": 9_000_000 + (idx // 4),
+                    "order_id": order_base + idx,
                     "user_id": cohort_users[idx % len(cohort_users)],
                     "product_id": pid,
-                    "add_to_cart_order": (idx % 6) + 1,
+                    "add_to_cart_order": 1,
                     "reordered": idx % 2 == 0,
                     "aisle_id": aisle_id,
                     "department_id": dept_id,
@@ -821,6 +733,25 @@ def create_app(
         }
         request.app.state.last_stream_trigger = dict(result)
         return result
+
+    @app.post(
+        "/api/v1/stream/trigger",
+        response_model=StreamTriggerResponse,
+        responses={409: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def trigger_kafka_scenario(request: Request, payload: StreamTriggerRequest) -> dict[str, Any] | JSONResponse:
+        with request.app.state.exclusive_launch_lock:
+            blocked = _admission_error(
+                request, "stream_trigger", available=bool(request.app.state.api_config.kafka_bootstrap_servers),
+            )
+            if blocked is not None:
+                return blocked
+            request.app.state.stream_trigger_running = True
+            try:
+                return _dispatch_kafka_scenario(request, payload)
+            finally:
+                request.app.state.stream_trigger_running = False
 
     @app.get(
         "/api/v1/control-plane",
@@ -889,6 +820,10 @@ def create_app(
 
     def _active_exclusive_action(request: Request) -> str | None:
         state = request.app.state
+        if state.stream_trigger_running:
+            return "stream_trigger"
+        if state.stress_wave_runner.snapshot()["running"]:
+            return "stress_wave"
         if state.engine_benchmark_runner.snapshot().get("running"):
             return "benchmark_engines"
         if state.checkpoint_recovery_runner.snapshot().get("running"):
@@ -904,6 +839,7 @@ def create_app(
             active_owner=_active_exclusive_action(request),
             available_actions={
                 "stream_trigger": bool(settings.kafka_bootstrap_servers),
+                "stress_wave": request.app.state.stress_wave_runner.is_available(),
                 "benchmark_engines": True,
                 "checkpoint_recovery": request.app.state.checkpoint_recovery_runner.is_available(),
                 "lakehouse_maintain": bool(settings.kafka_bootstrap_servers),
@@ -1082,23 +1018,20 @@ def create_app(
     @app.post(
         "/api/v1/stream/stress",
         response_model=StressWaveResponse,
-        responses={503: {"model": ErrorEnvelope}},
+        responses={409: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["control-room"],
     )
     def trigger_stress_wave(request: Request) -> dict[str, Any] | JSONResponse:
-        if request.app.state.checkpoint_recovery_runner.snapshot()["running"]:
-            return _error(request, 409, "recovery_in_progress", "Wait for the recovery check before sending another workload.")
-        if not request.app.state.stress_wave_runner.is_available():
-            return _error(
-                request,
-                503,
-                "streaming_trigger_disabled",
-                "Kafka stress wave producer is disabled in this environment.",
+        with request.app.state.exclusive_launch_lock:
+            blocked = _admission_error(
+                request, "stress_wave", available=request.app.state.stress_wave_runner.is_available(),
             )
-        try:
-            snapshot = request.app.state.stress_wave_runner.start()
-        except RuntimeError as exc:
-            return _error(request, 503, "stress_wave_unavailable", str(exc))
+            if blocked is not None:
+                return blocked
+            try:
+                snapshot = request.app.state.stress_wave_runner.start()
+            except RuntimeError as exc:
+                return _error(request, 503, "stress_wave_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
         return snapshot
 
@@ -1120,8 +1053,6 @@ def create_app(
     )
     def trigger_checkpoint_recovery(request: Request) -> dict[str, Any] | JSONResponse:
         with request.app.state.exclusive_launch_lock:
-            if request.app.state.stress_wave_runner.snapshot()["running"]:
-                return _error(request, 409, "stress_in_progress", "Wait for the stress observation to finish before testing recovery.")
             blocked = _admission_error(
                 request,
                 "checkpoint_recovery",

@@ -84,6 +84,8 @@ models:
 
 # 3. Streaming & Replay Knobs
 streaming:
+  weight_short: 0.7
+  weight_long: 0.3
   trigger_interval: "10 seconds"
   watermark: "10 minutes"
   window_short: "30 minutes"
@@ -136,6 +138,10 @@ execution:
 
 # 7. Demo / Control Room (truthful shared-cluster contract)
 dashboard:
+  startup:
+    warmup_events: 120
+    timeout_seconds: 90
+    poll_interval_seconds: 1
   recovery:
     probe_events: 20
     buffered_events: 500
@@ -171,7 +177,10 @@ dashboard:
     actions:
       stream_trigger:
         label: "Kafka scenario trigger (producer)"
-        class: "read_only"
+        class: "stream_mutation"
+      stress_wave:
+        label: "Streaming stress observation"
+        class: "stream_mutation"
       benchmark_engines:
         label: "Engine comparison rerun (Spark + Pandas)"
         class: "cluster_exclusive"

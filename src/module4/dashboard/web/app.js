@@ -333,16 +333,19 @@
         }
       }
       const hist = evalDoc?.history_subgroups || {};
-      const reordUnified = hist.reordered?.unified_ranker?.["10"]?.recall_at_k ?? hist.reordered?.als?.["10"]?.recall_at_k;
-      const newUnified = hist.new_to_user?.unified_ranker?.["10"]?.recall_at_k ?? hist.new_to_user?.als?.["10"]?.recall_at_k;
+      const historyModel = metricsMap.unified_ranker ? "unified_ranker" : "als";
+      const historyLabel = historyModel === "unified_ranker" ? "Unified ranker" : "ALS";
+      const reordUnified = hist.reordered?.[historyModel]?.["10"]?.recall_at_k;
+      const newUnified = hist.new_to_user?.[historyModel]?.["10"]?.recall_at_k;
       const histNote = reordUnified != null || newUnified != null
-        ? `<p class="muted small-note" style="margin:0.45rem 0 0"><strong>Recall@10 by History:</strong> Repeat = <strong>${reordUnified != null ? Number(reordUnified).toFixed(4) : "—"}</strong> | Novel = <strong>${newUnified != null ? Number(newUnified).toFixed(4) : "—"}</strong></p>`
+        ? `<p class="muted small-note" style="margin:0.45rem 0 0"><strong>${historyLabel} recall@10 by purchase history:</strong> Repeat = <strong>${reordUnified != null ? Number(reordUnified).toFixed(4) : "—"}</strong> | New to user = <strong>${newUnified != null ? Number(newUnified).toFixed(4) : "—"}</strong></p>`
         : "";
       const ablationArms = arts.live_module4_performance?.hybrid_evaluation?.ablation_sweep || [];
       const ablationBlock = ablationArms.length
-        ? `<h4 class="subhead" style="margin:0.75rem 0 0.35rem;font-size:0.86rem">5-Arm Hybrid Weight Sensitivity (Relevance vs. Catalog Diversity)</h4>
+        ? `<h4 class="subhead" style="margin:0.75rem 0 0.35rem;font-size:0.86rem">Hybrid weight sensitivity</h4>
+           <p class="small-note muted">Offline comparison using a prior-frequency demand proxy. This measures weight sensitivity, not live streaming freshness.</p>
            <table>
-             <thead><tr><th>Arm</th><th>Weights (&alpha;/&beta;/&gamma;)</th><th>NDCG@10</th><th>Recall@20</th><th>Cov.</th><th>Gini</th></tr></thead>
+             <thead><tr><th>Arm</th><th>Weights (&alpha;/&beta;/&gamma;)</th><th>NDCG@10</th><th>Recall@20</th><th>Coverage@20</th><th>Gini@20</th></tr></thead>
              <tbody>${ablationArms.map((a) => {
                const m10 = a.metrics?.["10"] || {};
                const m20 = a.metrics?.["20"] || {};
@@ -633,9 +636,10 @@
     const lagDone = data.phase === "completed" && data.current_kafka_lag === 0;
     box.innerHTML = `
       <div class="replay-head">
-        <span><strong>Sustained Stress Wave</strong> · ${esc(String(data.phase).toUpperCase())} (${Number(data.elapsed_seconds || 0).toFixed(1)}s)</span>
-        <span>${fmtNum(data.events_sent)} Kafka records acknowledged @ <strong>${fmtNum(data.emit_rate_ev_s, 0)} ev/s</strong></span>
+        <span><strong>Overload and catch-up</strong> · ${esc(String(data.phase).toUpperCase())} (${Number(data.elapsed_seconds || 0).toFixed(1)}s)</span>
+        <span>${fmtNum(data.events_sent)} Kafka records acknowledged @ <strong>${fmtNum(data.emit_rate_ev_s, 0)} records/s</strong></span>
       </div>
+      <p class="small-note muted">${fmtNum(data.base_events_sent)} base records + ${fmtNum(data.duplicate_events_sent)} duplicate copies; ${fmtNum(data.poison_events_sent)} malformed records. Planned rate: ${fmtNum(data.requested_rate_ev_s)} base records/s.</p>
       <div class="replay-bar"><div class="replay-fill spark" style="width:${Number(data.progress_pct || 0)}%"></div></div>
       <div class="verdict-grid">
         <div class="verdict-card ${lagDone ? "ok" : ""}"><span>Wave offset backlog</span><strong>Peak ${fmtNum(data.peak_kafka_lag)} &rarr; ${fmtNum(data.current_kafka_lag)}</strong></div>
@@ -1150,15 +1154,15 @@
     if ($('ops-mode-pill')) $('ops-mode-pill').textContent = `Exclusive owner: ${activeLabel}`;
     const rows = Object.values(cp.actions || {}).map((a) => {
       const stateCls = a.state === 'ready' ? 'pill-ok' : (a.state === 'blocked' ? 'pill-bad' : 'pill-muted');
-      const why = a.reason || (a.class === 'read_only' ? 'Parallel-safe (no Spark cluster cores consumed).' : 'Can run when no other exclusive action owns the shared cluster.');
-      return `<tr><td>${esc(a.label)}</td><td><code>${esc(a.class)}</code></td><td><span class="pill ${stateCls}">${esc(a.state)}</span></td><td class="muted">${esc(why)}</td></tr>`;
+      const why = a.reason || (a.class === 'stream_mutation' ? 'Changes stream inputs; serialized with other experiments.' : 'Can run when no other experiment owns the shared cluster.');
+      return `<tr><td>${esc(a.label)}</td><td>${a.class === "stream_mutation" ? "Stream inputs" : "Spark resources"}</td><td><span class="pill ${stateCls}">${esc(a.state)}</span></td><td class="muted">${esc(why)}</td></tr>`;
     }).join('');
     const sp = cl?.spark || {};
     const workers = (sp.workers || []).map((w) => `<li><code>${esc(w.host || w.id || '?')}</code> — ${fmtNum(w.cores_used || 0)}/${fmtNum(w.cores || 0)} cores used</li>`).join('');
     const apps = (sp.active_apps || []).map((a) => `${esc(a.name || a.id)} [${esc(a.state || '?')}, ${fmtNum(a.cores || 0)} cores]`).join('<br/>') || '<span class="muted">No active Spark apps reported.</span>';
     if ($('control-plane-box')) $('control-plane-box').innerHTML = `
       <div class="ops-summary">
-        <span><strong>Cluster:</strong> ${fmtNum(budget.total_cluster_cores || 4)} cores (${fmtNum(budget.streaming_reserved_cores || 2)} streaming / ${fmtNum(budget.adhoc_job_cores || 2)} ad-hoc)</span>
+        <span><strong>Cluster:</strong> ${fmtNum(budget.total_cluster_cores)} cores (${fmtNum(budget.streaming_reserved_cores)} streaming / ${fmtNum(budget.adhoc_job_cores)} ad-hoc)</span>
         <span><strong>Workers:</strong> ${fmtNum(sp.alive_workers || 0)} alive | ${fmtNum(sp.cores_used || 0)}/${fmtNum(sp.cores_total || 0)} cores used</span>
         <span><strong>Exclusive owner:</strong> ${esc(activeLabel)}</span>
       </div>

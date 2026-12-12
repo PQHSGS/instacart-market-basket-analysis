@@ -1,72 +1,13 @@
-"""Dead-Letter Queue (DLQ) routing for malformed or schema-violating Kafka events."""
+"""Quarantine invalid records using the streaming parser and acknowledged Kafka writes."""
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime, timezone
 import json
 from typing import Any
 
-MAX_EPOCH_MS = 253_402_300_799_999
-
-
-def classify_event_payload(raw_bytes: bytes | str | None) -> tuple[bool, str, str]:
-    """Validate one raw Kafka payload against the Module 3 streaming schema.
-
-    Returns ``(is_valid, reason_or_ok, preview_text)``.
-    """
-    if raw_bytes is None:
-        return False, "empty_payload", ""
-    text = raw_bytes.decode("utf-8", errors="replace") if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes)
-    preview = text[:200]
-    try:
-        obj = json.loads(text)
-    except Exception:
-        return False, "invalid_json", preview
-    if not isinstance(obj, dict):
-        return False, "json_not_object", preview
-
-    for field in ("user_id", "order_id", "product_id", "add_to_cart_order", "aisle_id", "department_id"):
-        val = obj.get(field)
-        if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
-            return False, f"invalid_{field}", preview
-
-    reordered = obj.get("reordered")
-    if not (isinstance(reordered, bool) or (isinstance(reordered, int) and reordered in (0, 1))):
-        return False, "invalid_reordered", preview
-
-    dow = obj.get("order_dow")
-    if isinstance(dow, bool) or not isinstance(dow, int) or not (0 <= dow <= 6):
-        return False, "invalid_order_dow", preview
-
-    hour = obj.get("order_hour_of_day")
-    if isinstance(hour, bool) or not isinstance(hour, int) or not (0 <= hour <= 23):
-        return False, "invalid_order_hour_of_day", preview
-
-    if not isinstance(obj.get("event_id"), str) or not obj["event_id"].strip():
-        return False, "invalid_event_id", preview
-
-    raw_event_type = obj.get("event_type")
-    if raw_event_type is not None:
-        if not isinstance(raw_event_type, str) or raw_event_type.strip().lower() not in ("purchase", "cancel"):
-            return False, "invalid_event_type", preview
-
-    epoch_ms = obj.get("event_time_epoch_ms")
-    if isinstance(epoch_ms, bool) or not isinstance(epoch_ms, int) or not (1 <= epoch_ms <= MAX_EPOCH_MS):
-        return False, "invalid_event_time_epoch_ms", preview
-
-    iso = obj.get("event_time_iso")
-    if not isinstance(iso, str) or not iso.strip():
-        return False, "invalid_event_time_iso", preview
-    try:
-        datetime.fromisoformat(iso.strip().replace("Z", "+00:00"))
-    except ValueError:
-        return False, "invalid_event_time_iso", preview
-
-    ingest_ms = obj.get("ingestion_time_epoch_ms")
-    if isinstance(ingest_ms, bool) or not isinstance(ingest_ms, int) or ingest_ms <= 0:
-        return False, "invalid_ingestion_time_epoch_ms", preview
-
-    return True, "ok", preview
+from .config import Config
 
 
 def extract_kafka_offset_ranges(progress: dict[str, Any], topic: str) -> tuple[dict[str, int], dict[str, int]]:
@@ -86,79 +27,61 @@ def extract_kafka_offset_ranges(progress: dict[str, Any], topic: str) -> tuple[d
 
 
 def route_poison_to_dlq(
-    bootstrap_servers: str,
-    source_topic: str,
-    dlq_topic: str,
+    spark: Any,
+    config: Config,
     start_offsets: dict[str, int],
     end_offsets: dict[str, int],
     *,
     max_samples: int = 5,
 ) -> tuple[int, list[dict[str, Any]]]:
-    """Scan only [start, end) offsets of a poisoned batch and forward invalid rows to DLQ."""
-    from kafka import KafkaConsumer, KafkaProducer, TopicPartition
+    """Rescan a completed offset range through the authoritative native parser.
 
-    partitions_to_scan = [
-        (TopicPartition(source_topic, int(part)), int(start_offsets.get(part, 0)), int(end_off))
-        for part, end_off in end_offsets.items()
-        if int(end_off) > int(start_offsets.get(part, 0))
-    ]
-    if not partitions_to_scan:
+    Only invalid rows reach the driver, one partition at a time. Kafka replay
+    can redeliver quarantine entries; their source partition/offset is retained.
+    """
+    from kafka import KafkaProducer
+
+    from .parse import parse_json_records
+
+    if not any(int(end) > int(start_offsets.get(part, 0)) for part, end in end_offsets.items()):
         return 0, []
-
-    servers = [s.strip() for s in bootstrap_servers.split(",") if s.strip()]
-    consumer = KafkaConsumer(
-        bootstrap_servers=servers,
-        enable_auto_commit=False,
-        consumer_timeout_ms=5000,
+    raw = (
+        spark.read.format("kafka")
+        .option("kafka.bootstrap.servers", config.bootstrap_servers)
+        .option("subscribe", config.topic)
+        .option("startingOffsets", json.dumps({config.topic: start_offsets}))
+        .option("endingOffsets", json.dumps({config.topic: end_offsets}))
+        .option("failOnDataLoss", str(config.fail_on_data_loss).lower())
+        .load()
+        .selectExpr("CAST(value AS STRING) AS json_str", "partition", "offset")
     )
-    poison_records: list[dict[str, Any]] = []
-    try:
-        for tp, start_off, end_off in partitions_to_scan:
-            consumer.assign([tp])
-            consumer.seek(tp, start_off)
-            for msg in consumer:
-                if msg.offset >= end_off:
-                    break
-                valid, reason, preview = classify_event_payload(msg.value)
-                if not valid:
-                    poison_records.append(
-                        {
-                            "topic": source_topic,
-                            "partition": int(msg.partition),
-                            "offset": int(msg.offset),
-                            "reason": reason,
-                            "payload": preview,
-                            "quarantined_at_utc": datetime.now(timezone.utc).isoformat(),
-                        }
-                    )
-                if msg.offset + 1 >= end_off:
-                    break
-    finally:
-        consumer.close()
-
-    if not poison_records:
-        return 0, []
-
+    invalid = parse_json_records(raw).where("NOT is_valid").select(
+        "partition", "offset", "invalid_reason", "raw_payload",
+    )
     producer = KafkaProducer(
-        bootstrap_servers=servers,
+        bootstrap_servers=[s.strip() for s in config.bootstrap_servers.split(",") if s.strip()],
         value_serializer=lambda item: json.dumps(item).encode("utf-8"),
         request_timeout_ms=5000,
     )
+    samples: deque[dict[str, Any]] = deque(maxlen=max_samples)
+    pending = []
     try:
-        for rec in poison_records:
-            producer.send(dlq_topic, value=rec)
-        producer.flush(timeout=5)
+        for row in invalid.toLocalIterator():
+            record = {
+                "topic": config.topic,
+                "partition": int(row.partition),
+                "offset": int(row.offset),
+                "reason": row.invalid_reason,
+                "payload": row.raw_payload or "",
+                "quarantined_at_utc": datetime.now(timezone.utc).isoformat(),
+            }
+            pending.append(producer.send(config.dlq_topic, value=record))
+            samples.append({
+                "topic": config.dlq_topic, "partition": record["partition"], "offset": record["offset"],
+                "reason": record["reason"], "payload": record["payload"][:120],
+            })
+        for future in pending:
+            future.get(timeout=5)
     finally:
         producer.close()
-
-    samples = [
-        {
-            "topic": dlq_topic,
-            "partition": rec["partition"],
-            "offset": rec["offset"],
-            "reason": rec["reason"],
-            "payload": rec["payload"][:120],
-        }
-        for rec in poison_records[-max_samples:]
-    ]
-    return len(poison_records), samples
+    return len(pending), list(samples)

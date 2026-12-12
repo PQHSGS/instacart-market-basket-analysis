@@ -219,6 +219,8 @@ class Config:
         for key in ("spark_total_cores", "spark_executor_cores"):
             if key in section:
                 yaml_values[key] = int(section[key])
+        for key in ("weight_short", "weight_long"):
+            yaml_values[key] = section[key]
         if "mongo_top_k" in section:
             yaml_values["mongo_top_k_per_window"] = int(section["mongo_top_k"])
         if "full_max_offsets_per_trigger" in section and section["full_max_offsets_per_trigger"] is not None:

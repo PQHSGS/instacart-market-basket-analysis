@@ -33,6 +33,8 @@ def create_topic(bootstrap_servers: str, topic: str, partitions: int, reset: boo
             deadline = time.monotonic() + 20
             while topic in set(admin.list_topics()) and time.monotonic() < deadline:
                 time.sleep(0.25)
+            if topic in set(admin.list_topics()):
+                raise RuntimeError(f"Kafka topic deletion did not complete: {topic}")
         try:
             admin.create_topics(
                 [NewTopic(name=topic, num_partitions=partitions, replication_factor=1)],
@@ -61,6 +63,24 @@ def create_topic(bootstrap_servers: str, topic: str, partitions: int, reset: boo
             f"Topic {topic} has {metadata['partitions']} partitions; expected {partitions}"
         )
     return metadata
+
+
+def kafka_offset_bounds(bootstrap_servers: str, topic: str) -> tuple[dict[str, int], dict[str, int]]:
+    """Capture complete broker bounds, including currently empty partitions."""
+    from kafka import KafkaConsumer, TopicPartition
+
+    consumer = KafkaConsumer(bootstrap_servers=bootstrap_servers, request_timeout_ms=10000)
+    try:
+        partitions = consumer.partitions_for_topic(topic)
+        if not partitions:
+            raise ValueError(f"Kafka topic has no observable partitions: {topic}")
+        tps = [TopicPartition(topic, part) for part in sorted(partitions)]
+        begin = consumer.beginning_offsets(tps)
+        end = consumer.end_offsets(tps)
+        return ({str(tp.partition): int(begin[tp]) for tp in tps},
+                {str(tp.partition): int(end[tp]) for tp in tps})
+    finally:
+        consumer.close()
 
 
 def topic_metadata(bootstrap_servers: str, topic: str) -> dict:

@@ -48,12 +48,20 @@ def _ranking_metrics_many(recommendations, truth, ks, catalog_size=None) -> dict
         )
     if recommendations.where(invalid_recommendation).limit(1).count():
         raise ValueError("recommendations contain invalid IDs, ranks or scores")
+    if (
+        recommendations.groupBy("user_id")
+        .agg(F.min("als_rank").alias("first"), F.max("als_rank").alias("last"), F.count("*").alias("n"))
+        .where((F.col("first") != 1) | (F.col("last") != F.col("n")))
+        .limit(1).count()
+    ):
+        raise ValueError("recommendation ranks must be contiguous from 1 for each user")
 
     truth = truth.select("user_id", F.col("ground_truth").cast("array<int>").alias("ground_truth"))
     if truth.groupBy("user_id").count().where("count > 1").limit(1).count():
         raise ValueError("truth contains duplicate users")
     if truth.where(
         F.col("user_id").isNull()
+        | (F.col("user_id") <= 0)
         | F.col("ground_truth").isNull()
         | (F.size("ground_truth") != F.size(F.array_distinct("ground_truth")))
         | F.exists("ground_truth", lambda value: value.isNull() | (value <= 0))

@@ -42,6 +42,7 @@ def main(argv=None):
             "benchmark-partitions",
             "iceberg-sync",
             "iceberg-compact",
+            "iceberg-reset",
             "all",
         ],
     )
@@ -203,11 +204,11 @@ def main(argv=None):
     exit_code = 0
     try:
         # Validate external dependencies only for subcommands that need them
-        if args.command != "iceberg-compact":
+        if args.command not in ("iceberg-compact", "iceberg-reset"):
             report["kafka_validation"] = validate_kafka(config)
             if not report["kafka_validation"].get("ok"):
                 raise RuntimeError(f"Kafka validation failed: {report['kafka_validation'].get('error')}")
-        if args.command not in ("iceberg-sync", "iceberg-compact"):
+        if args.command not in ("iceberg-sync", "iceberg-compact", "iceberg-reset"):
             report["mongo_validation"] = validate_mongo(config)
             if not report["mongo_validation"].get("ok"):
                 raise RuntimeError(f"Mongo validation failed: {report['mongo_validation'].get('error')}")
@@ -216,7 +217,7 @@ def main(argv=None):
         if args.command != "validate":
             from .stream import run_stream
             from .benchmark import benchmark_throughput, benchmark_kafka_partitions
-            from .lakehouse_sink import compact_live_events, sync_kafka_to_iceberg
+            from .lakehouse_sink import compact_live_events, reset_live_events, sync_kafka_to_iceberg
 
             spark = session(config, output / "eventlog")
             report["environment"].update(
@@ -228,6 +229,10 @@ def main(argv=None):
         if args.command == "iceberg-sync":
             report["iceberg_sync"] = sync_kafka_to_iceberg(spark, config)
             print("[iceberg_sync] complete", flush=True)
+
+        if args.command == "iceberg-reset":
+            report["iceberg_reset"] = reset_live_events(spark)
+            print("[iceberg_reset] complete", flush=True)
 
         if args.command == "iceberg-compact":
             report["iceberg_compact"] = compact_live_events(spark)

@@ -8,33 +8,7 @@ import json
 import pytest
 
 from src.module3.config import Config as StreamConfig
-from src.module3.dlq import classify_event_payload
 from src.module4.hybrid.config import load_ablation_weights
-
-
-def test_classify_event_payload_validates_event_type_domain():
-    base = {
-        "event_id": "evt-1",
-        "order_id": 100,
-        "user_id": 10,
-        "product_id": 20,
-        "add_to_cart_order": 1,
-        "reordered": True,
-        "aisle_id": 24,
-        "department_id": 4,
-        "order_dow": 2,
-        "order_hour_of_day": 14,
-        "event_time_epoch_ms": 1_700_000_000_000,
-        "event_time_iso": "2023-11-14T22:13:20",
-        "ingestion_time_epoch_ms": 1_700_000_000_500,
-    }
-    assert classify_event_payload(json.dumps(base))[0] is True
-    assert classify_event_payload(json.dumps({**base, "event_type": "purchase"}))[0] is True
-    assert classify_event_payload(json.dumps({**base, "event_type": "CANCEL"}))[0] is True
-
-    bad_ok, bad_reason, _ = classify_event_payload(json.dumps({**base, "event_type": "invalid_action"}))
-    assert bad_ok is False
-    assert bad_reason == "invalid_event_type"
 
 
 def test_load_ablation_weights_loads_five_valid_arms():
@@ -87,6 +61,17 @@ def test_signed_cancellations_floor_counts_and_preserve_distinct_event_ids(tmp_p
             (json.dumps({**base, "event_id": "e-bad", "event_type": "invalid_action"}),),
         ]
         raw = spark.createDataFrame(payloads, "json_str string")
+        cases = [
+            ("valid", json.dumps({**base, "event_id": "valid", "event_type": "purchase"})),
+            ("invalid_action", json.dumps({**base, "event_id": "bad-action", "event_type": "refund"})),
+            ("integer_boolean", json.dumps({**base, "event_id": "bad-bool", "reordered": 1})),
+            ("int_overflow", json.dumps({**base, "event_id": "bad-int", "aisle_id": 2**40})),
+            ("long_overflow", json.dumps({**base, "event_id": "bad-long", "user_id": 2**70})),
+        ]
+        validated = parse_json_records(spark.createDataFrame(cases, "case_name string, json_str string"))
+        assert {row.case_name: row.is_valid for row in validated.select("case_name", "is_valid").collect()} == {
+            name: name == "valid" for name, _ in cases
+        }
         parsed = parse_json_records(raw).cache()
         try:
             invalid = parsed.where(~F.col("is_valid")).collect()
@@ -119,7 +104,7 @@ def test_signed_cancellations_floor_counts_and_preserve_distinct_event_ids(tmp_p
 def test_iceberg_live_events_acid_merge_and_compaction(tmp_path):
     pytest.importorskip("pyspark")
     from src.common.spark import build_session, iceberg_table_name, read_iceberg_snapshots
-    from src.module3.lakehouse_sink import compact_live_events, ensure_live_events_table
+    from src.module3.lakehouse_sink import compact_live_events, ensure_live_events_table, merge_live_events
 
     cfg = StreamConfig(root=tmp_path.as_uri(), master="local[1]", shuffle_partitions=2)
     spark = build_session(cfg, app_name="test-iceberg-live-events")
@@ -136,22 +121,24 @@ def test_iceberg_live_events_acid_merge_and_compaction(tmp_path):
             )
         assert spark.table(fqn).count() == 3
 
-        # S2: ACID MERGE INTO deletes cancelled order_id=102.
-        spark.createDataFrame([(102, 50)], "order_id long, product_id long").createOrReplaceTempView("tmp_cancel")
-        spark.sql(
-            f"""
-            MERGE INTO {fqn} t
-            USING tmp_cancel c
-            ON t.order_id = c.order_id AND t.product_id = c.product_id
-            WHEN MATCHED THEN DELETE
-            """
-        )
-        assert [r.order_id for r in spark.table(fqn).orderBy("order_id").collect()] == [101, 103]
+        schema = spark.table(fqn).schema
+        purchases = [row.asDict() for row in spark.table(fqn).orderBy("order_id").collect()]
+        cancel = {**purchases[1], "event_id": "cancel-102", "event_type": "cancel"}
+        early_cancel = {**cancel, "event_id": "cancel-104", "order_id": 104}
+        merge_live_events(spark, fqn, spark.createDataFrame([purchases[1], cancel, early_cancel], schema))
+        # A cancellation arriving before its purchase must remain terminal.
+        late_purchase = {**early_cancel, "event_id": "late-104", "event_type": "purchase"}
+        merge_live_events(spark, fqn, spark.createDataFrame([late_purchase, *purchases], schema))
+        merge_live_events(spark, fqn, spark.createDataFrame([cancel, early_cancel], schema))
+        assert spark.table(fqn).count() == 4
+        active = spark.table(fqn).where("event_type = 'purchase'").orderBy("order_id")
+        assert [row.order_id for row in active.collect()] == [101, 103]
+        assert spark.table(fqn).where("event_type = 'cancel'").count() == 2
 
         # S3: rewrite_data_files + expire_snapshots reduces data file count cleanly.
         report = compact_live_events(spark, min_input_files=2, retain_last=2, table_fqn=fqn)
-        assert report["before_records"] == 2
-        assert report["after_records"] == 2
+        assert report["before_records"] == 4
+        assert report["after_records"] == 4
         assert report["after_data_files"] <= report["before_data_files"]
         assert report["snapshots_after"] <= 2
         assert len(read_iceberg_snapshots(spark, fqn, limit=10)) <= 2

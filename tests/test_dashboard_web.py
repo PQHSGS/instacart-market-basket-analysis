@@ -54,6 +54,7 @@ def console():
             elif path.endswith("/stress"):
                 data = {"available": True, "running": False, "phase": "timed_out", "elapsed_seconds": 50,
                         "events_sent": 12240, "target_events": 12000, "requested_rate_ev_s": 2000,
+                        "base_events_sent": 12000, "duplicate_events_sent": 240, "poison_events_sent": 60,
                         "emit_rate_ev_s": 1900, "progress_pct": 70, "peak_kafka_lag": 9000, "current_kafka_lag": 200,
                         "rocksdb_peak_rows": 4000, "rocksdb_evicted_rows": 0, "batches_observed": 3, "logs": []}
             elif path.endswith("/trigger"):

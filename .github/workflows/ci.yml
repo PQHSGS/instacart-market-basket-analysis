@@ -33,6 +33,14 @@ jobs:
             --ignore=tests/test_dashboard_batch_api_mongo.py
       - name: Run D1A/D1B API and isolated MongoDB tests
         run: python3 scripts/dashboard/api_validation.py --mode all
+      - name: Kafka and Iceberg boundary regressions
+        run: |
+          set -euo pipefail
+          trap 'docker compose down -v' EXIT
+          docker compose up -d --wait kafka
+          docker compose run --rm --no-deps --entrypoint python3 \
+            -e MODULE3_KAFKA_TEST_BOOTSTRAP=kafka:29092 spark-master \
+            -m pytest -q -p no:cacheprovider tests/test_streaming_kafka_boundaries.py
 
   module4d-demo-browser:
     needs: fixtures

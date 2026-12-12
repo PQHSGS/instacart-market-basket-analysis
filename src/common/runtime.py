@@ -185,11 +185,16 @@ def validate_run_id(run_id: str, label: str = "run_id") -> str:
 
 
 def save_json(path: Path, value) -> None:
-    """Write a JSON report, creating the parent directory when needed."""
+    """Publish a complete JSON report atomically to concurrent readers."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(value, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8"
-    )
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as stream:
+            json.dump(value, stream, indent=2, sort_keys=True, default=str)
+            stream.write("\n")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def save_redacted_json(path: Path, value) -> None:

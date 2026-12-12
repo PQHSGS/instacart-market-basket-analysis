@@ -64,6 +64,8 @@ def test_modules_load_single_source_of_truth_from_pipeline_yaml():
     assert iceberg_yaml["catalog"] == ICEBERG_CATALOG
     assert iceberg_yaml["namespace"] == ICEBERG_NAMESPACE
     assert m3.dlq_topic == str(streaming_yaml["dlq_topic"])
+    assert m3.weight_short == streaming_yaml["weight_short"]
+    assert m3.weight_long == streaming_yaml["weight_long"]
 
 
 def test_ranker_config_matches_pipeline_yaml():

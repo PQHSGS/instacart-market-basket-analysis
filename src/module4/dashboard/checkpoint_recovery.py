@@ -11,6 +11,8 @@ import time
 from typing import Any
 import uuid
 
+from src.module3.kafka_utils import kafka_offset_bounds
+
 from ...common.runtime import REPOSITORY_ROOT, config_section, finite_number, positive_int, read_yaml_mapping
 from .cluster_http import docker_api_request
 
@@ -92,7 +94,7 @@ class CheckpointRecoveryRunner:
             threading.Thread(target=self._run_drill, args=(str(info["Id"]), before), daemon=True).start()
             return self._snapshot_locked()
 
-    def _probe_events(self) -> list[dict[str, Any]]:
+    def _probe_events(self, metrics: dict[str, Any]) -> list[dict[str, Any]]:
         product = self._database["product_graph_metrics"].find_one(
             {"aisle_id": {"$gt": 0}, "department_id": {"$gt": 0}},
             projection={"_id": 0, "product_id": 1, "aisle_id": 1, "department_id": 1}, max_time_ms=2_000,
@@ -100,10 +102,16 @@ class CheckpointRecoveryRunner:
         if not product:
             raise RuntimeError("Published product metadata is required for the recovery probe")
         now = datetime.now(timezone.utc)
+        raw_watermark = metrics.get("event_time_watermark")
+        if raw_watermark:
+            watermark = datetime.fromisoformat(raw_watermark.replace("Z", "+00:00"))
+            if watermark >= now:
+                raise RuntimeError("The active watermark is ahead of the probe clock; start a fresh live session before recovery")
         tag = uuid.uuid4().hex
+        order_base = (int(tag[:10], 16) + 1) * 1_000_000
         return [{
             "event_id": f"recovery-{tag}-{idx}", "event_type": "purchase",
-            "order_id": 9_300_000 + idx, "user_id": 1, "product_id": int(product["product_id"]),
+            "order_id": order_base + idx, "user_id": 1, "product_id": int(product["product_id"]),
             "aisle_id": int(product["aisle_id"]), "department_id": int(product["department_id"]),
             "add_to_cart_order": 1, "reordered": False, "order_dow": now.weekday(), "order_hour_of_day": now.hour,
             "event_time_epoch_ms": int(now.timestamp() * 1000), "event_time_iso": now.strftime("%Y-%m-%dT%H:%M:%S.%f"),
@@ -142,7 +150,9 @@ class CheckpointRecoveryRunner:
         stopped = False
         try:
             self._log("Seed unique event IDs and wait for their completed batch.", phase="seeding", progress=10)
-            probe = self._probe_events()
+            _, initial_fences = kafka_offset_bounds(self._kafka_bootstrap, self._kafka_topic)
+            ready = self._wait_for_offsets(initial_fences, before["query_id"])
+            probe = self._probe_events(ready)
             seeded = self._wait_for_offsets(self._send(probe), before["query_id"])
             if int(seeded.get("state_rows_total", 0)) <= 0:
                 raise RuntimeError("No populated state was observed before the restart")
@@ -156,7 +166,9 @@ class CheckpointRecoveryRunner:
             stopped_metrics = self._read_metrics_doc()
             self._log("Replay seeded IDs and queue new events while the stream is offline.", phase="buffering", progress=45)
             tag = uuid.uuid4().hex
-            new_events = [{**probe[idx % len(probe)], "event_id": f"buffer-{tag}-{idx}"}
+            order_base = (int(tag[:10], 16) + 1) * 1_000_000
+            new_events = [{**probe[idx % len(probe)], "event_id": f"buffer-{tag}-{idx}",
+                           "order_id": order_base + idx}
                           for idx in range(self._settings["buffered_events"])]
             fences = self._send(probe + new_events)
             with self._lock:
@@ -172,14 +184,14 @@ class CheckpointRecoveryRunner:
             after = self._wait_for_offsets(fences, before["query_id"])
             # Session counters reset on restart; this is the new process's dedup count.
             suppressed = int(after.get("session_totals", {}).get("dedup_dropped_rows", 0))
-            state_restored = suppressed >= len(probe) and after["batch_id"] > stopped_metrics["batch_id"]
+            state_restored = suppressed == len(probe) and after["batch_id"] > stopped_metrics["batch_id"]
             with self._lock:
                 self._state["evidence"].update(
                     query_id_after=after["query_id"], batch_id_after=after["batch_id"],
                     consumed_offsets=after["kafka_end_offsets"][self._kafka_topic], checkpoint_resumed=True,
                     duplicates_suppressed=suppressed, state_restored=state_restored,
                     state_rows_before=seeded["state_rows_total"], state_rows_after=after.get("state_rows_total"),
-                    scope="Same query identity, acknowledged offsets and aggregate duplicate suppression; finalized product output is not audited.",
+                    scope="Fenced input, same query identity and exact expected aggregate replay count; finalized product output is not audited.",
                 )
             if not state_restored:
                 raise RuntimeError("Offsets drained, but retained deduplication state was not verified; inspect watermark expiry and stream metrics")

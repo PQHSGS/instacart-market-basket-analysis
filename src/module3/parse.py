@@ -36,9 +36,10 @@ KAFKA_EVENT_SCHEMA = StructType(
 def parse_json_records(json_df: DataFrame) -> DataFrame:
     """Parse every payload and label invalid rows with explicit reasons."""
     parsed = json_df.select(
+        *[F.col(name) for name in json_df.columns if name != "json_str"],
         F.col("json_str").alias("raw_payload"),
         F.from_json(F.col("json_str"), KAFKA_EVENT_SCHEMA).alias("event"),
-    ).select("raw_payload", "event.*")
+    ).select(*[name for name in json_df.columns if name != "json_str"], "raw_payload", "event.*")
     bounded_epoch_ms = F.when(
         F.col("event_time_epoch_ms").between(1, 253_402_300_799_999),
         F.col("event_time_epoch_ms"),
