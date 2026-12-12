@@ -1,0 +1,503 @@
+{
+  "classification": "MEASURED DATA PROFILE / FULL CLEANED PRIOR / NOT A RUNTIME BENCHMARK",
+  "created_utc": "2026-12-12T09:09:55.556165+00:00",
+  "code_commit": "e771fd5678102716c6bf721fe0d06c5a58a30c08",
+  "analysis_script_sha256": "59bb2064331810fbc1cbb436eac22b8537b536a9bbe1ea426b13a280276de20d",
+  "inputs": {
+    "aisles.parquet": {
+      "rows": 134,
+      "bytes": 3527,
+      "sha256": "5de99ce9afd8fac77ce508c8c049eca5961ac2a4ead106adc926a2dd0ac9164b"
+    },
+    "departments.parquet": {
+      "rows": 21,
+      "bytes": 2032,
+      "sha256": "2f68f866fde20fdb8bfd35025d063a9b92beefad9978aefc01dd289a8b40bf54"
+    },
+    "order_products__prior.parquet": {
+      "rows": 32434489,
+      "bytes": 98554261,
+      "sha256": "ab3120762af5fa0959f7c641aee3350e6a20d351c3502a8fd26e520223bf32f6"
+    },
+    "order_products__train.parquet": {
+      "rows": 1384617,
+      "bytes": 4266038,
+      "sha256": "1f3f379f13b5c9cb8db3f9799516970c81d316294db01343cd8cb229032ebb14"
+    },
+    "orders.parquet": {
+      "rows": 3421083,
+      "bytes": 23820183,
+      "sha256": "79e50c5db4e1bbb0a0908358eff985c5eb941dbbad55b5c86f619ae76f327a34"
+    },
+    "products.parquet": {
+      "rows": 49688,
+      "bytes": 1085126,
+      "sha256": "46520f88de4965c6a087c165b4cfdaaee74fa7ef23dd5c45d819289a2a5f0d05"
+    }
+  },
+  "checks": {
+    "unique_order_product_keys": true,
+    "prior_order_and_fact_counts_reconciled": true
+  },
+  "prior_rows": 32434489,
+  "prior_baskets": 3214874,
+  "catalog_products": 49688,
+  "active_prior_products": 49677,
+  "reorder_count": 19126536,
+  "reorder_fraction": 0.5896974667922161,
+  "basket_size": {
+    "mean": 10.088883421247614,
+    "median": 8.0,
+    "p95": 25.0,
+    "p99": 35.0,
+    "max": 145
+  },
+  "prior_orders_per_user": {
+    "median": 9.0,
+    "mean": 15.590367054784224
+  },
+  "pair_occurrences_before_edge_aggregation": 238428378,
+  "product_concentration": [
+    {
+      "catalog_percent": 0,
+      "purchase_percent": 0.0
+    },
+    {
+      "catalog_percent": 1,
+      "purchase_percent": 42.79909574033986
+    },
+    {
+      "catalog_percent": 2,
+      "purchase_percent": 53.900223308589815
+    },
+    {
+      "catalog_percent": 3,
+      "purchase_percent": 60.86782190402321
+    },
+    {
+      "catalog_percent": 4,
+      "purchase_percent": 65.92218856908768
+    },
+    {
+      "catalog_percent": 5,
+      "purchase_percent": 69.85207937143699
+    },
+    {
+      "catalog_percent": 6,
+      "purchase_percent": 73.01867774146218
+    },
+    {
+      "catalog_percent": 7,
+      "purchase_percent": 75.64335297528504
+    },
+    {
+      "catalog_percent": 8,
+      "purchase_percent": 77.85115714324958
+    },
+    {
+      "catalog_percent": 9,
+      "purchase_percent": 79.76423183358924
+    },
+    {
+      "catalog_percent": 10,
+      "purchase_percent": 81.43701601095057
+    },
+    {
+      "catalog_percent": 11,
+      "purchase_percent": 82.91127386036511
+    },
+    {
+      "catalog_percent": 12,
+      "purchase_percent": 84.22186642126533
+    },
+    {
+      "catalog_percent": 13,
+      "purchase_percent": 85.38378390977579
+    },
+    {
+      "catalog_percent": 14,
+      "purchase_percent": 86.42767888219235
+    },
+    {
+      "catalog_percent": 15,
+      "purchase_percent": 87.37011087179452
+    },
+    {
+      "catalog_percent": 16,
+      "purchase_percent": 88.22590052212631
+    },
+    {
+      "catalog_percent": 17,
+      "purchase_percent": 89.00426641529639
+    },
+    {
+      "catalog_percent": 18,
+      "purchase_percent": 89.71999528033261
+    },
+    {
+      "catalog_percent": 19,
+      "purchase_percent": 90.37432653864225
+    },
+    {
+      "catalog_percent": 20,
+      "purchase_percent": 90.97555383098528
+    },
+    {
+      "catalog_percent": 21,
+      "purchase_percent": 91.5282587001756
+    },
+    {
+      "catalog_percent": 22,
+      "purchase_percent": 92.03754065618237
+    },
+    {
+      "catalog_percent": 23,
+      "purchase_percent": 92.51237779636362
+    },
+    {
+      "catalog_percent": 24,
+      "purchase_percent": 92.955264379223
+    },
+    {
+      "catalog_percent": 25,
+      "purchase_percent": 93.36693727470163
+    },
+    {
+      "catalog_percent": 26,
+      "purchase_percent": 93.75072010537919
+    },
+    {
+      "catalog_percent": 27,
+      "purchase_percent": 94.1100104891432
+    },
+    {
+      "catalog_percent": 28,
+      "purchase_percent": 94.44515065429272
+    },
+    {
+      "catalog_percent": 29,
+      "purchase_percent": 94.75826179965406
+    },
+    {
+      "catalog_percent": 30,
+      "purchase_percent": 95.05110748006544
+    },
+    {
+      "catalog_percent": 31,
+      "purchase_percent": 95.32583664259363
+    },
+    {
+      "catalog_percent": 32,
+      "purchase_percent": 95.58322623797156
+    },
+    {
+      "catalog_percent": 33,
+      "purchase_percent": 95.82387131180022
+    },
+    {
+      "catalog_percent": 34,
+      "purchase_percent": 96.04930726671846
+    },
+    {
+      "catalog_percent": 35,
+      "purchase_percent": 96.2625247464204
+    },
+    {
+      "catalog_percent": 36,
+      "purchase_percent": 96.46339734225504
+    },
+    {
+      "catalog_percent": 37,
+      "purchase_percent": 96.65313364425134
+    },
+    {
+      "catalog_percent": 38,
+      "purchase_percent": 96.83205738188137
+    },
+    {
+      "catalog_percent": 39,
+      "purchase_percent": 97.00141414282803
+    },
+    {
+      "catalog_percent": 40,
+      "purchase_percent": 97.16158931931994
+    },
+    {
+      "catalog_percent": 41,
+      "purchase_percent": 97.31299913496402
+    },
+    {
+      "catalog_percent": 42,
+      "purchase_percent": 97.45584091058133
+    },
+    {
+      "catalog_percent": 43,
+      "purchase_percent": 97.5910550032097
+    },
+    {
+      "catalog_percent": 44,
+      "purchase_percent": 97.71887573132415
+    },
+    {
+      "catalog_percent": 45,
+      "purchase_percent": 97.83974706677205
+    },
+    {
+      "catalog_percent": 46,
+      "purchase_percent": 97.95439046380537
+    },
+    {
+      "catalog_percent": 47,
+      "purchase_percent": 98.06333930526854
+    },
+    {
+      "catalog_percent": 48,
+      "purchase_percent": 98.16707764380071
+    },
+    {
+      "catalog_percent": 49,
+      "purchase_percent": 98.26567639157194
+    },
+    {
+      "catalog_percent": 50,
+      "purchase_percent": 98.35931437057633
+    },
+    {
+      "catalog_percent": 51,
+      "purchase_percent": 98.44822281615104
+    },
+    {
+      "catalog_percent": 52,
+      "purchase_percent": 98.5325959659793
+    },
+    {
+      "catalog_percent": 53,
+      "purchase_percent": 98.61302578252428
+    },
+    {
+      "catalog_percent": 54,
+      "purchase_percent": 98.68961400933432
+    },
+    {
+      "catalog_percent": 55,
+      "purchase_percent": 98.76273370608675
+    },
+    {
+      "catalog_percent": 56,
+      "purchase_percent": 98.83209814096347
+    },
+    {
+      "catalog_percent": 57,
+      "purchase_percent": 98.89807729050395
+    },
+    {
+      "catalog_percent": 58,
+      "purchase_percent": 98.96081606218615
+    },
+    {
+      "catalog_percent": 59,
+      "purchase_percent": 99.02041311642061
+    },
+    {
+      "catalog_percent": 60,
+      "purchase_percent": 99.07715210188759
+    },
+    {
+      "catalog_percent": 61,
+      "purchase_percent": 99.13105768368973
+    },
+    {
+      "catalog_percent": 62,
+      "purchase_percent": 99.18229635126978
+    },
+    {
+      "catalog_percent": 63,
+      "purchase_percent": 99.23108700741362
+    },
+    {
+      "catalog_percent": 64,
+      "purchase_percent": 99.27761464039098
+    },
+    {
+      "catalog_percent": 65,
+      "purchase_percent": 99.32176209096434
+    },
+    {
+      "catalog_percent": 66,
+      "purchase_percent": 99.36381917408966
+    },
+    {
+      "catalog_percent": 67,
+      "purchase_percent": 99.40394621293402
+    },
+    {
+      "catalog_percent": 68,
+      "purchase_percent": 99.44201371570861
+    },
+    {
+      "catalog_percent": 69,
+      "purchase_percent": 99.478209753821
+    },
+    {
+      "catalog_percent": 70,
+      "purchase_percent": 99.51270081671396
+    },
+    {
+      "catalog_percent": 71,
+      "purchase_percent": 99.54545915614703
+    },
+    {
+      "catalog_percent": 72,
+      "purchase_percent": 99.57658651566855
+    },
+    {
+      "catalog_percent": 73,
+      "purchase_percent": 99.60615072431078
+    },
+    {
+      "catalog_percent": 74,
+      "purchase_percent": 99.63413636638457
+    },
+    {
+      "catalog_percent": 75,
+      "purchase_percent": 99.66079934232971
+    },
+    {
+      "catalog_percent": 76,
+      "purchase_percent": 99.68606565683831
+    },
+    {
+      "catalog_percent": 77,
+      "purchase_percent": 99.71026828879592
+    },
+    {
+      "catalog_percent": 78,
+      "purchase_percent": 99.73325308131106
+    },
+    {
+      "catalog_percent": 79,
+      "purchase_percent": 99.75479188218442
+    },
+    {
+      "catalog_percent": 80,
+      "purchase_percent": 99.77538107660645
+    },
+    {
+      "catalog_percent": 81,
+      "purchase_percent": 99.79509157674721
+    },
+    {
+      "catalog_percent": 82,
+      "purchase_percent": 99.81347941075933
+    },
+    {
+      "catalog_percent": 83,
+      "purchase_percent": 99.8307973959448
+    },
+    {
+      "catalog_percent": 84,
+      "purchase_percent": 99.84744634022135
+    },
+    {
+      "catalog_percent": 85,
+      "purchase_percent": 99.86276953523146
+    },
+    {
+      "catalog_percent": 86,
+      "purchase_percent": 99.87741443991919
+    },
+    {
+      "catalog_percent": 87,
+      "purchase_percent": 99.89120531542828
+    },
+    {
+      "catalog_percent": 88,
+      "purchase_percent": 99.90391092642157
+    },
+    {
+      "catalog_percent": 89,
+      "purchase_percent": 99.91616948242964
+    },
+    {
+      "catalog_percent": 90,
+      "purchase_percent": 99.9273828547137
+    },
+    {
+      "catalog_percent": 91,
+      "purchase_percent": 99.93810909122077
+    },
+    {
+      "catalog_percent": 92,
+      "purchase_percent": 99.94798129854921
+    },
+    {
+      "catalog_percent": 93,
+      "purchase_percent": 99.95717521555527
+    },
+    {
+      "catalog_percent": 94,
+      "purchase_percent": 99.9657494218577
+    },
+    {
+      "catalog_percent": 95,
+      "purchase_percent": 99.97341101936276
+    },
+    {
+      "catalog_percent": 96,
+      "purchase_percent": 99.980816716428
+    },
+    {
+      "catalog_percent": 97,
+      "purchase_percent": 99.98694599443205
+    },
+    {
+      "catalog_percent": 98,
+      "purchase_percent": 99.99272379472357
+    },
+    {
+      "catalog_percent": 99,
+      "purchase_percent": 99.9973207532266
+    },
+    {
+      "catalog_percent": 100,
+      "purchase_percent": 100.0
+    }
+  ],
+  "basket_groups": [
+    {
+      "basket_size": "1-5",
+      "baskets": 1001179,
+      "item_rows": 3181789,
+      "pair_occurrences": 4423860
+    },
+    {
+      "basket_size": "6-10",
+      "baskets": 1000952,
+      "item_rows": 7847707,
+      "pair_occurrences": 27815965
+    },
+    {
+      "basket_size": "11-20",
+      "baskets": 909333,
+      "item_rows": 13189533,
+      "pair_occurrences": 92510530
+    },
+    {
+      "basket_size": "21-40",
+      "baskets": 289722,
+      "item_rows": 7565713,
+      "pair_occurrences": 98165996
+    },
+    {
+      "basket_size": "41+",
+      "baskets": 13688,
+      "item_rows": 649747,
+      "pair_occurrences": 15512027
+    }
+  ],
+  "limitations": [
+    "Descriptive prior-data profile, not recommendation accuracy or distributed runtime.",
+    "Pair occurrences are derived from validated distinct basket sizes, not distinct graph edges.",
+    "No future/train purchases enter these distributions."
+  ]
+}

@@ -1,0 +1,10 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=2.2cm] (u) at (0,0) {\textbf{User}\\206,209};
+\node[box,text width=2.2cm] (o) at (3.6,0) {\textbf{Orders}\\3.42 million};
+\node[box,text width=2.8cm] (f) at (7.5,0) {\textbf{Item facts}\\order + product\\33.82 million};
+\node[box,text width=2.3cm] (p) at (11.8,0) {\textbf{Product}\\49,688\\aisle / department};
+\draw[flow] (u)--node[above]{1 : many}(o);
+\draw[flow] (o)--node[above]{1 : many}(f);
+\draw[flow] (p)--node[above]{1 : many}(f);
+\node[font=\scriptsize,align=center,text width=13cm] at (6,-1.5) {Prior item facts: 32,434,489\hspace{1cm}Official train item facts: 1,384,617\\Counts from the retained historical full-data receipt.};
+\end{tikzpicture}

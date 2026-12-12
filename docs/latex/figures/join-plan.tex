@@ -1,0 +1,12 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[text=navy,font=\bfseries] at (0,1.6) {Merge strategy};
+\node[box,text width=3.2cm] (m1) at (0,0.6) {Narrow facts + dimensions};
+\node[box,text width=3.2cm] (m2) at (4.7,0.6) {Redistribute / sort keys};
+\node[box,text width=3.2cm] (m3) at (9.4,0.6) {Department aggregate};
+\draw[flow] (m1)--(m2);\draw[flow] (m2)--(m3);
+\node[text=teal,font=\bfseries] at (0,-0.7) {Broadcast strategy};
+\node[box,text width=3.2cm] (b1) at (0,-1.7) {Replicate small dimensions};
+\node[box,text width=3.2cm] (b2) at (4.7,-1.7) {Probe beside fact partitions};
+\node[box,text width=3.2cm] (b3) at (9.4,-1.7) {Same department aggregate};
+\draw[flow] (b1)--(b2);\draw[flow] (b2)--(b3);
+\end{tikzpicture}

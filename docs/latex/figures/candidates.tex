@@ -1,0 +1,13 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=2.2cm] (h) at (0,1.1) {History\\$\leq35$};
+\node[box,text width=2.2cm] (a) at (0,-1.1) {ALS\\$\leq20$};
+\node[box,text width=2.2cm] (g) at (3.3,1.1) {Graph\\$\leq15$};
+\node[box,text width=2.2cm] (p) at (3.3,-1.1) {Popularity\\$\leq20$};
+\node[box,text width=2.4cm] (u) at (7,0) {\textbf{Union + deduplicate}\\$\leq90$ per user};
+\node[box,text width=2.6cm] (r) at (11,0) {\textbf{Ten features}\\logistic ranker\\Top-K};
+\draw[flow] (h.east)--++(0.35,0)|-(u.west);
+\draw[flow] (a.east)--++(0.35,0)|-(u.west);
+\draw[flow] (g.east)--++(0.5,0)|-(u.west);
+\draw[flow] (p.east)--++(0.5,0)|-(u.west);
+\draw[flow] (u)--(r);
+\end{tikzpicture}
