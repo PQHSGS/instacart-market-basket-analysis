@@ -11,6 +11,7 @@ from ..common.runtime import REPOSITORY_ROOT, config_section, positive_int, read
 from ..common.spark import (
     iceberg_table_name,
     read_iceberg_snapshots,
+    stage_parquet,
 )
 from .config import Config
 from .kafka_utils import kafka_offset_bounds
@@ -85,7 +86,10 @@ def merge_live_events(spark: Any, target: str, events: Any) -> None:
     order = Window.partitionBy("order_id", "product_id").orderBy(
         (F.col("event_type") == "cancel").desc(), F.col("event_time_epoch_ms").desc(), F.col("event_id"),
     )
-    latest = events.withColumn("_row", F.row_number().over(order)).where("_row = 1").drop("_row")
+    latest = stage_parquet(
+        events.withColumn("_row", F.row_number().over(order)).where("_row = 1").drop("_row"),
+        "live_lines",
+    )
     view = f"_live_lines_{uuid.uuid4().hex[:8]}"
     latest.createOrReplaceTempView(view)
     try:
@@ -176,8 +180,13 @@ def sync_kafka_to_iceberg(
     if starting_offsets is None:
         start = incremental_start_offsets(prior_offsets, begin, broker_end, fail_on_data_loss=config.fail_on_data_loss)
         effective_starting_offsets = json.dumps({config.topic: start})
+    elif starting_offsets == "earliest":
+        start = begin
+        effective_starting_offsets = json.dumps({config.topic: start})
     else:
         start = {str(part): int(offset) for part, offset in json.loads(starting_offsets)[config.topic].items()}
+        if set(start) != set(broker_end):
+            raise ValueError("Explicit starting offsets must include every Kafka partition")
         effective_starting_offsets = starting_offsets
     final_offsets = broker_end if ending_offsets == "latest" else json.loads(ending_offsets)[config.topic]
     if set(final_offsets) != set(broker_end) or any(
