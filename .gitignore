@@ -23,3 +23,13 @@ derby.log
 
 # local review report
 /review123.md
+
+# Document build intermediates (final PDFs and editable figures remain visible)
+/tmp/pdfs/
+/output/pdf/*.aux
+/output/pdf/*.toc
+/output/pdf/*.out
+/output/pdf/*.nav
+/output/pdf/*.snm
+/output/pdf/*.vrb
+/output/pdf/*.synctex.gz

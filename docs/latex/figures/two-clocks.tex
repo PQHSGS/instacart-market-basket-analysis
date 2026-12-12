@@ -1,7 +1,7 @@
 \begin{tikzpicture}[node distance=0.8cm,>=Stealth,font=\small]
 \node[box,text width=3.3cm] (h) {\textbf{Historical behavior}\\frequency, recency,\\related products};
-\node[box,text width=2.4cm,right=1.1cm of h] (s) {\textbf{Top-K products}\\for one user};
-\node[box,text width=3.3cm,right=1.1cm of s] (t) {\textbf{Recent demand}\\event-time trends,\\finalized windows};
+\node[box,text width=2.4cm,right=1.8cm of h] (s) {\textbf{Top-K products}\\for one user};
+\node[box,text width=3.3cm,right=1.8cm of s] (t) {\textbf{Recent demand}\\event-time trends,\\finalized windows};
 \draw[flow] (h)--node[above,font=\scriptsize]{model cutoff $t$}(s);
 \draw[flow] (t)--node[above,font=\scriptsize]{window end $w$}(s);
 \end{tikzpicture}

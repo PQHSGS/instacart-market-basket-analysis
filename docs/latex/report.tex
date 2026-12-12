@@ -122,8 +122,8 @@
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{0.45em}
 \raggedbottom
-\let\originalsection\section
-\renewcommand{\section}{\clearpage\originalsection}
+\let\originaltableofcontents\tableofcontents
+\renewcommand{\tableofcontents}{\clearpage\originaltableofcontents\clearpage}
 \usepackage{bookmark}
 \IfFileExists{xurl.sty}{\usepackage{xurl}}{} % add URL line breaks if available
 \urlstyle{same}
@@ -181,12 +181,11 @@ and delays, and serve a coherent result. Model quality is a workload
 correctness criterion alongside data conservation, bounded computation,
 recovery and freshness.
 
-The companion \texttt{PresentationFlow.md} selects the major decisions
-and observable results for the audience. This report supplies the
-mathematical definitions, implementation reasoning and smaller
-optimizations that cannot fit on a slide. The demonstration tests a few
-clear propositions rather than touring every screen. English speaker
-notes in the presentation source connect the three.
+The companion presentation emphasizes the major decisions and observable
+results. This report supplies the mathematical definitions,
+implementation reasoning and smaller optimizations in a form that stands
+alone in print. The demonstration tests a few clear propositions through
+before/after evidence.
 
 \subsection{How to read the evidence}\label{how-to-read-the-evidence}
 
@@ -285,21 +284,21 @@ Approach
 Signal supplied
 \end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
 Main engineering consequence
-\end{minipage} \\
+\end{minipage} \\*
 \midrule\noalign{}
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
 Personal frequency/recency & Repeated purchases & Distributed grouped
-history and temporal windows \\
+history and temporal windows \\*
 Implicit ALS & Shared user-item structure & Iterative distributed
-computation, factor storage and candidate retrieval \\
+computation, factor storage and candidate retrieval \\*
 Co-purchase graph & Relationships among products & Basket pair
-expansion, edge aggregation and PageRank staging \\
+expansion, edge aggregation and PageRank staging \\*
 Logistic ranker & Combines candidate features & Leakage-safe training,
-feature consistency and model-pipeline persistence \\
+feature consistency and model-pipeline persistence \\*
 Streaming trends & Recent aggregate demand & Offsets, event-time
-windows, bounded state and versioned publication \\
+windows, bounded state and versioned publication \\*
 \end{longtable}
 }
 
@@ -329,17 +328,17 @@ must therefore state which order population it covers.
 {\def\LTcaptype{none} % do not increment counter
 \begin{longtable}[]{@{}lr@{}}
 \toprule\noalign{}
-Retained full-data quantity & Rows or entities \\
+Retained full-data quantity & Rows or entities \\*
 \midrule\noalign{}
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
-Orders & 3,421,083 \\
-Prior item facts & 32,434,489 \\
-Official train item facts & 1,384,617 \\
-Total labeled item interactions & 33,819,106 \\
-Users / products & 206,209 / 49,688 \\
-Aisles / departments & 134 / 21 \\
+Orders & 3,421,083 \\*
+Prior item facts & 32,434,489 \\*
+Official train item facts & 1,384,617 \\*
+Total labeled item interactions & 33,819,106 \\*
+Users / products & 206,209 / 49,688 \\*
+Aisles / departments & 134 / 21 \\*
 \end{longtable}
 }
 
@@ -668,6 +667,26 @@ claim a multi-node capacity test. A single-host Minikube deployment
 demonstrates portability and integration, while sharing the same host's
 CPU, memory and failure domain.
 
+\subsection{4.4 Operational and security
+controls}\label{operational-and-security-controls}
+
+The Kubernetes serving manifests disable automatic service-account token
+mounting, run the API as a non-root user and specify a read-only root
+filesystem. The network policy starts with default-deny ingress and
+egress, then allows named service paths and DNS. Effective isolation
+depends on a network plugin enforcing those policies; a YAML declaration
+alone is not runtime proof.
+
+MongoDB bootstrap separates a database-scoped reader from the
+publisher's read/write identity. API readiness verifies the
+authenticated identity, read-only role and required serving indexes.
+These are traced controls in \texttt{deploy/k8s/base/} and
+\texttt{scripts/k8s/api\_readiness.py}, not a claim that every
+development container has the same hardening. Source hashes, run
+identities and immutable versions contribute reproducibility and
+provenance. They do not establish encryption, regulatory compliance, a
+complete access audit or disaster recovery.
+
 \section{5. Batch efficiency from framework to
 SQL}\label{batch-efficiency-from-framework-to-sql}
 
@@ -791,8 +810,10 @@ unpersist.
 Native aggregations, windows and expressions keep work visible to
 Spark's optimizer and avoid unnecessary Python row serialization.
 Pivot/unpivot demonstrates a reshaping operation with a conservation
-check. The report does not claim a custom UDF or UDAF merely because the
-course lists one as a possible technique.
+check. The assignment explicitly lists custom functions. This report
+distinguishes composed business aggregates from a registered custom
+UDAF, and does not claim a row UDF or UDAF implementation without source
+evidence. Appendix D records that literal requirement boundary.
 
 Production resource choices and benchmark controls serve different
 purposes. More shuffle partitions can expose useful parallelism, but on
@@ -1115,30 +1136,30 @@ Claim
 Available basis
 \end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
 Interpretation
-\end{minipage} \\
+\end{minipage} \\*
 \midrule\noalign{}
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
 Current prior-data distributions & DATA profile with input hashes & Full
-cleaned prior scope; descriptive, not runtime \\
+cleaned prior scope; descriptive, not runtime \\*
 Full source-row conservation & HIST batch JSON & Full public-data
-transformation at its recorded revision \\
+transformation at its recorded revision \\*
 Join, pruning and reuse benefits & HIST batch JSON & Controlled query
-comparisons, not current end-to-end time \\
+comparisons, not current end-to-end time \\*
 Complete immutable serving versions & HIST C8B JSON & Controlled
-two-window publication demonstration \\
+two-window publication demonstration \\*
 Checkpoint continuity logic & CODE acceptance implementation &
-Query-level test scope; not a driver-pod crash benchmark \\
+Query-level test scope; not a driver-pod crash benchmark \\*
 Kubernetes fixture/acceptance completed & TEAM-REPORTED
 \texttt{cafe20261216} & Keep the completed status; recover the receipt
-before quoting detailed metrics \\
+before quoting detailed metrics \\*
 Current live control room & CODE and affected tests & Implemented
-behavior; live demonstration should capture its own observed result \\
+behavior; live demonstration should capture its own observed result \\*
 Current Spark/Pandas advantage & No retained current run inspected & No
-numeric speedup claim \\
+numeric speedup claim \\*
 Current model quality improvement & No matched current evaluation
-inspected & No accuracy-lift claim \\
+inspected & No accuracy-lift claim \\*
 \end{longtable}
 }
 
@@ -1150,8 +1171,8 @@ streaming resilience and serving freshness. The audience should know
 what would count as success before each action begins. A clean
 demonstration follows \textbf{baseline, controlled change, observation,
 interpretation}. The operator runbook is the root \texttt{README.md}
-Control Room section; the presenter guide below selects the evidence to
-narrate rather than replacing operational instructions.
+Control Room section; this chapter selects the evidence to narrate
+rather than replacing operational instructions.
 
 \subsection{9.1 Batch efficiency}\label{batch-efficiency}
 
@@ -1206,37 +1227,190 @@ demo connects these observations without overstating them.
 \section{10. Lessons and remaining
 boundaries}\label{lessons-and-remaining-boundaries}
 
-The most general lesson is that computation should be bounded where it
-expands: fact batches during synthesis, candidate unions before feature
-generation, graph stages after pair expansion, admitted offsets before
-streaming batches, and active generations before serving reads. Each
-bound protects a resource while also constraining semantics or
-throughput.
+The assignment asks each lesson to state its problem, approaches, final
+solution and takeaway. The cases below follow that structure. Historical
+comparisons establish actual experimental outcomes. Conceptual
+alternatives are labeled as such; no debugging chronology is invented.
 
-A second lesson is that faster execution requires an unchanged question.
-Projecting columns, broadcasting dimensions, exposing partition
-predicates and caching a reused intermediate can remove avoidable work.
-Their value depends on physical plans, actual reuse and resource scope.
-The result check belongs next to the performance chart.
+\subsection{10.1 Lesson: bound computation at the expansion
+boundary}\label{lesson-bound-computation-at-the-expansion-boundary}
 
-A third lesson is that recovery is layered. Kubernetes restores
-processes; checkpoints restore compatible query state; idempotent
-publication limits repeated visible effects. End-to-end claims require
-evidence across those layers, including crash boundaries at external
-commits. A successful fixture and a single-host deployment are useful
-engineering evidence, with a narrower scope than high availability or
-horizontal capacity scaling.
+\textbf{Problem description.} An item-level fact table is only the first
+cardinality. Full user-product feature construction would create 10.25
+billion pairs. The measured prior baskets imply 238.4 million raw
+graph-pair occurrences from 32.4 million item facts. Full fact expansion
+on the driver would also consume memory before distributed learning
+begins.
 
-The current limitations are concrete: synthetic absolute time; a bounded
-training cohort; graph pair-expansion skew; single-host resource
-contention; non-atomic multi-commit lakehouse updates; a
-single-partition incremental merge input; and historical measurements
-from earlier revisions. These do not make the system uninformative. They
-identify precisely where a larger deployment or a stronger guarantee
-would require further work.
+\textbf{Approaches tried or considered.} The implemented generator uses
+projected fact batches and bounded user expansion; the ranker uses a
+bounded candidate union; the graph stages selected wide relations. Fully
+materializing all facts and exhaustively building user-product features
+are cost-model alternatives, not retained before/after runtime
+experiments. A graph edge-weight threshold helps only after pair
+expansion.
+
+\textbf{Final solution.} Bound reads, writer handles, user batches and
+candidate sources independently. Deduplicate basket keys and
+canonicalize pairs. Repartition graph edges before iteration and
+materialize selected lineage boundaries through Parquet. The new
+full-data profile quantifies the need: baskets above twenty items
+account for 25.33\% of facts but 47.68\% of pair occurrences. The
+candidate feature ceiling is 90 per user; it does not bound every
+internal ALS operation.
+
+\textbf{Key takeaways.} Bound the stage where the work expands, rather
+than merely limiting the final output. State the remaining cost:
+candidate recall, heavy baskets, staging I/O and driver metadata. A
+Top-20 output alone says almost nothing about the cost of generating it.
+
+\subsection{10.2 Lesson: optimize a fixed question and account for setup
+costs}\label{lesson-optimize-a-fixed-question-and-account-for-setup-costs}
+
+\textbf{Problem description.} A faster query can be misleading if it
+reads fewer logical records, returns another aggregate or omits cache
+construction. On a small host, extra task and shuffle work can dominate
+useful computation.
+
+\textbf{Approaches tried or compared.} The retained historical
+experiment actually compares merge versus broadcast joins, equivalent
+date-expression versus partition predicates, and uncached execution
+versus cache construction and reuse. It controls physical strategy
+selection and validates outputs. The separate full scan is deliberately
+excluded from the selective-query ratio.
+
+\textbf{Final solution.} Project narrow inputs, replicate suitably small
+dimensions, expose partition layout in predicates and cache only an
+intermediate with real reuse. Verify physical operators and result
+equivalence. Historical medians show 17.582 s versus 2.304 s for the
+join and 1.6668 s versus 0.07491 s for equivalent filters. The cache
+cost model counts its 2.1756 s build-plus-first-result before 0.08809 s
+reuses. Production AQE remains a separate adaptive execution choice.
+
+\textbf{Key takeaways.} Pair every performance number with output
+semantics, physical work, resources and provenance. A build cost,
+replicated dimension or additional staging file belongs in the
+explanation. Historical controlled results establish a mechanism at
+their recorded scope, not the current whole-system speed.
+
+\subsection{10.3 Lesson: availability, continuity and visibility need
+separate
+checks}\label{lesson-availability-continuity-and-visibility-need-separate-checks}
+
+\textbf{Problem description.} A replacement pod can be healthy while
+streaming state is absent. A completed write can coexist with a
+partially visible serving generation. A broker acknowledgement can
+precede both window finalization and serving visibility.
+
+\textbf{Approaches tried or considered.} The current source separates
+Kubernetes pod reconciliation, Spark checkpoint recovery and immutable
+serving publication. The retained C8B demonstration exercised two
+finalized serving versions and repeated publication. The checkpoint
+acceptance code exercises a query restart boundary. Treating a
+worker-pod deletion as an end-to-end correctness proof is a conceptual
+shortcut, not an experiment this report claims to have validated.
+
+\textbf{Final solution.} Preserve compatible query state in checkpoints;
+inspect offsets and recovered counts; publish a complete identified
+bundle before advancing its active pointer; reject incompatible source
+pairs and conflicting demo actions. C8B retained twenty rows per serving
+version, preserved older rows and recognized a repeated version. The
+team separately reported completed Kubernetes fixture/acceptance
+integration. Original receipt availability and each test's failure scope
+remain explicit.
+
+\textbf{Key takeaways.} Identify what state each layer owns. Kubernetes
+restores processes, checkpoints restore compatible computation, and
+version identity protects serving reads and retries. Separate Iceberg
+merges and offset-property commits remain a crash boundary; neither a
+checkpoint nor a pod replacement makes that boundary globally atomic.
+
+\clearpage
+
+\subsection{10.4 Coverage of the eleven required lesson
+categories}\label{coverage-of-the-eleven-required-lesson-categories}
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Assignment category
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Project lesson / evidence
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Boundary stated in this report
+\end{minipage} \\*
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Data ingestion & Lesson 10.1; validation and bounded synthesis & One
+public source plus synthetic replay; no claim of heterogeneous
+enterprise ingestion \\*
+Spark processing & Lessons 10.1--10.2; joins, lineage, resources &
+Configured partitions need measured calibration \\*
+Stream processing & Lesson 10.3; event time, state and checkpoints &
+Finite lateness/dedup horizon and external-sink limits \\*
+Data storage & Chapters 4 and 7; Parquet, Iceberg and MongoDB roles &
+Per-table commits and small-file lifecycle \\*
+System integration & Lesson 10.3; readiness, source pairing and
+admission & No unverified circuit breaker or global transaction claim \\*
+Performance optimization & Lesson 10.2; retained equivalent-query
+comparisons & Historical environment and cache setup cost \\*
+Monitoring and debugging & Plans, rates, lag, state and source IDs & No
+claim of a full centralized alert/log platform \\*
+Scaling & Lesson 10.1; cardinality/resource planning & Single-host
+evidence; no multi-node capacity or autoscaling result \\*
+Data quality and testing & Chapter 2; key/count/multiset and split
+checks & Checks establish their named invariants, not arbitrary
+correctness \\*
+Security and governance & Section 4.4; policy, scoped roles and
+provenance & No verified encryption/compliance or enterprise audit
+claim \\*
+Fault tolerance & Lesson 10.3; checkpoint/PVC/publication layers & No
+demonstrated host-loss disaster recovery or HA \\*
+\end{longtable}
+}
+
+The remaining boundaries are concrete: synthetic absolute time, a capped
+training cohort, graph skew, single-host contention, multi-commit
+lakehouse updates and a single-partition incremental merge input. A
+stronger deployment or guarantee should target a named missing property
+rather than add infrastructure for appearance.
+
+\clearpage
+\small
 
 \section{Appendix A. Feature definitions and model
 contract}\label{appendix-a.-feature-definitions-and-model-contract}
+
+\subsection{A.1 Implicit ALS supplies a distributed learning
+workload}\label{a.1-implicit-als-supplies-a-distributed-learning-workload}
+
+For observed purchase count \(n_{u,p}\), the configured interaction
+strength is \(r_{u,p}=1+\log(1+n_{u,p})\). In the implicit-feedback
+formulation, observed interaction indicates preference \(q_{u,p}=1\) and
+its strength increases confidence \(c_{u,p}=1+\alpha r_{u,p}\); missing
+interactions have zero preference and baseline confidence. A conceptual
+objective is
+
+\[\min_{X,Y}\sum_{u,p}c_{u,p}(q_{u,p}-x_u^Ty_p)^2
++\lambda\bigl(\|X\|_F^2+\|Y\|_F^2\bigr).\]
+
+Spark's blocked ALS implementation alternates user and item factor
+updates and applies its own regularization scaling {[}1{]}. The equation
+explains the confidence-weighted factorization rather than reproducing
+every optimizer detail. The inspected configuration uses rank 32, ten
+iterations, regularization 0.1 and confidence alpha 10. Factor storage,
+iterative communication and candidate retrieval contribute costs that
+remain even after detailed feature candidates are capped. Learned dot
+products are retrieval scores, not calibrated purchase probabilities.
+
+\subsection{A.2 The feature vector and logistic
+model}\label{a.2-the-feature-vector-and-logistic-model}
 
 Let \(n_u\) be the latest observed order number, \(N_u\) the number of
 distinct observed orders, \(O_{u,p}\) the orders containing product
@@ -1253,29 +1427,29 @@ implementation; this dictionary explains the principal nonempty case.
 Feature
 \end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
 Definition and purpose
-\end{minipage} \\
+\end{minipage} \\*
 \midrule\noalign{}
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
 ALS normalized score & User-local min-max scaling over ALS candidates;
-equal-range case uses 0.5. Captures collaborative structure. \\
+equal-range case uses 0.5. Captures collaborative structure. \\*
 Graph affinity & Recency-weighted sum of \(\log(1+\text{edge weight})\)
-over selected user anchors, normalized by the user's maximum. \\
+over selected user anchors, normalized by the user's maximum. \\*
 Graph PageRank & Min-max normalized topology PageRank. A global graph
-signal rather than a personal preference. \\
+signal rather than a personal preference. \\*
 Reorder recency & \(\sum_{o\in O_{u,p}}2^{-(n_u-o)/h}\), divided by the
-user's maximum raw value. \\
+user's maximum raw value. \\*
 Purchase ratio & \(\min(1,m/\max(N_u,1))\) using distinct observed
-orders. \\
+orders. \\*
 Cycle alignment & For \(m>1\), let \(g=(\max O-\min O)/(m-1)\); score
-\(1-\min(1,|a-g|/\max(g,1))\). Singletons use \(0.5e^{-a/5}\). \\
-Recent streak & \(\min(1,\#\{o\in O:n_u-o\leq2\}/3)\). \\
+\(1-\min(1,|a-g|/\max(g,1))\). Singletons use \(0.5e^{-a/5}\). \\*
+Recent streak & \(\min(1,\#\{o\in O:n_u-o\leq2\}/3)\). \\*
 Item prior & \(0.6\times\) item reorder rate plus \(0.4\times\)
-normalized log purchase count. \\
+normalized log purchase count. \\*
 Average basket size & User purchases divided by distinct observed
-orders. \\
-User reorder ratio & Mean historical reorder indicator for that user. \\
+orders. \\*
+User reorder ratio & Mean historical reorder indicator for that user. \\*
 \end{longtable}
 }
 
@@ -1287,6 +1461,8 @@ scaling, then fits logistic regression. For transformed feature vector
 transformations with the classifier. Parameter round-trip checks use a
 tolerance. Avoid presenting coefficient magnitude as causal importance,
 or evaluating with future-derived histories.
+
+\clearpage
 
 \section{Appendix B. Optimization
 ledger}\label{appendix-b.-optimization-ledger}
@@ -1388,6 +1564,8 @@ scope; sampling is not a hard memory cap \\
 \end{longtable}
 }
 
+\clearpage
+
 \section{Appendix C. Course coverage and source
 map}\label{appendix-c.-course-coverage-and-source-map}
 
@@ -1405,35 +1583,35 @@ Course concept
 Where the project applies it
 \end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
 Where to explain it
-\end{minipage} \\
+\end{minipage} \\*
 \midrule\noalign{}
 \endhead
 \bottomrule\noalign{}
 \endlastfoot
 Data quality and lifecycle & Contracts, source conservation, synthetic
-time & Chapter 2; report detail \\
+time & Chapter 2; report detail \\*
 HDFS and columnar storage & Distributed files, Parquet layout & Chapter
-4; one slide diagram \\
+4; one slide diagram \\*
 Lakehouse tables & Iceberg snapshots/commits and incremental updates &
-Chapters 4 and 7 \\
+Chapters 4 and 7 \\*
 Spark execution & Driver/tasks, shuffles, native expressions & Chapter
-5; measured join chart \\
+5; measured join chart \\*
 Advanced analytics & Windows, pivot/unpivot, grouped features & Chapters
-3 and 5; report examples \\
+3 and 5; report examples \\*
 Iterative computation & ALS and graph PageRank & Chapter 3;
-candidate/graph visual \\
+candidate/graph visual \\*
 Kafka & Broker ACK, offsets, replay and lag & Chapter 6; live
-evidence \\
+evidence \\*
 Event-time processing & Watermarks, overlapping windows, late/duplicate
-events & Chapter 6; timeline \\
+events & Chapter 6; timeline \\*
 NoSQL serving & Indexed documents, immutable versions and active pointer
-& Chapter 7; publication visual \\
+& Chapter 7; publication visual \\*
 Batch/stream integration & Two clocks and compatible source generations
-& Chapters 4 and 7 \\
+& Chapters 4 and 7 \\*
 Kubernetes portability & Sequential Jobs, worker registration,
-PVC/policy checks & Chapter 4; honest scope statement \\
+PVC/policy checks & Chapter 4; honest scope statement \\*
 Reproducible evaluation & Equal outputs, resources, provenance and
-limits & Chapter 8; every result caption \\
+limits & Chapter 8; every result caption \\*
 \end{longtable}
 }
 
@@ -1475,8 +1653,8 @@ anchors}\label{c.2-reproducibility-anchors}
 \item
   \texttt{src/module3/lakehouse\_sink.py}: incremental sink boundaries.
 \item
-  \texttt{src/module3/validation.py} and Module 3 configuration:
-  executable event and state contracts.
+  \texttt{src/module3/parse.py} and Module 3 configuration: executable
+  event and state contracts.
 \item
   \texttt{src/module4/dashboard/}: live ranking, benchmark admission,
   recovery and publication inspection.
@@ -1491,22 +1669,112 @@ anchors}\label{c.2-reproducibility-anchors}
   evidence.
 \end{itemize}
 
-\subsection{C.3 What belongs in each communication
-medium}\label{c.3-what-belongs-in-each-communication-medium}
+\clearpage
 
-\textbf{Slides:} the question, a small intelligible example, the
-expanding cost, the major mechanism, and an evidence-backed result. One
-visual should do most of the explaining. \textbf{Speech:} why the
-decision follows, what alternative it replaces, and how to interpret the
-visual. \textbf{Demo:} before/after evidence with fixed inputs and
-explicit success conditions. \textbf{Report:} exact contracts, maths,
-pseudocode, smaller optimizations, experiment controls and limitations.
+\section{Appendix D. Assignment coverage and proposal
+changes}\label{appendix-d.-assignment-coverage-and-proposal-changes}
 
-Timing and final slide selection are editing decisions after the
-argument is sound. Before printing, insert the institution's required
-team/course front matter, freeze the final source revision, and attach
-any recovered Kubernetes receipt rather than transcribing unsupported
-numbers. No new experiment is required merely to fill a slide.
+\subsection{D.1 Read requirements without inventing
+completion}\label{d.1-read-requirements-without-inventing-completion}
+
+\texttt{Guidelines.md} requires an end-to-end Lambda or Kappa system,
+Spark, distributed storage, a message queue, NoSQL and Kubernetes/cloud
+deployment. Chapters 1--9 explain the implemented Lambda roles and their
+evidence. Chapter 10 follows the required lesson structure and maps all
+eleven categories. The following audit separates broad demonstrated
+skills from literal subrequirements that should not be silently assumed.
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 4\tabcolsep) * \real{0.3333}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Spark requirement group
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Explained implementation
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Qualification
+\end{minipage} \\*
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Complex aggregations & Windows, pivot/unpivot, composed reorder and user
+metrics & A custom business aggregate is not automatically a registered
+UDAF \\*
+Advanced transformations & Multi-stage feature, graph and temporal plans
+& Native expressions are used; no custom row UDF is claimed here \\*
+Join operations & Broadcast/merge arms and multi-dimension joins & Plans
+and equal results checked in the historical experiment \\*
+Performance optimization & Pruning, cache amortization, staging and AQE
+& No bucket-layout benchmark is claimed \\*
+Streaming & Event-time windows, watermark, state, checkpoints and append
+output & Multiple output modes and universal sink exactly-once are not
+asserted \\*
+Advanced analytics & ALS, GraphFrames and logistic ranking & Current
+quality lift requires matched evaluation evidence \\*
+\end{longtable}
+}
+
+Coverage is partial at the literal subitem level. Composed business
+aggregates and native expressions supply this workload's computation; a
+registered custom UDF/UDAF and a bucket-layout comparison are not
+claimed in the inspected evidence. The table distinguishes these
+mechanisms from the broader demonstrated categories. Scaling and
+security lessons likewise explain the implemented scope and limits
+without asserting production autoscaling or compliance.
+
+\subsection{D.2 Preserve the proposal's intent, update its
+mechanisms}\label{d.2-preserve-the-proposals-intent-update-its-mechanisms}
+
+The proposal motivates stable preference plus recent demand, synthetic
+replay and an integrated pipeline. That rationale remains. Its detailed
+design is historical and should not override traced current callers.
+
+{\def\LTcaptype{none} % do not increment counter
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}
+  >{\raggedright\arraybackslash}p{(\linewidth - 2\tabcolsep) * \real{0.5000}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Earlier proposal detail
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Current explanation
+\end{minipage} \\*
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+RNG reproduction tied to \texttt{batch\_users} & Entity-keyed
+deterministic synthesis is invariant to processing batch size \\*
+Plain curated Parquet as the storage description & Iceberg table
+metadata on HDFS/Parquet, with separate temporary staging \\*
+Streamlit in the technology table & FastAPI and the existing three-tab
+web control room \\*
+Two-count trend blend & Volume-regularized velocity plus log volume in
+current scoring \\*
+Two-source ALS/trend score & Unified model, graph and trend with
+effective availability weights \\*
+Delete/upsert serving snapshot with partial-read caveat & Immutable
+complete serving versions and active identity checks \\*
+Small or top-product graph as a risk mitigation & Full-catalog design
+with explicit pair expansion, threshold and staging costs \\*
+Full-scan denominator for pruning & Equivalent selective predicates and
+reconciled output \\*
+Long technology-by-technology demo schedule & Three self-contained
+baseline/change/observation proofs \\*
+\end{longtable}
+}
+
+The proposal's timeline, initial constants and example namespace are
+planning history. This report derives active behavior from
+code/configuration and labels runtime evidence separately. No proposed
+experiment becomes an achieved result merely by appearing in the
+proposal.
+
+\clearpage
 
 \section{References}\label{references}
 

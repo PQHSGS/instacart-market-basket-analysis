@@ -5,5 +5,5 @@
 \setlength{\parindent}{0pt}
 \setlength{\parskip}{0.45em}
 \raggedbottom
-\let\originalsection\section
-\renewcommand{\section}{\clearpage\originalsection}
+\let\originaltableofcontents\tableofcontents
+\renewcommand{\tableofcontents}{\clearpage\originaltableofcontents\clearpage}
