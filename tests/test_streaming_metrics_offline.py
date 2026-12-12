@@ -926,8 +926,8 @@ def test_dlq_routing_classifies_poison_and_forwards_bounded_samples(monkeypatch)
     from types import SimpleNamespace
     from src.module3.dlq import classify_event_payload, extract_kafka_offset_ranges, route_poison_to_dlq
 
-    assert classify_event_payload(b'{"event_id":"e1","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":1,"event_time_iso":"2026-12-09T00:00:00"}')[0] is True
-    assert classify_event_payload(b'{"event_id":"e2","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":1,"event_time_iso":"2026-12-09T00:00:00"}')[1] == "invalid_product_id"
+    assert classify_event_payload(b'{"event_id":"e1","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":1,"aisle_id":24,"department_id":4,"order_dow":1,"order_hour_of_day":10,"event_time_epoch_ms":1765238400000,"event_time_iso":"2026-12-09T00:00:00","ingestion_time_epoch_ms":1765238400100}')[0] is True
+    assert classify_event_payload(b'{"event_id":"e2","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":1,"aisle_id":24,"department_id":4,"order_dow":1,"order_hour_of_day":10,"event_time_epoch_ms":1765238400000,"event_time_iso":"2026-12-09T00:00:00","ingestion_time_epoch_ms":1765238400100}')[1] == "invalid_product_id"
     assert classify_event_payload(b"not-json")[1] == "invalid_json"
 
     starts, ends = extract_kafka_offset_ranges(
@@ -955,8 +955,8 @@ def test_dlq_routing_classifies_poison_and_forwards_bounded_samples(monkeypatch)
 
         def __iter__(self):
             return iter([
-                SimpleNamespace(partition=0, offset=10, value=b'{"event_id":"ok","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":0,"event_time_iso":"2026-12-09T00:00:00"}'),
-                SimpleNamespace(partition=0, offset=11, value=b'{"event_id":"bad","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":0,"event_time_iso":"2026-12-09T00:00:00"}'),
+                SimpleNamespace(partition=0, offset=10, value=b'{"event_id":"ok","user_id":1,"order_id":2,"product_id":3,"add_to_cart_order":1,"reordered":0,"aisle_id":24,"department_id":4,"order_dow":1,"order_hour_of_day":10,"event_time_epoch_ms":1765238400000,"event_time_iso":"2026-12-09T00:00:00","ingestion_time_epoch_ms":1765238400100}'),
+                SimpleNamespace(partition=0, offset=11, value=b'{"event_id":"bad","user_id":1,"order_id":2,"product_id":"MALFORMED","add_to_cart_order":1,"reordered":0,"aisle_id":24,"department_id":4,"order_dow":1,"order_hour_of_day":10,"event_time_epoch_ms":1765238400000,"event_time_iso":"2026-12-09T00:00:00","ingestion_time_epoch_ms":1765238400100}'),
             ])
 
         def close(self):

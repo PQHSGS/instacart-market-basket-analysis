@@ -189,7 +189,7 @@ def main(argv=None):
     except ValueError as exc:
         parser.error(str(exc))
     output = args.output / run_id
-    output.mkdir(parents=True, exist_ok=False)
+    output.mkdir(parents=True, exist_ok=True)
     report = {
         "run_id": run_id,
         "status": "running",

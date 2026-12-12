@@ -9,6 +9,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 import json
 from pathlib import Path
+import signal
 from threading import Event
 import time
 
@@ -197,6 +198,8 @@ def run_stream(
                     "trigger_ms": extracted["trigger_execution_ms"],
                     "dedup_dropped": extracted["dedup_dropped_rows"],
                     "watermark_dropped": extracted["watermark_dropped_rows"],
+                    "state_rows_total": extracted["state_rows_total"],
+                    "state_rows_removed": extracted["state_rows_removed"],
                     "finalized_rows": finalized_rows,
                     "ts": datetime.now(timezone.utc).isoformat(),
                 }
@@ -299,6 +302,15 @@ def run_stream(
                 f"stream progress/metrics publication failed: {metrics_errors[0]}"
             )
 
+    previous_sigterm = None
+    try:
+        def _handle_sigterm(_signum, _frame):
+            raise KeyboardInterrupt("SIGTERM received")
+
+        previous_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+    except ValueError:
+        previous_sigterm = None
+
     try:
         if on_query_started is not None:
             info["orchestration"] = on_query_started(query)
@@ -343,6 +355,11 @@ def run_stream(
             # signal the logger after this synchronous shutdown has completed.
             query.stop()
         finally:
+            if previous_sigterm is not None:
+                try:
+                    signal.signal(signal.SIGTERM, previous_sigterm)
+                except ValueError:
+                    pass
             stop_event.set()
             logger_thread.join(timeout=30.0)
 

@@ -85,6 +85,13 @@ def test_event_metrics_retry_speculation_and_attribution(tmp_path):
         "shuffle_read_bytes": 14,
         "shuffle_write_bytes": 10,
         "executor_run_time_ms": 12,
+        "memory_bytes_spilled": 0,
+        "disk_bytes_spilled": 0,
+        "jvm_gc_time_ms": 0,
+        "task_duration_min_ms": 6,
+        "task_duration_median_ms": 6,
+        "task_duration_max_ms": 6,
+        "task_skew_ratio": 1.0,
     }
     report = {"trials": [{"job_group": "one"}]}
     attach_metrics(report, metrics)

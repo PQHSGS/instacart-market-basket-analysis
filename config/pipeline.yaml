@@ -106,6 +106,7 @@ streaming:
     slide: "10 seconds"
     watermark: "30 seconds"
     trigger_interval: "5 seconds"
+    max_offsets_per_trigger: 3000
 
 # 4. Operational Deadlines & Timeouts
 timeouts:
@@ -125,9 +126,9 @@ timeouts:
 # 5. Host Capacity Reserve
 resources:
   capacity_reserve:
-    cpu_cores: 6
+    cpu_cores: 4
     memory_gib: 8
-    free_disk_gib: 40
+    free_disk_gib: 10
 
 # 6. Checkpoint & Resume Policy
 execution:
@@ -158,8 +159,8 @@ dashboard:
       benchmark_engines:
         label: "Engine comparison rerun (Spark + Pandas)"
         class: "cluster_exclusive"
-      worker_failover:
-        label: "Worker failure recovery drill"
+      checkpoint_recovery:
+        label: "Streaming checkpoint recovery drill"
         class: "cluster_exclusive"
       lakehouse_maintain:
         label: "Iceberg sync/compaction"

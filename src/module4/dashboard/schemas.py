@@ -363,6 +363,8 @@ class ControlRoomBenchmarksResponse(StrictResponse):
 class BenchmarkEngineStatus(StrictResponse):
     status: Literal["idle", "queued", "running", "crashed", "completed", "unavailable"]
     elapsed_seconds: FiniteFloat = Field(ge=0)
+    jvm_startup_seconds: FiniteFloat | None = Field(default=None, ge=0)
+    query_seconds: FiniteFloat | None = Field(default=None, ge=0)
     current_rss_mib: FiniteFloat | None = Field(default=None, ge=0)
     peak_rss_mib: FiniteFloat | None = Field(default=None, ge=0)
     driver_rss_mib: FiniteFloat | None = None
@@ -392,20 +394,36 @@ class EngineBenchmarkResponse(StrictResponse):
     observed_at: datetime
 
 
-class WorkerFailoverResponse(StrictResponse):
+class CheckpointRecoveryResponse(StrictResponse):
     available: StrictBool
     running: StrictBool
-    phase: Literal["idle", "killing", "detecting_loss", "respawning", "re_registering", "completed", "failed", "unavailable"]
+    phase: Literal["idle", "stopping", "buffering", "restarting", "reconciling", "completed", "failed", "unavailable"]
     progress_pct: StrictInt = Field(ge=0, le=100)
-    target_service: StrictStr
+    target_container: StrictStr
     elapsed_seconds: FiniteFloat = Field(ge=0)
-    workers_before: StrictInt = Field(ge=0)
-    workers_current: StrictInt = Field(ge=0)
-    cores_before: StrictInt = Field(ge=0)
-    cores_current: StrictInt = Field(ge=0)
+    buffered_events: StrictInt = Field(ge=0)
     logs: list[StrictStr]
     evidence: dict[str, Any] = Field(default_factory=dict)
     control_plane: dict[str, Any] | None = None
+    observed_at: datetime
+
+
+class StressWaveResponse(StrictResponse):
+    available: StrictBool
+    running: StrictBool
+    phase: Literal["idle", "emitting", "draining", "completed", "failed", "unavailable"]
+    progress_pct: StrictInt = Field(ge=0, le=100)
+    elapsed_seconds: FiniteFloat = Field(ge=0)
+    target_events: StrictInt = Field(ge=1)
+    events_sent: StrictInt = Field(ge=0)
+    emit_rate_ev_s: FiniteFloat = Field(ge=0)
+    peak_kafka_lag: StrictInt = Field(ge=0)
+    current_kafka_lag: StrictInt = Field(ge=0)
+    rocksdb_peak_rows: StrictInt = Field(ge=0)
+    rocksdb_evicted_rows: StrictInt = Field(ge=0)
+    batches_observed: StrictInt = Field(ge=0)
+    logs: list[StrictStr]
+    error: StrictStr | None = None
     observed_at: datetime
 
 

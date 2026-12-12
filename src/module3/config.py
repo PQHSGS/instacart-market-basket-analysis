@@ -221,6 +221,8 @@ class Config:
                 yaml_values[key] = int(section[key])
         if "mongo_top_k" in section:
             yaml_values["mongo_top_k_per_window"] = int(section["mongo_top_k"])
+        if "full_max_offsets_per_trigger" in section and section["full_max_offsets_per_trigger"] is not None:
+            yaml_values["max_offsets_per_trigger"] = int(section["full_max_offsets_per_trigger"])
         yaml_values.update(overrides)
         return cls.environment(**yaml_values)
 

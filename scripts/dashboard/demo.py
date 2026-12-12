@@ -406,6 +406,7 @@ def start_live_demo(*, rebuild: bool = False) -> None:
                 "--slide", str(live_stream.get("slide", streaming_cfg["slide"])),
                 "--watermark", str(live_stream.get("watermark", streaming_cfg["watermark"])),
                 "--trigger-interval", str(live_stream.get("trigger_interval", streaming_cfg["trigger_interval"])),
+                "--max-offsets-per-trigger", str(live_stream.get("max_offsets_per_trigger", streaming_cfg["full_max_offsets_per_trigger"])),
                 "--publish-trend-bundles",
                 "--trend-source-namespace", "instacart-live", "--trend-source-scope", "live_control_room",
                 "--duration-seconds", "0",

@@ -317,6 +317,35 @@ th { color: var(--muted); font-weight: 600; }
 }
 .metric-hi { color: #4ade80; font-weight: 700; }
 .metric-batch { color: #93c5fd; font-weight: 600; }
+.verdict-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.verdict-card {
+  background: #0d162c;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0.45rem 0.65rem;
+  font-size: 0.78rem;
+}
+.verdict-card strong { display: block; font-size: 0.86rem; margin-top: 0.1rem; }
+.verdict-card.ok { border-color: #15803d; }
+.verdict-card.warn { border-color: #b45309; }
+.score-stack {
+  display: flex;
+  height: 7px;
+  width: 100%;
+  background: #1e293b;
+  border-radius: 999px;
+  overflow: hidden;
+  margin: 0.35rem 0 0.25rem;
+}
+.seg-alpha { background: #3b82f6; }
+.seg-beta { background: #a855f7; }
+.seg-gamma { background: #14b8a6; }
+.rec-item.target-highlight { border-color: #14b8a6; box-shadow: 0 0 0 1px rgba(20, 184, 166, 0.45); }
 
 .svg-wrap, .graph-canvas {
   width: 100%;

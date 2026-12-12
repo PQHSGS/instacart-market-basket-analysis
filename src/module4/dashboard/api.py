@@ -45,7 +45,8 @@ from .evidence import (
 )
 from .lakehouse import LakehouseMaintainRunner, read_lakehouse_tables_status
 from .engine_benchmark import EngineBenchmarkRunner
-from .worker_recovery import WorkerRecoveryRunner
+from .checkpoint_recovery import CheckpointRecoveryRunner
+from .stress_wave import StressWaveRunner
 from .readers import (
     DatabaseReadFailure,
     InvalidSnapshot,
@@ -84,8 +85,9 @@ from .schemas import (
     StreamTriggerResponse,
     OrdersDistributionResponse,
     RecommendationResponse,
+    StressWaveResponse,
     TrendResponse,
-    WorkerFailoverResponse,
+    CheckpointRecoveryResponse,
 )
 
 
@@ -134,18 +136,34 @@ def create_app(
             spark_master_ui_url=app.state.api_config.spark_master_ui_url,
             stream_container=app.state.api_config.stream_container_name,
         )
-        app.state.worker_recovery_runner = WorkerRecoveryRunner(
-            spark_master_ui_url=app.state.api_config.spark_master_ui_url,
-        )
         app.state.lakehouse_maintain_runner = LakehouseMaintainRunner(
             spark_master=app.state.api_config.spark_master,
             spark_master_ui_url=app.state.api_config.spark_master_ui_url,
             kafka_bootstrap=app.state.api_config.kafka_bootstrap_servers,
             kafka_topic=app.state.api_config.kafka_topic,
         )
+
+        def _init_db_runners(db_handle: Any) -> None:
+            ns = app.state.api_config.trend_source_namespaces[0]
+            app.state.checkpoint_recovery_runner = CheckpointRecoveryRunner(
+                database=db_handle,
+                kafka_bootstrap_servers=app.state.api_config.kafka_bootstrap_servers,
+                kafka_topic=app.state.api_config.kafka_topic,
+                stream_container=app.state.api_config.stream_container_name,
+                source_namespace=ns,
+            )
+            app.state.stress_wave_runner = StressWaveRunner(
+                database=db_handle,
+                app_root=app.state.api_config.application_root,
+                kafka_bootstrap_servers=app.state.api_config.kafka_bootstrap_servers,
+                kafka_topic=app.state.api_config.kafka_topic,
+                source_namespace=ns,
+            )
+
         if database is not None:
             app.state.database = database
             app.state.mongo_client = None
+            _init_db_runners(database)
             try:
                 yield
             finally:
@@ -165,6 +183,7 @@ def create_app(
         )
         app.state.mongo_client = client
         app.state.database = client[settings.mongo_database]
+        _init_db_runners(app.state.database)
         try:
             yield
         finally:
@@ -510,11 +529,17 @@ def create_app(
                     max_time_ms=2_000,
                 )
                 if fdoc is None:
+                    fdoc = request.app.state.database["batch_product_metrics"].find_one(
+                        {"product_id": focus_product_id},
+                        projection={"_id": 0, "product_id": 1, "aisle_id": 1, "department_id": 1},
+                        max_time_ms=2_000,
+                    )
+                if fdoc is None:
                     return _error(
                         request,
                         404,
                         "product_not_found",
-                        "Requested focus product was not found in the active graph catalog.",
+                        "Requested focus product was not found in the active catalog.",
                     )
                 focus_tuple = (
                     focus_product_id,
@@ -559,10 +584,13 @@ def create_app(
         batch_tag = uuid.uuid4().hex[:8]
         if scenario == "cancellation_undo":
             target_pid, target_aisle, target_dept = focus_tuple or catalog[0]
-            buy_count = max(1, (count - 1) // 2)
-            cancel_count = max(1, count - 1 - buy_count)
+            anchor_tuple = next((c for c in catalog if c[0] != target_pid), (target_pid, target_aisle, target_dept))
+            buy_count = max(1, (count - 2) // 2)
+            cancel_count = max(1, count - 2 - buy_count)
+            # Align paired purchases and cancellations inside the same [now-38s .. now-32s]
+            # window so Spark's sliding window retracts net counts cleanly before finalizing.
             for idx in range(buy_count):
-                buy_dt = now_utc - timedelta(seconds=31 + (idx % 10))
+                buy_dt = now_utc - timedelta(seconds=36 + (idx % 3))
                 buy_order = 9_100_000 + idx
                 buy_user = cohort_users[idx % len(cohort_users)]
                 events.append(
@@ -584,7 +612,7 @@ def create_app(
                     }
                 )
                 if idx < cancel_count:
-                    cancel_dt = now_utc - timedelta(seconds=idx % 3)
+                    cancel_dt = now_utc - timedelta(seconds=32 + (idx % 3))
                     events.append(
                         {
                             "event_id": f"cu-cancel-{batch_tag}-{idx}",
@@ -603,6 +631,26 @@ def create_app(
                             "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
                         }
                     )
+            # Advance the 30s watermark cleanly to finalize the retracted window.
+            wm_dt = now_utc
+            events.append(
+                {
+                    "event_id": f"cu-wm-{batch_tag}",
+                    "event_type": "purchase",
+                    "order_id": 9_199_998,
+                    "user_id": cohort_users[0],
+                    "product_id": anchor_tuple[0],
+                    "add_to_cart_order": 1,
+                    "reordered": False,
+                    "aisle_id": anchor_tuple[1],
+                    "department_id": anchor_tuple[2],
+                    "order_dow": wm_dt.weekday(),
+                    "order_hour_of_day": wm_dt.hour,
+                    "event_time_epoch_ms": int(wm_dt.timestamp() * 1000),
+                    "event_time_iso": wm_dt.strftime("%Y-%m-%dT%H:%M:%S.%f"),
+                    "ingestion_time_epoch_ms": int(now_utc.timestamp() * 1000),
+                }
+            )
             poison_dt = now_utc - timedelta(seconds=2)
             events.append(
                 {
@@ -837,8 +885,8 @@ def create_app(
         state = request.app.state
         if state.engine_benchmark_runner.snapshot().get("running"):
             return "benchmark_engines"
-        if state.worker_recovery_runner.snapshot().get("running"):
-            return "worker_failover"
+        if state.checkpoint_recovery_runner.snapshot().get("running"):
+            return "checkpoint_recovery"
         if state.lakehouse_maintain_runner.snapshot().get("running"):
             return "lakehouse_maintain"
         return None
@@ -851,7 +899,7 @@ def create_app(
             available_actions={
                 "stream_trigger": bool(settings.kafka_bootstrap_servers),
                 "benchmark_engines": True,
-                "worker_failover": request.app.state.worker_recovery_runner.is_available(),
+                "checkpoint_recovery": request.app.state.checkpoint_recovery_runner.is_available(),
                 "lakehouse_maintain": bool(settings.kafka_bootstrap_servers),
             },
         )
@@ -1016,30 +1064,65 @@ def create_app(
         return snapshot
 
     @app.get(
-        "/api/v1/cluster/worker-failover",
-        response_model=WorkerFailoverResponse,
+        "/api/v1/stream/stress",
+        response_model=StressWaveResponse,
         tags=["control-room"],
     )
-    def worker_failover_status(request: Request) -> dict[str, Any]:
-        snapshot = request.app.state.worker_recovery_runner.snapshot()
+    def stress_wave_status(request: Request) -> dict[str, Any]:
+        snapshot = request.app.state.stress_wave_runner.snapshot()
         snapshot["observed_at"] = datetime.now(timezone.utc)
         return snapshot
 
     @app.post(
-        "/api/v1/cluster/worker-failover",
-        response_model=WorkerFailoverResponse,
+        "/api/v1/stream/stress",
+        response_model=StressWaveResponse,
+        responses={503: {"model": ErrorEnvelope}},
+        tags=["control-room"],
+    )
+    def trigger_stress_wave(request: Request) -> dict[str, Any] | JSONResponse:
+        if not request.app.state.stress_wave_runner.is_available():
+            return _error(
+                request,
+                503,
+                "streaming_trigger_disabled",
+                "Kafka stress wave producer is disabled in this environment.",
+            )
+        try:
+            snapshot = request.app.state.stress_wave_runner.start()
+        except RuntimeError as exc:
+            return _error(request, 503, "stress_wave_unavailable", str(exc))
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
+
+    @app.get(
+        "/api/v1/cluster/checkpoint-recovery",
+        response_model=CheckpointRecoveryResponse,
+        tags=["control-room"],
+    )
+    def checkpoint_recovery_status(request: Request) -> dict[str, Any]:
+        snapshot = request.app.state.checkpoint_recovery_runner.snapshot()
+        snapshot["observed_at"] = datetime.now(timezone.utc)
+        return snapshot
+
+    @app.post(
+        "/api/v1/cluster/checkpoint-recovery",
+        response_model=CheckpointRecoveryResponse,
         responses={409: {"model": ErrorEnvelope}, 503: {"model": ErrorEnvelope}},
         tags=["control-room"],
     )
-    def trigger_worker_failover(request: Request) -> dict[str, Any] | JSONResponse:
+    def trigger_checkpoint_recovery(request: Request) -> dict[str, Any] | JSONResponse:
         with request.app.state.exclusive_launch_lock:
-            blocked = _admission_error(request, "worker_failover", available=request.app.state.worker_recovery_runner.is_available())
+            blocked = _admission_error(
+                request,
+                "checkpoint_recovery",
+                available=request.app.state.checkpoint_recovery_runner.is_available(),
+            )
             if blocked is not None:
                 return blocked
             try:
-                snapshot = request.app.state.worker_recovery_runner.start()
+                snapshot = request.app.state.checkpoint_recovery_runner.start()
             except RuntimeError as exc:
-                return _error(request, 503, "worker_failover_unavailable", str(exc))
+                return _error(request, 503, "checkpoint_recovery_unavailable", str(exc))
         snapshot["observed_at"] = datetime.now(timezone.utc)
         snapshot["control_plane"] = _control_plane_snapshot(request)
         return snapshot

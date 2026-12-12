@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from typing import Any
 import uuid
 
@@ -69,91 +70,146 @@ def _snapshot_metrics(snapshots: list[dict[str, Any]]) -> tuple[int, int]:
     return int(summary.get("total-records", 0)), int(summary.get("total-data-files", 0))
 
 
+_KAFKA_OFFSETS_PROP = "instacart.kafka.next_offsets"
+
+
+def _read_stored_next_offsets(spark: Any, target: str, topic: str) -> dict[str, int]:
+    """Read incremental Kafka next-offsets for ``topic`` from Iceberg table properties."""
+    rows = spark.sql(f"SHOW TBLPROPERTIES {target} ('{_KAFKA_OFFSETS_PROP}')").collect()
+    if not rows:
+        return {}
+    raw_val = str(rows[0][1] or "").strip()
+    if not raw_val or "does not have property" in raw_val.lower():
+        return {}
+    topic_map = json.loads(raw_val).get(topic)
+    return {str(k): int(v) for k, v in topic_map.items()} if isinstance(topic_map, dict) else {}
+
+
+def _write_stored_next_offsets(spark: Any, target: str, topic: str, next_offsets: dict[str, int]) -> None:
+    """Persist incremental Kafka next-offsets into Iceberg table properties."""
+    payload = json.dumps({topic: next_offsets}, separators=(",", ":"), sort_keys=True)
+    escaped = payload.replace("'", "''")
+    spark.sql(f"ALTER TABLE {target} SET TBLPROPERTIES ('{_KAFKA_OFFSETS_PROP}' = '{escaped}')")
+
+
 def sync_kafka_to_iceberg(
     spark: Any,
     config: Config,
     *,
-    starting_offsets: str = "earliest",
+    starting_offsets: str | None = None,
     ending_offsets: str = "latest",
     table_fqn: str | None = None,
 ) -> dict[str, Any]:
-    """Read bounded Kafka events, idempotently insert purchases, and ACID-delete cancellations."""
+    """Read bounded Kafka events incrementally, idempotently insert purchases, and ACID-delete cancellations."""
     from pyspark.sql import functions as F
 
     settings = load_iceberg_streaming_settings()
     target = table_fqn or settings["table_fqn"]
     ensure_live_events_table(spark, target)
 
+    prior_offsets = _read_stored_next_offsets(spark, target, config.topic) if starting_offsets is None else {}
+    effective_starting_offsets = (
+        starting_offsets
+        if starting_offsets is not None
+        else (json.dumps({config.topic: prior_offsets}, separators=(",", ":"), sort_keys=True) if prior_offsets else "earliest")
+    )
+
     raw = (
         spark.read.format("kafka")
         .option("kafka.bootstrap.servers", config.bootstrap_servers)
         .option("subscribe", config.topic)
-        .option("startingOffsets", starting_offsets)
+        .option("startingOffsets", effective_starting_offsets)
         .option("endingOffsets", ending_offsets)
         .option("failOnDataLoss", str(config.fail_on_data_loss).lower())
         .load()
+        .select(
+            F.col("partition").cast("int").alias("partition"),
+            F.col("offset").cast("long").alias("offset"),
+            F.expr("CAST(value AS STRING)").alias("json_str"),
+        )
+        .cache()
     )
-    parsed = parse_json_records(raw.selectExpr("CAST(value AS STRING) AS json_str")).cache()
+    purchase_count = 0
+    cancel_count = 0
+    updated_offsets = dict(prior_offsets)
     try:
-        total_kafka_rows = int(parsed.count())
-        valid = parsed.where(F.col("is_valid")).select(
-            F.col("event_id").cast("string").alias("event_id"),
-            F.col("order_id").cast("long").alias("order_id"),
-            F.col("user_id").cast("long").alias("user_id"),
-            F.col("product_id").cast("long").alias("product_id"),
-            F.col("event_type").cast("string").alias("event_type"),
-            F.col("reordered").cast("boolean").alias("reordered"),
-            F.col("aisle_id").cast("int").alias("aisle_id"),
-            F.col("department_id").cast("int").alias("department_id"),
-            F.col("event_time_epoch_ms").cast("long").alias("event_time_epoch_ms"),
-            F.col("event_time").cast("timestamp").alias("event_ts"),
+        offset_rows = (
+            raw.groupBy("partition")
+            .agg(F.max("offset").alias("max_offset"), F.count("*").alias("cnt"))
+            .collect()
         )
-
-        purchases = valid.where(F.col("event_type") == "purchase").dropDuplicates(["event_id"]).coalesce(1)
-        purchase_count = int(purchases.count())
-        if purchase_count > 0:
-            view_name = f"_iceberg_sync_purchases_{uuid.uuid4().hex[:8]}"
-            purchases.createOrReplaceTempView(view_name)
+        total_kafka_rows = sum(int(r["cnt"]) for r in offset_rows)
+        if total_kafka_rows > 0:
+            parsed = parse_json_records(raw.select("json_str")).cache()
             try:
-                spark.sql(
-                    f"""
-                    MERGE INTO {target} t
-                    USING {view_name} s
-                    ON t.event_id = s.event_id
-                    WHEN NOT MATCHED THEN INSERT *
-                    """
+                valid = parsed.where(F.col("is_valid")).select(
+                    F.col("event_id").cast("string").alias("event_id"),
+                    F.col("order_id").cast("long").alias("order_id"),
+                    F.col("user_id").cast("long").alias("user_id"),
+                    F.col("product_id").cast("long").alias("product_id"),
+                    F.col("event_type").cast("string").alias("event_type"),
+                    F.col("reordered").cast("boolean").alias("reordered"),
+                    F.col("aisle_id").cast("int").alias("aisle_id"),
+                    F.col("department_id").cast("int").alias("department_id"),
+                    F.col("event_time_epoch_ms").cast("long").alias("event_time_epoch_ms"),
+                    F.col("event_time").cast("timestamp").alias("event_ts"),
                 )
-            finally:
-                spark.catalog.dropTempView(view_name)
 
-        cancels = (
-            valid.where(F.col("event_type") == "cancel")
-            .select("order_id", "product_id")
-            .distinct()
-            .coalesce(1)
-        )
-        cancel_count = int(cancels.count())
-        if cancel_count > 0:
-            cancel_view = f"_iceberg_sync_cancels_{uuid.uuid4().hex[:8]}"
-            cancels.createOrReplaceTempView(cancel_view)
-            try:
-                spark.sql(
-                    f"""
-                    MERGE INTO {target} t
-                    USING {cancel_view} c
-                    ON t.order_id = c.order_id AND t.product_id = c.product_id
-                    WHEN MATCHED THEN DELETE
-                    """
+                purchases = valid.where(F.col("event_type") == "purchase").dropDuplicates(["event_id"]).coalesce(1)
+                purchase_count = int(purchases.count())
+                if purchase_count > 0:
+                    view_name = f"_iceberg_sync_purchases_{uuid.uuid4().hex[:8]}"
+                    purchases.createOrReplaceTempView(view_name)
+                    try:
+                        spark.sql(
+                            f"""
+                            MERGE INTO {target} t
+                            USING {view_name} s
+                            ON t.event_id = s.event_id
+                            WHEN NOT MATCHED THEN INSERT *
+                            """
+                        )
+                    finally:
+                        spark.catalog.dropTempView(view_name)
+
+                cancels = (
+                    valid.where(F.col("event_type") == "cancel")
+                    .select("order_id", "product_id")
+                    .distinct()
+                    .coalesce(1)
                 )
+                cancel_count = int(cancels.count())
+                if cancel_count > 0:
+                    cancel_view = f"_iceberg_sync_cancels_{uuid.uuid4().hex[:8]}"
+                    cancels.createOrReplaceTempView(cancel_view)
+                    try:
+                        spark.sql(
+                            f"""
+                            MERGE INTO {target} t
+                            USING {cancel_view} c
+                            ON t.order_id = c.order_id AND t.product_id = c.product_id
+                            WHEN MATCHED THEN DELETE
+                            """
+                        )
+                    finally:
+                        spark.catalog.dropTempView(cancel_view)
             finally:
-                spark.catalog.dropTempView(cancel_view)
+                parsed.unpersist(blocking=False)
+
+            for r in offset_rows:
+                updated_offsets[str(int(r["partition"]))] = int(r["max_offset"]) + 1
+            if starting_offsets is None:
+                _write_stored_next_offsets(spark, target, config.topic, updated_offsets)
     finally:
-        parsed.unpersist(blocking=False)
+        raw.unpersist(blocking=False)
 
     snapshots = read_iceberg_snapshots(spark, target, limit=10)
     total_records, total_files = _snapshot_metrics(snapshots)
     return {
         "table": target,
+        "incremental": starting_offsets is None,
+        "starting_offsets_used": effective_starting_offsets,
+        "next_offsets": updated_offsets,
         "kafka_rows_scanned": total_kafka_rows,
         "purchases_synced": purchase_count,
         "cancellations_applied": cancel_count,

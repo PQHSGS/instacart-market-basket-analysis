@@ -30,6 +30,8 @@ _BATCH_HISTORY_KEYS = {
     "trigger_ms",
     "dedup_dropped",
     "watermark_dropped",
+    "state_rows_total",
+    "state_rows_removed",
     "finalized_rows",
     "ts",
 }
@@ -153,7 +155,16 @@ def validate_snapshot(document):
     for entry in recent:
         if not isinstance(entry, dict) or set(entry) != _BATCH_HISTORY_KEYS:
             raise ValueError("invalid recent_batches item keys")
-        for int_key in ("batch_id", "input_rows", "trigger_ms", "dedup_dropped", "watermark_dropped", "finalized_rows"):
+        for int_key in (
+            "batch_id",
+            "input_rows",
+            "trigger_ms",
+            "dedup_dropped",
+            "watermark_dropped",
+            "state_rows_total",
+            "state_rows_removed",
+            "finalized_rows",
+        ):
             if not _valid_int64(entry[int_key], minimum=0):
                 raise ValueError(f"invalid recent_batches {int_key}")
         for num_key in ("input_rate", "proc_rate"):

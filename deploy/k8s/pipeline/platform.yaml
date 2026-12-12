@@ -14,7 +14,7 @@ data:
   PIPELINE_WEBHDFS_URL: "http://namenode:9870"
   PIPELINE_KAFKA_BOOTSTRAP: "kafka:29092"
   PIPELINE_TOPIC: "instacart-purchase-events-__RUN_ID__"
-  PIPELINE_TREND_NAMESPACE: "instacart-k8s-demo"
+  PIPELINE_TREND_NAMESPACE: "module4d-demo-__RUN_ID__"
   PIPELINE_MAX_USERS: "50"
   PIPELINE_MAX_EVENTS: "5000"
   PIPELINE_DEMO_USER_ID: "1"
@@ -61,7 +61,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 16Gi
+      storage: 4Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -75,7 +75,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 4Gi
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -89,7 +89,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 16Gi
+      storage: 4Gi
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -103,7 +103,7 @@ spec:
   accessModes: [ReadWriteOnce]
   resources:
     requests:
-      storage: 2Gi
+      storage: 1Gi
 ---
 apiVersion: v1
 kind: Service

@@ -8,6 +8,7 @@ attempts are counted separately, without charging their bytes as useful I/O.
 
 import json
 from collections import defaultdict
+from statistics import median
 
 
 def parse_event_logs(directory):
@@ -64,6 +65,9 @@ def parse_event_logs(directory):
                             read.get("Remote Bytes Read", 0) + read.get("Local Bytes Read", 0),
                             write.get("Shuffle Bytes Written", 0),
                             metrics.get("Executor Run Time", 0),
+                            metrics.get("Memory Bytes Spilled", 0),
+                            metrics.get("Disk Bytes Spilled", 0),
+                            metrics.get("JVM GC Time", 0),
                         )
                     )
     if not completed:
@@ -87,14 +91,33 @@ def parse_event_logs(directory):
             shuffle_read_bytes=0,
             shuffle_write_bytes=0,
             executor_run_time_ms=0,
+            memory_bytes_spilled=0,
+            disk_bytes_spilled=0,
+            jvm_gc_time_ms=0,
+            task_duration_min_ms=0,
+            task_duration_median_ms=0,
+            task_duration_max_ms=0,
+            task_skew_ratio=0.0,
         )
         for stage in executed_ids:
             if stage not in stages:
                 raise ValueError(f"Group {group}: no successful attempt for submitted stage {stage}")
         seen = set()
+        run_times = []
         for stage, attempt in sorted(executed):
             for task in tasks[(stage, attempt)]:
-                success, task_index, bytes_read, records_read, shuffle_read, shuffle_write, run_time = task
+                (
+                    success,
+                    task_index,
+                    bytes_read,
+                    records_read,
+                    shuffle_read,
+                    shuffle_write,
+                    run_time,
+                    mem_spilled,
+                    disk_spilled,
+                    gc_time,
+                ) = task
                 if not success:
                     result["failed_task_attempts"] += 1
                 index = (stage, task_index)
@@ -108,6 +131,16 @@ def parse_event_logs(directory):
                 result["shuffle_read_bytes"] += shuffle_read
                 result["shuffle_write_bytes"] += shuffle_write
                 result["executor_run_time_ms"] += run_time
+                result["memory_bytes_spilled"] += mem_spilled
+                result["disk_bytes_spilled"] += disk_spilled
+                result["jvm_gc_time_ms"] += gc_time
+                run_times.append(run_time)
+        if run_times:
+            med = float(median(run_times))
+            result["task_duration_min_ms"] = int(min(run_times))
+            result["task_duration_median_ms"] = int(round(med))
+            result["task_duration_max_ms"] = int(max(run_times))
+            result["task_skew_ratio"] = round(max(run_times) / med, 2) if med > 0 else 1.0
         output[group] = result
     return output
 
