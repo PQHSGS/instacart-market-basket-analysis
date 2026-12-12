@@ -2,9 +2,9 @@
 \node[box,text width=2.1cm] (h) at (0,0) {Earlier prior\\baskets};
 \node[box,text width=2.7cm] (s) at (4.1,0) {Training-only signals\\ALS, graph, item priors};
 \node[box,text width=3cm] (x) at (9,0) {Retrieve $\leq90$ candidates\\Ten features + label};
-\node[state,text width=2.7cm] (y) at (9,1.8) {Held-out prior basket\\$1$: bought; $0$: absent};
-\node[box,text width=3cm] (fit) at (9,-1.8) {Fit + user validation\\Scaling and classifier};
-\node[box,text width=4.5cm] (final) at (2.8,-1.8) {Refit on $\leq15{,}000$ users\\Persist the entire pipeline};
+\node[state,text width=2.9cm] (y) at (9,2.25) {Held-out prior basket\\$1$: bought; $0$: absent};
+\node[box,text width=3cm] (fit) at (9,-2.05) {Fit + user validation\\Scaling and classifier};
+\node[box,text width=4.5cm] (final) at (2.8,-2.05) {Refit on $\leq15{,}000$ users\\Persist the entire pipeline};
 \draw[flow] (h)--(s); \draw[flow] (s)--(x);
 \draw[flow,draw=orange] (y)--(x);
 \draw[flow] (x)--(fit); \draw[flow] (fit)--(final);
