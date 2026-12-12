@@ -17,10 +17,8 @@
     benchPollTimer: null,
     recoveryPollTimer: null,
     stressPollTimer: null,
-    rushPollTimer: null,
+    rushInFlight: false,
     rushTargetPid: null,
-    rushBeforeRank: null,
-    rushBeforeWindow: null,
     lastDispatchedText: "Ready",
     lastDispatchedSub: "Click a Kafka scenario above",
   };
@@ -405,7 +403,7 @@
         ? ` (JVM ${Number(eng.jvm_startup_seconds).toFixed(1)}s + Query ${Number(eng.query_seconds).toFixed(1)}s)`
         : "";
       if (eng.driver_rss_mib != null && eng.executor_rss_mib != null) {
-        return `${timing} | ${fmtNum(eng.peak_rss_mib, 0)} MiB (${fmtNum(eng.driver_rss_mib, 0)} drv + ${fmtNum(eng.executor_rss_mib, 0)} exec)`;
+        return `${timing} | Peak total ${fmtNum(eng.peak_rss_mib, 0)} MiB; latest driver ${fmtNum(eng.driver_rss_mib, 0)} + workers ${fmtNum(eng.executor_rss_mib, 0)} MiB`;
       }
       return eng.peak_rss_mib ? `${timing} | Peak ${fmtNum(eng.peak_rss_mib, 0)} MiB Cluster RSS` : timing;
     };
@@ -555,35 +553,30 @@
     const box = $("recovery-box");
     const btn = $("btn-checkpoint-recovery");
     if (!box || !data) return;
-    if (btn) {
-      btn.disabled = Boolean(data.running) || !data.available;
-      btn.textContent = data.running ? "Recovery drill running…" : "Run Checkpoint Recovery Drill";
-    }
+    btn.disabled = data.running || !data.available;
+    btn.textContent = data.running ? "Checking recovery?" : "Test checkpoint recovery";
     if (!data.available && data.phase === "unavailable") {
-      box.innerHTML = `<span class="muted">Checkpoint recovery drill disabled (mount <code>/var/run/docker.sock</code> + Kafka via <code>demo.py live-up</code>).</span>`;
+      box.textContent = "Unavailable in this deployment. Recovery requires the explicitly owned live Docker stream; Kubernetes and read-only deployments do not expose this control.";
       return;
     }
     if (data.phase === "idle") {
-      box.innerHTML = `<span class="muted">Ready: stops <code>${esc(data.target_container)}</code>, buffers <strong>500 events</strong> in Kafka while offline, restarts on the exact same RocksDB/WAL checkpoint, and reconciles <code>0 lost offsets</code>.</span>`;
+      box.textContent = "Controlled interruption: seed event IDs, stop the stream, queue duplicates and new events, then check the query identity, each Kafka partition and duplicate suppression after restart.";
       return;
     }
-    const phaseColor = data.phase === "completed" ? "var(--ok)" : (data.phase === "failed" ? "var(--danger)" : "var(--accent)");
     const ev = data.evidence || {};
-    const stepDone = (idx) => ["stopping", "buffering", "restarting", "reconciling", "completed"].indexOf(data.phase) > idx;
+    const fences = ev.target_offsets || {};
+    const consumed = ev.consumed_offsets || {};
+    const reached = Object.keys(fences).length && Object.entries(fences).every(([part, offset]) => consumed[part] >= offset);
     box.innerHTML = `
-      <div class="replay-head">
-        <span>Container: <code>${esc(data.target_container)}</code> · <strong style="color:${phaseColor}">${esc(String(data.phase || "").toUpperCase())}</strong> (${Number(data.elapsed_seconds || 0).toFixed(1)}s)</span>
-        <span>Buffered: <strong>${fmtNum(data.buffered_events)}</strong> events</span>
-      </div>
-      <div class="replay-bar"><div class="replay-fill spark" style="width:${Number(data.progress_pct || 0)}%"></div></div>
+      <div class="replay-head"><strong>${esc(data.phase.replaceAll("_", " "))}</strong><span>${Number(data.elapsed_seconds).toFixed(1)}s ? ${fmtNum(data.buffered_events)} queued</span></div>
       <div class="verdict-grid">
-        <div class="verdict-card ${stepDone(0) ? "ok" : ""}"><span>1 · Stop Stream</span><strong>${stepDone(0) ? "Stopped cleanly" : "Stopping…"}</strong></div>
-        <div class="verdict-card ${stepDone(1) ? "ok" : ""}"><span>2 · Kafka Buffer</span><strong>${fmtNum(data.buffered_events)} queued offline</strong></div>
-        <div class="verdict-card ${stepDone(2) ? "ok" : ""}"><span>3 · WAL/RocksDB</span><strong>${ev.checkpoint_resumed ? `Resumed @ #${ev.batch_id_after}` : "Restarting…"}</strong></div>
-        <div class="verdict-card ${ev.lost_offsets === 0 ? "ok" : ""}"><span>4 · Offset Audit</span><strong>${ev.lost_offsets != null ? `${ev.lost_offsets} lost (${fmtNum(ev.offsets_before)} → ${fmtNum(ev.offsets_after)})` : "Reconciling…"}</strong></div>
+        <div class="verdict-card ${ev.checkpoint_resumed ? "ok" : ""}"><span>Query continuity</span><strong>${ev.checkpoint_resumed ? "Same query identity" : "Not verified"}</strong></div>
+        <div class="verdict-card ${reached ? "ok" : ""}"><span>Partition offsets</span><strong>${reached ? "All acknowledged fences reached" : "Not verified"}</strong></div>
+        <div class="verdict-card ${ev.state_restored ? "ok" : ""}"><span>Retained deduplication state</span><strong>${ev.state_restored ? `${fmtNum(ev.duplicates_suppressed)} replay drops observed` : "Not verified"}</strong></div>
       </div>
-      <div class="crash-log" style="height:100px;margin-top:0.45rem">${esc((data.logs || []).join("\n"))}</div>
-    `;
+      <p class="muted small-note">${esc(ev.scope || "This check does not establish finalized output correctness or exactly-once delivery.")}</p>
+      ${ev.restart_error ? `<p class="banner">${esc(ev.restart_error)}</p>` : ""}
+      <details class="evidence-details"><summary>Recovery log and partition evidence</summary><pre class="crash-log">${esc((data.logs || []).join("\n"))}</pre><p class="small-note">Targets: <code>${esc(JSON.stringify(fences))}</code><br>Consumed: <code>${esc(JSON.stringify(consumed))}</code></p></details>`;
   }
 
   async function refreshCheckpointRecovery() {
@@ -641,16 +634,16 @@
     box.innerHTML = `
       <div class="replay-head">
         <span><strong>Sustained Stress Wave</strong> · ${esc(String(data.phase).toUpperCase())} (${Number(data.elapsed_seconds || 0).toFixed(1)}s)</span>
-        <span>${fmtNum(data.events_sent)} / ${fmtNum(data.target_events)} sent @ <strong>${fmtNum(data.emit_rate_ev_s, 0)} ev/s</strong></span>
+        <span>${fmtNum(data.events_sent)} Kafka records acknowledged @ <strong>${fmtNum(data.emit_rate_ev_s, 0)} ev/s</strong></span>
       </div>
       <div class="replay-bar"><div class="replay-fill spark" style="width:${Number(data.progress_pct || 0)}%"></div></div>
       <div class="verdict-grid">
-        <div class="verdict-card ${data.peak_kafka_lag > 0 ? "ok" : ""}"><span>Backpressure Lag</span><strong>Peak ${fmtNum(data.peak_kafka_lag)} &rarr; ${fmtNum(data.current_kafka_lag)}</strong></div>
-        <div class="verdict-card ${data.batches_observed > 1 ? "ok" : ""}"><span>Throttled Batches</span><strong>${fmtNum(data.batches_observed)} micro-batch(es)</strong></div>
+        <div class="verdict-card ${lagDone ? "ok" : ""}"><span>Wave offset backlog</span><strong>Peak ${fmtNum(data.peak_kafka_lag)} &rarr; ${fmtNum(data.current_kafka_lag)}</strong></div>
+        <div class="verdict-card ${data.batches_observed > 1 ? "ok" : ""}"><span>Observed batches</span><strong>${fmtNum(data.batches_observed)} micro-batch(es)</strong></div>
         <div class="verdict-card ${data.rocksdb_peak_rows > 0 ? "ok" : ""}"><span>RocksDB State</span><strong>Peak ${fmtNum(data.rocksdb_peak_rows)} keys</strong></div>
-        <div class="verdict-card ${data.rocksdb_evicted_rows > 0 || lagDone ? "ok" : ""}"><span>Watermark Eviction</span><strong>${fmtNum(data.rocksdb_evicted_rows)} keys evicted</strong></div>
+        <div class="verdict-card ${data.rocksdb_evicted_rows > 0 ? "ok" : ""}"><span>Observed state eviction</span><strong>${fmtNum(data.rocksdb_evicted_rows)} keys evicted</strong></div>
       </div>
-      <div class="small-note muted" style="margin-top:0.35rem">${esc((data.logs || []).slice(-1)[0] || "")}</div>
+      <p class="small-note muted">${lagDone ? "Acknowledged wave drained." : (data.phase === "timed_out" ? "Observation timed out; the wave has not been verified as drained." : "Observing offset progress.")} ${data.rocksdb_evicted_rows > 0 ? "State removals observed." : "State eviction not observed."} Offset drain does not finalize event-time windows.</p><div class="small-note muted">${esc((data.logs || []).slice(-1)[0] || "")}</div>
     `;
   }
 
@@ -840,11 +833,11 @@
     }
     box.innerHTML = `
       <div class="verdict-grid">
-        <div class="verdict-card ${okSchema ? "ok" : "warn"}"><span>Accounting (consumed = valid + invalid)</span><strong>${fmtNum(input)} = ${fmtNum(valid)} + ${fmtNum(invalid)} (Δ ${fmtNum(schemaDelta)})</strong></div>
+        <div class="verdict-card ${okSchema ? "ok" : "warn"}"><span>Session accounting</span><strong>${fmtNum(input)} = ${fmtNum(valid)} + ${fmtNum(invalid)} (Δ ${fmtNum(schemaDelta)})</strong></div>
         <div class="verdict-card ${dedup > 0 ? "ok" : ""}"><span>Duplicates Suppressed (RocksDB)</span><strong>${fmtNum(dedup)} dropped</strong></div>
         <div class="verdict-card ${wm > 0 ? "ok" : ""}"><span>Beyond-Watermark Dropped</span><strong>${fmtNum(wm)} dropped</strong></div>
-        <div class="verdict-card ${okDlq ? "ok" : "warn"}"><span>Poison Quarantined (DLQ)</span><strong>${fmtNum(dlq)} / ${fmtNum(invalid)} ${okDlq ? "matched" : "review"}</strong></div>
-      </div>`;
+        <div class="verdict-card ${okDlq ? "ok" : "warn"}"><span>Session DLQ deliveries</span><strong>${fmtNum(dlq)} / ${fmtNum(invalid)} ${okDlq ? "matched" : "review"}</strong></div>
+      </div><p class="muted small-note">Completed-batch counters cover the current query process, not this injection alone. Duplicates and watermark drops are operator counts; a visible trend window is not proof of a particular wave.</p>`;
   }
 
   async function dispatchStreamScenario(scenario, count = 600) {
@@ -894,26 +887,15 @@
     state.activeProductId = productId;
     if (fallbackName) state.activeProductName = fallbackName;
     document.querySelectorAll(".rec-item").forEach((el) => el.classList.toggle("active", Number(el.dataset.pid) === productId));
-    const graphBuyBtn = $("btn-graph-buy");
     try {
       const data = await apiGet(`/api/v1/graph/neighbors/${productId}`);
       state.activeProductName = data.product_name;
       $("graph-focus-title").textContent = `${data.product_name} (#${data.product_id})${data.department ? ` | ${data.department}` : ""} | ${data.query_latency_ms} ms`;
       $("graph-metrics-pill").textContent = `PageRank ${data.pagerank.toFixed(3)} | ${data.neighbor_count} edges`;
-      if (graphBuyBtn) {
-        graphBuyBtn.classList.remove("hidden");
-        graphBuyBtn.disabled = false;
-        graphBuyBtn.textContent = "Stream +200 \u2192 Kafka";
-      }
       drawRadialGraph(data);
     } catch {
       $("graph-focus-title").textContent = `${fallbackName ? `${fallbackName} (#${productId})` : `Product #${productId}`}: below Top-N graph degree cutoff`;
       $("graph-metrics-pill").textContent = "Tail node";
-      if (graphBuyBtn) {
-        graphBuyBtn.classList.remove("hidden");
-        graphBuyBtn.disabled = false;
-        graphBuyBtn.textContent = "Stream +200 \u2192 Kafka";
-      }
       $("graph-svg-wrap").innerHTML = `<p class="muted" style="padding:1rem;text-align:center">Tail product node below graph co-occurrence degree cutoff.<br/>Click any connected node or <strong>SPEED LAYER (KAFKA)</strong> item to inspect edges.</p>`;
       $("graph-neighbors-list").innerHTML = "";
     }
@@ -967,72 +949,53 @@
     });
   }
 
-  async function triggerProductPurchase(productId, productName, cardBtn) {
-    if (cardBtn) {
-      cardBtn.disabled = true;
-      cardBtn.textContent = "Rushing…";
+  async function triggerProductPurchase(productId, productName) {
+    if (state.rushInFlight || !state.catalog?.kafka_trigger_enabled) return;
+    const settings = state.catalog.demo.serving;
+    const status = $("rush-countdown-bar");
+    const comparison = $("freshness-comparison");
+    const before = await serveHybridUser();
+    if (!before || $("serve-mode").value !== "hybrid") {
+      status.textContent = "Select live serving and load a shopper before sending a burst.";
+      return;
     }
-    const ns = $("stream-namespace")?.value || state.catalog?.trend_namespaces?.[0] || "instacart-live";
-    const countdown = $("rush-countdown-bar");
+    state.rushInFlight = true;
+    state.rushTargetPid = productId;
+    const controls = [...document.querySelectorAll("#tab-serving input, #tab-serving select, #tab-serving button")];
+    controls.forEach((el) => { el.disabled = true; });
+    const beforeRank = before.items.find((item) => item.product_id === productId)?.rank;
+    const describe = (data) => `<strong>${esc(data.model_version || "No batch model")}</strong><span>Trend window: ${data.trend_window_end ? esc(new Date(data.trend_window_end).toLocaleTimeString()) : "unavailable"}</span><span>Target rank: ${fmtNum(data.items.find((item) => item.product_id === productId)?.rank)}</span>`;
+    comparison.innerHTML = `<div class="comparison-card"><span class="eyebrow">Before</span>${describe(before)}</div><div class="comparison-card"><span class="eyebrow">After</span><strong>Waiting for a newer trend window</strong></div>`;
     try {
-      const beforeTrend = await apiGet(`/api/v1/trends?source_namespace=${encodeURIComponent(ns)}&as_of_event_time=${encodeURIComponent(new Date().toISOString())}`).catch(() => null);
-      state.rushBeforeWindow = beforeTrend?.window_end || null;
-      state.rushTargetPid = productId;
-      const curCard = document.querySelector(`.rec-item[data-pid="${productId}"]`);
-      state.rushBeforeRank = curCard ? Number(curCard.dataset.rank || 0) : null;
-
-      const res = await apiRequest("/api/v1/stream/trigger", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          scenario: "peak_hour_rush",
-          count: 1000,
-          focus_product_id: productId,
-        }),
+      const receipt = await apiRequest("/api/v1/stream/trigger", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scenario: "peak_hour_rush", count: settings.rush_events, focus_product_id: productId }),
       });
-      if (countdown) {
-        countdown.innerHTML = `<strong style="color:var(--accent)">Dispatched ${fmtNum(res.events_sent)} events</strong> for <strong>${esc(productName)}</strong> (#${productId}) &rarr; awaiting Spark 30s watermark &amp; finalized window…`;
-      }
-      state.activeProductId = productId;
-      state.activeProductName = productName;
-      await loadGraphNeighbors(productId, productName);
-
-      if (state.rushPollTimer) clearInterval(state.rushPollTimer);
       const started = Date.now();
-      state.rushPollTimer = setInterval(async () => {
-        const elapsedS = Math.round((Date.now() - started) / 1000);
-        try {
-          const tNow = await apiGet(`/api/v1/trends?source_namespace=${encodeURIComponent(ns)}&as_of_event_time=${encodeURIComponent(new Date().toISOString())}`);
-          const advanced = Boolean(tNow?.available && tNow.window_end && tNow.window_end !== state.rushBeforeWindow);
-          if (advanced || elapsedS >= 42) {
-            clearInterval(state.rushPollTimer);
-            state.rushPollTimer = null;
-            await serveHybridUser();
-            if (countdown) {
-              const afterCard = document.querySelector(`.rec-item[data-pid="${productId}"]`);
-              const afterRank = afterCard ? Number(afterCard.dataset.rank || 0) : null;
-              const jump = state.rushBeforeRank && afterRank
-                ? `#${state.rushBeforeRank} → #${afterRank} (${state.rushBeforeRank - afterRank >= 0 ? `▲ +${state.rushBeforeRank - afterRank}` : `▼ ${state.rushBeforeRank - afterRank}`})`
-                : (afterRank ? `Now #${afterRank}` : "Window updated");
-              countdown.innerHTML = `<strong class="metric-hi">Window finalized (${elapsedS}s):</strong> ${esc(productName)} <strong>${jump}</strong> | <code>model_version: UNCHANGED</code> | <code>trend_window: UPDATED</code>`;
-            }
-          } else if (countdown) {
-            countdown.textContent = `Waiting for Spark 30s watermark to finalize new trend window (${elapsedS}s)…`;
-          }
-        } catch {
-          if (elapsedS >= 42) {
-            clearInterval(state.rushPollTimer);
-            state.rushPollTimer = null;
-          }
+      const deadline = started + settings.observation_seconds * 1000;
+      let after = null;
+      while (Date.now() < deadline) {
+        status.textContent = `${fmtNum(receipt.events_sent)} events acknowledged for ${productName}. Waiting for event-time progress (${Math.round((Date.now() - started) / 1000)}s).`;
+        await new Promise((resolve) => setTimeout(resolve, settings.poll_interval_seconds * 1000));
+        after = await serveHybridUser(before.user_id);
+        const newer = after?.trend_window_end && (!before.trend_window_end || Date.parse(after.trend_window_end) > Date.parse(before.trend_window_end));
+        const target = after?.items.find((item) => item.product_id === productId);
+        if (newer && target?.from_trend) {
+          const sameModel = before.model_version === after.model_version;
+          const movement = beforeRank != null ? `Rank #${beforeRank} ? #${target.rank}.` : `Target is now #${target.rank}.`;
+          comparison.innerHTML = `<div class="comparison-card"><span class="eyebrow">Before</span>${describe(before)}</div><div class="comparison-card"><span class="eyebrow">After ? observed</span>${describe(after)}</div>`;
+          status.textContent = `Newer trend window observed; target contributes a trend score. ${movement} Batch model ${sameModel ? "unchanged" : "changed"}. This comparison does not establish causality or a guaranteed rank lift.`;
+          return;
         }
-      }, 1500);
-    } catch (err) {
-      if (countdown) countdown.textContent = `Kafka rush trigger error: ${err.message}`;
-    } finally {
-      if (cardBtn) {
-        cardBtn.disabled = false;
-        cardBtn.textContent = "Rush +1,000 \u2192 Kafka";
       }
+      comparison.innerHTML = `<div class="comparison-card"><span class="eyebrow">Before</span>${describe(before)}</div><div class="comparison-card"><span class="eyebrow">Latest observation</span>${after ? describe(after) : "Unavailable"}</div>`;
+      status.textContent = `Update not observed within ${settings.observation_seconds}s. Kafka acknowledgement does not prove a finalized window. Check streaming progress; event time must advance.`;
+    } catch (err) {
+      status.textContent = `Freshness check failed: ${err.message}`;
+    } finally {
+      state.rushInFlight = false;
+      controls.forEach((el) => { el.disabled = false; });
+      $("serve-weights").disabled = $("serve-mode").value === "batch_only";
     }
   }
 
@@ -1132,7 +1095,6 @@
               ${deltaBadge}
               ${item.from_model ? `<span class="tag-pill">BATCH</span>` : ""}
               ${item.from_trend ? `<span class="tag-pill tag-spike">TREND</span>` : ""}
-              <button type="button" class="btn-buy">Rush +1,000 &rarr; Kafka</button>
             </span>
           </div>
           <div class="score-stack" title="α Model ${cAlpha.toFixed(3)} | β Graph ${cBeta.toFixed(3)} | γ Trend ${cGamma.toFixed(3)}">
@@ -1142,16 +1104,14 @@
           </div>
           <div class="muted small-note" style="margin:0">Score <strong>${item.final_score.toFixed(3)}</strong> | α Model ${cAlpha.toFixed(3)} | β Graph ${cBeta.toFixed(3)} | γ Trend ${cGamma.toFixed(3)}${item.department ? ` | ${esc(item.department)}` : ""}</div>
         `;
-        card.querySelector(".btn-buy").addEventListener("click", (ev) => {
-          ev.stopPropagation();
-          triggerProductPurchase(item.product_id, item.product_name, ev.currentTarget);
-        });
         card.addEventListener("click", () => loadGraphNeighbors(item.product_id, item.product_name));
         list.appendChild(card);
         if (idx === 0 && !state.activeProductId) loadGraphNeighbors(item.product_id, item.product_name);
       });
+      return data;
     } catch (err) {
       list.innerHTML = `<p class="muted">Shopper #${esc(uid)}: ${esc(err.message)}</p>`;
+      return null;
     } finally {
       state.hybridInFlight = false;
     }
@@ -1369,7 +1329,7 @@
       const pid = Number(sel?.value);
       if (!pid) return;
       const label = sel.options[sel.selectedIndex]?.textContent || `Product #${pid}`;
-      triggerProductPurchase(pid, label.replace(/^#\d+\s*|\s*/, "").replace(/\s*\(#\d+\)$/, ""), ev.currentTarget);
+      triggerProductPurchase(pid, label);
     });
     $("btn-lookup-user")?.addEventListener("click", () => {
       const raw = Number($("shopper-id-input")?.value);
@@ -1398,10 +1358,7 @@
     });
     $("serve-mode")?.addEventListener("change", () => serveHybridUser(Number($("shopper-id-input")?.value) || null));
     $("serve-weights")?.addEventListener("change", () => serveHybridUser(Number($("shopper-id-input")?.value) || null));
-    $("btn-graph-buy")?.addEventListener("click", (ev) => {
-      if (!state.activeProductId) return;
-      triggerProductPurchase(state.activeProductId, state.activeProductName || `Product #${state.activeProductId}`, ev.currentTarget);
-    });
+
 
     document.querySelectorAll(".stream-trigger").forEach((btn) => {
       btn.addEventListener("click", () => dispatchStreamScenario(btn.dataset.scenario, Number(btn.dataset.count) || 600));
@@ -1430,6 +1387,9 @@
         apiGet("/api/v1/evaluation/als").catch(() => null),
       ]);
       state.catalog = cat;
+      $("btn-target-rush").textContent = `Send ${fmtNum(cat.demo.serving.rush_events)} events`;
+      $("btn-target-rush").disabled = !cat.kafka_trigger_enabled;
+      $("btn-stress-wave").textContent = `Stress ? ${fmtNum(cat.demo.stress.target_events)} events at ${fmtNum(cat.demo.stress.rate_ev_s)}/s`;
       state.benchmarks = bench;
       state.alsEval = alsEval;
       $("model-pill").textContent = `Graph: ${cat.active_graph_version || "pending"}`;

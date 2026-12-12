@@ -958,7 +958,7 @@ def test_cold_user_hybrid_fallback_and_cluster_mutex():
         batch_missing = client.get(f"/api/v1/hybrid/serve/999999?source_namespace={NAMESPACE}&mode=batch_only")
         assert batch_missing.status_code == 404
 
-        client.app.state.checkpoint_recovery_runner._state.running = True
+        client.app.state.checkpoint_recovery_runner._state["running"] = True
         try:
             conflict = client.post("/api/v1/benchmark/engines")
             assert conflict.status_code == 409
@@ -966,7 +966,7 @@ def test_cold_user_hybrid_fallback_and_cluster_mutex():
             assert body["code"] == "cluster_exclusive_conflict"
             assert "shared Spark cluster" in body["message"]
         finally:
-            client.app.state.checkpoint_recovery_runner._state.running = False
+            client.app.state.checkpoint_recovery_runner._state["running"] = False
 
 
 def test_exclusive_action_admission_is_atomic_across_concurrent_requests(monkeypatch):

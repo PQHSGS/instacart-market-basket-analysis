@@ -268,6 +268,7 @@ class GraphNeighborsResponse(StrictResponse):
 
 
 class ControlRoomCatalogResponse(StrictResponse):
+    demo: dict[str, dict[str, Any]]
     sample_user_ids: list[StrictInt]
     total_indexed_users: StrictInt = Field(default=0, ge=0)
     total_graph_products: StrictInt = Field(default=0, ge=0)
@@ -397,7 +398,7 @@ class EngineBenchmarkResponse(StrictResponse):
 class CheckpointRecoveryResponse(StrictResponse):
     available: StrictBool
     running: StrictBool
-    phase: Literal["idle", "stopping", "buffering", "restarting", "reconciling", "completed", "failed", "unavailable"]
+    phase: Literal["idle", "seeding", "stopping", "buffering", "restarting", "reconciling", "completed", "failed", "unavailable"]
     progress_pct: StrictInt = Field(ge=0, le=100)
     target_container: StrictStr
     elapsed_seconds: FiniteFloat = Field(ge=0)
@@ -411,14 +412,15 @@ class CheckpointRecoveryResponse(StrictResponse):
 class StressWaveResponse(StrictResponse):
     available: StrictBool
     running: StrictBool
-    phase: Literal["idle", "emitting", "draining", "completed", "failed", "unavailable"]
+    phase: Literal["idle", "emitting", "draining", "completed", "timed_out", "failed", "unavailable"]
     progress_pct: StrictInt = Field(ge=0, le=100)
     elapsed_seconds: FiniteFloat = Field(ge=0)
     target_events: StrictInt = Field(ge=1)
+    requested_rate_ev_s: StrictInt = Field(ge=1)
     events_sent: StrictInt = Field(ge=0)
     emit_rate_ev_s: FiniteFloat = Field(ge=0)
     peak_kafka_lag: StrictInt = Field(ge=0)
-    current_kafka_lag: StrictInt = Field(ge=0)
+    current_kafka_lag: StrictInt | None = Field(default=None, ge=0)
     rocksdb_peak_rows: StrictInt = Field(ge=0)
     rocksdb_evicted_rows: StrictInt = Field(ge=0)
     batches_observed: StrictInt = Field(ge=0)

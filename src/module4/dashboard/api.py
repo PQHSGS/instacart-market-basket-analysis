@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError, ResponseValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pymongo import MongoClient
+from src.common.runtime import REPOSITORY_ROOT, config_section, read_yaml_mapping
 
 from src.module4.hybrid.trend_reader import (
     TrendSnapshotIntegrityError,
@@ -128,6 +129,8 @@ def create_app(
     async def lifespan(app: FastAPI):
         app.state.api_config = config or ApiConfig.from_environment()
         app.state.control_plane_config = load_control_plane_config()
+        dashboard = config_section(read_yaml_mapping(REPOSITORY_ROOT / "config/pipeline.yaml"), "dashboard")
+        app.state.demo_settings = {key: dict(config_section(dashboard, key)) for key in ("serving", "stress", "recovery")}
         app.state.last_stream_trigger = None
         app.state.exclusive_launch_lock = threading.Lock()
         app.state.engine_benchmark_runner = EngineBenchmarkRunner(
@@ -429,6 +432,7 @@ def create_app(
             max_time_ms=settings.max_time_ms,
         )
         result["spark_master_ui_url"] = settings.spark_master_ui_url
+        result["demo"] = request.app.state.demo_settings
         result["observed_at"] = datetime.now(timezone.utc)
         return result
 
@@ -612,7 +616,7 @@ def create_app(
                     }
                 )
                 if idx < cancel_count:
-                    cancel_dt = now_utc - timedelta(seconds=32 + (idx % 3))
+                    cancel_dt = buy_dt
                     events.append(
                         {
                             "event_id": f"cu-cancel-{batch_tag}-{idx}",

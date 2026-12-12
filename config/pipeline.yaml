@@ -136,6 +136,22 @@ execution:
 
 # 7. Demo / Control Room (truthful shared-cluster contract)
 dashboard:
+  recovery:
+    probe_events: 20
+    buffered_events: 500
+    timeout_seconds: 90
+    poll_interval_seconds: 1.5
+    stop_timeout_seconds: 30
+  stress:
+    target_events: 12000
+    rate_ev_s: 2000
+    chunk_size: 500
+    observation_seconds: 50
+    poll_interval_seconds: 1.5
+  serving:
+    rush_events: 1000
+    observation_seconds: 60
+    poll_interval_seconds: 1.5
   engine_benchmark:
     memory_limit_mib: 2048
     timeout_seconds: 180
