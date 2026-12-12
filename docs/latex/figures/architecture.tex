@@ -10,5 +10,5 @@
 \draw[flow] (raw)--(events);\draw[flow] (events)--(kafka);\draw[flow] (kafka)--(stream);
 \draw[flow] (batch.east)--++(0.5,0)|-(serve.north west);
 \draw[flow] (stream.east)--++(0.5,0)|-(serve.south west);
-\node[font=\scriptsize,align=center,text width=14cm] at (6.4,-2.9) {Containers / Kubernetes: process and storage orchestration\hspace{0.7cm}Checkpoints: query-state continuity\\Logical view. Incremental Iceberg sink and control-plane routes are detailed in the report.};
+\node[font=\scriptsize,align=center,text width=14cm] at (6.4,-2.9) {Table snapshots preserve data versions; checkpoints preserve query continuity.\\Complete serving generations define visible recommendations.};
 \end{tikzpicture}

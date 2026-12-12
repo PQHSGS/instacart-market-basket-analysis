@@ -1,0 +1,12 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[live,text width=2.3cm] (p) at (0,0) {Planned burst\\2,000 base records/s};
+\node[state,text width=2.2cm] (k) at (4,0) {Kafka backlog\\Durable offsets};
+\node[live,text width=2.7cm] (a) at (8.3,0) {Input admission\\$\leq3{,}000$ records\\per 5 s trigger};
+\node[box,text width=2.5cm] (s) at (12.7,0) {RocksDB state\\Deduplication\\Window counts};
+\node[box,text width=2.5cm] (e) at (12.7,2.25) {Expired state\\Removed after\\watermark progress};
+\node[live,text width=2.5cm] (o) at (12.7,-2.25) {Finalized windows\\Rank and publish};
+\draw[flow] (p)--(k); \draw[flow] (k)--(a); \draw[flow] (a)--(s);
+\draw[flow] (s)--(e); \draw[flow] (s)--(o);
+\node[font=\scriptsize,align=center,text width=6.4cm] at (4,-1.65) {Admission is approximately 600 records/s before processing delays.\\After the burst ends, offsets can catch up.};
+\node[font=\scriptsize,align=center,text width=7cm] at (4,1.65) {A drained queue and retired state are different outcomes.\\Wall-clock waiting alone does not advance the watermark.};
+\end{tikzpicture}

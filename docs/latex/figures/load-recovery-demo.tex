@@ -1,0 +1,8 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=5.6cm] (s1) at (0,0.95) {Stress: 12,000 + 240 dup @ 2,000/s};
+\node[live,text width=5.6cm] (s2) at (6.6,0.95) {Track lag drain $\neq$ RocksDB evictions};
+\node[box,text width=5.6cm] (r1) at (0,-0.95) {Recovery: 20 probe $\to$ stop $\to$ +520};
+\node[state,text width=5.6cm] (r2) at (6.6,-0.95) {Same query ID $\cdot$ 520 unique (20 dedup)};
+\draw[flow] (s1)--(s2);
+\draw[flow] (r1)--(r2);
+\end{tikzpicture}

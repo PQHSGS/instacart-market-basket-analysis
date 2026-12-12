@@ -1,7 +1,17 @@
 \begin{tikzpicture}[>=Stealth,font=\small]
-\node[box,text width=3.4cm] (k) at (0,0) {\textbf{Kubernetes}\\restore pod availability\\services and persistent volumes};
-\node[box,text width=3.4cm] (s) at (4.9,0) {\textbf{Spark checkpoint}\\restore compatible query\\offsets and state};
-\node[box,text width=3.4cm] (m) at (9.8,0) {\textbf{Publication identity}\\recognize repeated version\\avoid mixed serving rows};
-\draw[flow] (k)--(s);\draw[flow] (s)--(m);
-\node[align=center,text width=13cm] at (4.9,-1.8) {Process recovery, computational continuity and coherent visibility\\are separate properties that need separate checks.};
+\node[font=\scriptsize,text=navy!70] at (0,2.3) {STATE OWNER};
+\node[font=\scriptsize,text=navy!70] at (4.8,2.3) {MECHANISM};
+\node[font=\scriptsize,text=navy!70] at (9.6,2.3) {OBSERVATION};
+\node[box,text width=2.5cm] (p) at (0,1.25) {Process availability};
+\node[box,text width=3cm] (pr) at (4.8,1.25) {Kubernetes recreates pods\\Persistent volumes};
+\node[box,text width=3cm] (po) at (9.6,1.25) {Ready process\\Required storage mounted};
+\node[live,text width=2.5cm] (q) at (0,-.5) {Query offsets + state};
+\node[live,text width=3cm] (qr) at (4.8,-.5) {Resume compatible\\Spark checkpoint};
+\node[live,text width=3cm] (qo) at (9.6,-.5) {Same query identity\\Expected replay suppression};
+\node[state,text width=2.5cm] (v) at (0,-2.25) {Serving visibility};
+\node[state,text width=3cm] (vr) at (4.8,-2.25) {Validate generation\\Promote active pointer};
+\node[state,text width=3cm] (vo) at (9.6,-2.25) {Complete compatible result\\Stable source identity};
+\draw[flow] (p)--(pr); \draw[flow] (pr)--(po);
+\draw[flow] (q)--(qr); \draw[flow] (qr)--(qo);
+\draw[flow,draw=orange] (v)--(vr); \draw[flow,draw=orange] (vr)--(vo);
 \end{tikzpicture}

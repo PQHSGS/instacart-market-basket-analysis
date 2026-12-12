@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -110,6 +111,66 @@ def charts() -> None:
     fig.savefig(FIGURES / "basket-expansion.pdf", bbox_inches="tight")
     plt.close(fig)
 
+    fig, ax = plt.subplots(figsize=(10, 3.2))
+    histories = [("A: 3 purchases", [2, 5, 9], NAVY), ("B: 2 purchases", [9, 10], TEAL)]
+    maximum = 1 + 2 ** (-1 / 5)
+    for y_pos, (label, orders, color) in zip([1, 0], histories, strict=True):
+        weights = [2 ** (-(10 - order) / 5) for order in orders]
+        ax.hlines(y_pos, 1, 10, color="#c8d2da", linewidth=1.4)
+        ax.scatter(orders, [y_pos] * len(orders), s=[300 * w for w in weights], color=color, zorder=3)
+        ax.text(10.4, y_pos, f"Raw {sum(weights):.3f}\nNormalized {sum(weights) / maximum:.3f}",
+                va="center", fontsize=12)
+    ax.set(yticks=[1, 0], yticklabels=[row[0] for row in histories], xticks=list(range(1, 11)),
+           xlim=(.5, 12.4), ylim=(-.65, 1.65), xlabel="Observed order number (latest order = 10)")
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.tick_params(axis="y", length=0, pad=12)
+    fig.tight_layout(pad=1.2)
+    fig.savefig(FIGURES / "recency.pdf", bbox_inches="tight")
+    plt.close(fig)
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.2), sharex=True, sharey=True)
+    patterns = [
+        ("Recent burst", [-115 + j * 8 for j in range(10)] + [-28 + j * 2.5 for j in range(10)], 10),
+        ("Dispersed demand", [-118 + j * 4.8 for j in range(18)] + [-20, -5], 2),
+    ]
+    for ax, (label, events, short) in zip(axes, patterns, strict=True):
+        ax.axvspan(-30, 0, color=TEAL, alpha=.12)
+        ax.eventplot(events, lineoffsets=.62, linelengths=.27, linewidths=2, colors=TEAL)
+        velocity = short * 4 / 21 * math.log1p(short)
+        ax.text(.5, .16, f"Long count = 20; short count = {short}\nRaw concentration = {velocity:.3f}",
+                transform=ax.transAxes, ha="center", fontsize=12)
+        ax.set(title=label, xlim=(-120, 0), ylim=(0, 1), yticks=[], xticks=[-120, -90, -60, -30, 0])
+        ax.spines[["top", "right", "left"]].set_visible(False)
+    fig.supxlabel("Event time relative to window end (seconds); shaded area is the latest 30 seconds", fontsize=11)
+    fig.tight_layout(pad=1.1)
+    fig.savefig(FIGURES / "demand-patterns.pdf", bbox_inches="tight")
+    plt.close(fig)
+
+    evaluation = json.loads((DOCS / "assets/evaluation.json").read_text())
+    metrics = evaluation["cohorts"]["all_official_train_users"]["metrics"]
+    models = ["global_popularity", "als", "personal_frequency"]
+    labels = ["Popularity", "ALS", "Personal frequency"]
+    scores = [metrics[name]["10"]["ndcg_at_k"] for name in models]
+    coverage = [metrics[name]["10"]["catalog_coverage"] for name in models]
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
+    colors = ["#8c9ba7", NAVY, TEAL]
+    for ax, numbers in zip(axes, [scores, coverage], strict=True):
+        ax.barh([2, 1, 0], numbers, color=colors, height=.53)
+        ax.set_yticks([2, 1, 0], labels)
+        ax.spines[["top", "right", "left"]].set_visible(False)
+        ax.tick_params(axis="y", length=0, pad=10)
+        ax.grid(axis="x", alpha=.15)
+        ax.set_axisbelow(True)
+    axes[0].set(xlabel="NDCG@10", xlim=(0, .46))
+    axes[1].set(xlabel="Distinct products at K=10 (log scale)", xscale="log", xlim=(1, 130_000))
+    axes[1].set_xticks([10, 100, 1000, 10_000], ["10", "100", "1k", "10k"])
+    for y_pos, quality, count in zip([2, 1, 0], scores, coverage, strict=True):
+        axes[0].text(quality + .009, y_pos, f"{quality:.3f}", va="center", fontsize=11)
+        axes[1].text(count * 1.2, y_pos, f"{count:,}", va="center", fontsize=11)
+    fig.tight_layout(pad=1.2)
+    fig.savefig(FIGURES / "baselines.pdf", bbox_inches="tight")
+    plt.close(fig)
+
 
 def run(command: list[str]) -> None:
     print("Running:", " ".join(command), flush=True)
@@ -117,7 +178,7 @@ def run(command: list[str]) -> None:
 
 
 def convert(pandoc: str, source: str, target: str, *, slides: bool = False) -> None:
-    command = [pandoc, source, "--standalone", "--eol=lf", "--from=markdown+raw_tex+fenced_divs",
+    command = [pandoc, source, "--standalone", "--eol=lf", "--from=markdown+raw_tex+fenced_divs+tex_math_single_backslash",
                "--output", target]
     if slides:
         command += ["--to=beamer", "--slide-level=2", "--include-in-header=latex/slides-header.tex"]

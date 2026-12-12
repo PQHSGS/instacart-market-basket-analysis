@@ -1,0 +1,12 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=2.8cm] (p) at (0,0) {Planned\\48 events};
+\node[box,text width=2.8cm] (a) at (3.6,0) {Kafka ACK\\48 offsets};
+\node[live,text width=3.0cm] (w1) at (7.5,0.9) {Window A\\Product 1 (12.29\,s)};
+\node[live,text width=3.0cm] (w2) at (7.5,-0.9) {Window B\\Product 2 (7.33\,s)};
+\node[state,text width=3.1cm] (id) at (11.5,0) {Repeat publish\\same version ID};
+\draw[flow] (p)--(a);
+\draw[flow] (a.east)|-(w1.west);
+\draw[flow] (a.east)|-(w2.west);
+\draw[flow] (w1.east)|-(id.west);
+\draw[flow] (w2.east)|-(id.west);
+\end{tikzpicture}

@@ -1,0 +1,9 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=2.8cm] (b) at (0,0) {Before\\Model + Graph fixed};
+\node[live,text width=2.9cm] (r) at (3.7,0) {+1,000 rush\\warm cohort};
+\node[live,text width=2.9cm] (w) at (7.4,0) {Watermark\\finalized};
+\node[state,text width=3.2cm] (a) at (11.3,0) {After diff\\new trend version};
+\draw[flow] (b)--(r);
+\draw[flow] (r)--(w);
+\draw[flow] (w)--(a);
+\end{tikzpicture}

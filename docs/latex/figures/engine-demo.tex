@@ -1,0 +1,10 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=3.0cm] (in) at (0,0) {Same Parquet\\Join + Agg};
+\node[live,text width=3.2cm] (pd) at (4.1,0.9) {1. Pandas\\single-process RSS};
+\node[live,text width=3.2cm] (sp) at (4.1,-0.9) {2. Spark (2c + 2c)\\Driver + Workers RSS};
+\node[state,text width=3.3cm] (chk) at (8.5,0) {Output equality\\before timing};
+\draw[flow] (in.east)|-(pd.west);
+\draw[flow] (in.east)|-(sp.west);
+\draw[flow] (pd.east)|-(chk.west);
+\draw[flow] (sp.east)|-(chk.west);
+\end{tikzpicture}

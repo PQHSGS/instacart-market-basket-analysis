@@ -1,0 +1,15 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\draw[navy!55,rounded corners] (-1.8,-2.45) rectangle (10.9,2.15);
+\node[font=\small\bfseries] at (4.55,1.8) {One Minikube node: 4 shared CPU cores};
+\node[box,text width=2.5cm,minimum height=0.85cm,inner sep=4pt] (h) at (0,0.85) {HDFS\\NN + DN (2 pods)};
+\node[box,text width=2.5cm,minimum height=0.85cm,inner sep=4pt] (k) at (4.55,0.85) {Kafka\\1 pod};
+\node[box,text width=2.5cm,minimum height=0.85cm,inner sep=4pt] (m) at (9.1,0.85) {MongoDB\\1 pod};
+\node[box,text width=2.5cm,minimum height=0.85cm,inner sep=4pt] (sm) at (0,-0.65) {Spark master\\1 pod};
+\node[box,text width=2.5cm,minimum height=0.85cm,inner sep=4pt] (sw) at (4.55,-0.65) {Spark workers\\2 pods};
+\node[live,text width=2.5cm,minimum height=0.85cm,inner sep=4pt] (api) at (9.1,-0.65) {Serving API\\1 pod};
+\draw[flow] (sm)--(sw); \draw[flow] (k)--(sw);
+\draw[flow] (m)--(api);
+\node[state,text width=11.0cm,minimum height=0.7cm,inner sep=4pt] (j) at (4.55,-1.95) {Sequential Jobs: prepare $\to$ ingest $\to$ analyze $\to$ learn $\to$ replay $\to$ serve};
+\draw[flow,draw=orange] (j.north)-|(sm.south);
+\node[font=\scriptsize,align=center,text width=11.5cm] at (4.55,-2.95) {Persistent volumes: data, Kafka, MongoDB, checkpoints. NetworkPolicies isolate namespace traffic.};
+\end{tikzpicture}

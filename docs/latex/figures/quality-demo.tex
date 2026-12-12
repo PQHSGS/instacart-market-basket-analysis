@@ -1,0 +1,9 @@
+\begin{tikzpicture}[>=Stealth,font=\small]
+\node[box,text width=4.6cm] (q) at (0,0.9) {Quality wave (600 + 60 dup)\\schema DLQ $\cdot$ dedup $\cdot$ late};
+\node[box,text width=4.6cm] (c) at (0,-0.9) {Cancel wave (400 paired)\\matched timestamps $\to$ net 0};
+\node[live,text width=3.4cm] (st) at (5.0,0) {Spark + RocksDB\\consumed vs. DLQ};
+\node[state,text width=3.4cm] (wm) at (9.4,0) {Window visibility\\(separate from ACK)};
+\draw[flow] (q.east)|-(st.west);
+\draw[flow] (c.east)|-(st.west);
+\draw[flow] (st)--(wm);
+\end{tikzpicture}
